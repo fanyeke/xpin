@@ -157,6 +157,25 @@ describe('theme manifest API (v0.1.7)', () => {
       expect(response.headers.get('location')).toBe('/');
     }
   });
+
+  it('refuses a next path that carries a control character, which the browser strips into another host', async () => {
+    await boot();
+    // A tab inside `/<tab>/evil.example` is removed by the URL parser, so the browser reads the
+    // Location as `//evil.example`: a protocol-relative jump off this host.
+    const vectors = ['/\t/evil.example', '/\n/evil.example', '/\r/evil.example', '/\u0000/evil.example', '/\u007f/evil.example', '/ /evil.example'];
+    for (const next of vectors) {
+      const response = await fetch(`${server.url}/theme/shinkai?next=${encodeURIComponent(next)}`, { redirect: 'manual' });
+      expect(response.status, JSON.stringify(next)).toBe(303);
+      expect(response.headers.get('location'), JSON.stringify(next)).toBe('/');
+    }
+
+    const raw = await fetch(`${server.url}/theme/shinkai?next=/%09/evil.example`, { redirect: 'manual' });
+    expect(raw.headers.get('location')).toBe('/');
+
+    // The switcher's own link still works.
+    const ok = await fetch(`${server.url}/theme/shinkai?next=${encodeURIComponent(`/inbox/${DAY}?filter=feedback`)}`, { redirect: 'manual' });
+    expect(ok.headers.get('location')).toBe(`/inbox/${DAY}?filter=feedback`);
+  });
 });
 
 describe('pages read the theme by cookie, then query, then the manifest default', () => {

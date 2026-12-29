@@ -119,14 +119,15 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 /**
- * Where a theme switch sends the browser back to. Only a path on this host is a destination; a
- * scheme, a protocol-relative url, a backslash (browsers read it as a slash) or a control character
- * lands on the root instead of being repaired.
+ * Where a theme switch sends the browser back to. Only a plain path on this host is a destination:
+ * `//host` is protocol-relative, `\` is read as `/` by some browsers, and a control character is
+ * worse because the URL parser drops it — `/<tab>/evil.example` lands on `//evil.example`. Anything
+ * else goes to the root instead of being repaired.
  */
 function redirectTarget(value: string | null | undefined): string {
   if (value === null || value === undefined || value === '') return '/';
-  if (!value.startsWith('/') || value.startsWith('//')) return '/';
-  if (value.includes('\\') || /[\r\n]/.test(value)) return '/';
+  if (/[\x00-\x1f\x7f]/.test(value)) return '/';
+  if (!/^\/(?!\/)[^\s\\]*$/.test(value)) return '/';
   return value;
 }
 
