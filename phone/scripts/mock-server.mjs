@@ -12,12 +12,14 @@
 //
 // v0.1.5 inbox contract (phone smoke-inbox.sh):
 //   GET  /v1/inbox/<day>            -> 200 {day, cards[6]} (needs the token)
-//   POST /v1/cards/<id>/feedback    -> 200 {card}, body {feedback: useful|not_useful|dont_show_again|null}
+//   POST /v1/cards/<id>/feedback    -> 200 {card}, body {feedback: useful|not_useful|dont_show_again}
+//   DELETE /v1/cards/<id>/feedback  -> 200 {card, feedback: null} (undo, the v0.1.6 contract)
 //   POST /v1/inbox/<day>/generate   -> 202 {runId} by default, 200 {cards} with XPIN_MOCK_GENERATE_SYNC=1
 //   GET  /v1/runs/<id>              -> {runId, status: running|ok, cards?} (done 3 s after the POST)
 //   GET  /v1/audio/<id>             -> 2 s 16 kHz mono WAV, honours `Range: bytes=`
 //   GET  /themes/themes.json, /themes/<id>/cover.webp -> the design packs from the repository
-//   GET  /__feedback                -> the feedback sequence the phone sent (test helper)
+//   GET  /__feedback                -> the feedback sequence the phone sent, with its method (POST
+//                                      write / DELETE clear), for the smoke to assert on
 //
 // Any request without `Authorization: Bearer <token>` is answered 401 and logged, so the smoke
 // script can prove the phone does not upload while unpaired.
@@ -330,15 +332,32 @@ const server = createServer((req, res) => {
       } catch {
         feedback = null;
       }
-      const allowed = ['useful', 'not_useful', 'dont_show_again', null];
+      // The real computer (v0.1.4 and v0.1.6 alike) answers 400 to `{feedback: null}`; clearing
+      // goes through DELETE. Keeping the mock strict is what makes the smoke catch a phone that
+      // still tries to undo over POST.
+      const allowed = ['useful', 'not_useful', 'dont_show_again'];
       if (!allowed.includes(feedback)) {
-        console.log(JSON.stringify({result: 'FEEDBACK 400', cardId, feedback}));
-        send(res, 400, {error: 'invalid_feedback'});
+        console.log(JSON.stringify({result: 'FEEDBACK 400', cardId, feedback, method: 'POST'}));
+        send(res, 400, {error: 'invalid_feedback', detail: 'feedback must be useful|not_useful|dont_show_again'});
         return;
       }
-      feedbackLog.push({cardId, feedback, at: Date.now()});
-      console.log(JSON.stringify({result: 'FEEDBACK 200', cardId, feedback}));
+      feedbackLog.push({cardId, feedback, method: 'POST', at: Date.now()});
+      console.log(JSON.stringify({result: 'FEEDBACK 200', cardId, feedback, method: 'POST'}));
       send(res, 200, {card: {id: cardId, feedback}});
+      return;
+    }
+
+    // Undo: the v0.1.6 computer clears feedback with DELETE. `/__feedback` records the method so
+    // the smoke can tell a real clear apart from a null POST.
+    if (req.method === 'DELETE' && /^\/v1\/cards\/[^/]+\/feedback$/.test(url.pathname)) {
+      if (!authorized(req)) {
+        send(res, 401, {error: 'unauthorized'});
+        return;
+      }
+      const cardId = decodeURIComponent(url.pathname.split('/')[3] ?? '');
+      feedbackLog.push({cardId, feedback: null, method: 'DELETE', at: Date.now()});
+      console.log(JSON.stringify({result: 'FEEDBACK 200', cardId, feedback: null, method: 'DELETE'}));
+      send(res, 200, {card: {id: cardId, feedback: null}});
       return;
     }
 

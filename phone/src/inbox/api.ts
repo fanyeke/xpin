@@ -38,7 +38,11 @@ export type GenerateOptions = {
 export type InboxClient = {
   /** `GET /v1/inbox/{day}`; throws when the body cannot be read. */
   fetchInbox(day: string): Promise<Card[]>;
-  /** `POST /v1/cards/{id}/feedback`; `null` clears an earlier feedback (undo). */
+  /**
+   * `POST /v1/cards/{id}/feedback` writes a verdict. `null` clears an earlier feedback (undo) via
+   * `DELETE /v1/cards/{id}/feedback`, which the computer only has from v0.1.6 on; on an older
+   * computer (404/405) it falls back to the v0.1.4 `POST {feedback: null}`.
+   */
   sendFeedback(cardId: string, feedback: FeedbackValue | null): Promise<void>;
   /** `POST /v1/inbox/{day}/generate`; accepts both the synchronous 200 and the 202 + runId poll. */
   generate(day: string, options?: GenerateOptions): Promise<Card[]>;
@@ -308,10 +312,20 @@ export function createInboxClient(options: InboxClientOptions): InboxClient {
   return {
     fetchInbox,
     sendFeedback: async (cardId, feedback) => {
-      await request(`/v1/cards/${encodeURIComponent(cardId)}/feedback`, {
-        method: 'POST',
-        body: {feedback},
-      });
+      const path = `/v1/cards/${encodeURIComponent(cardId)}/feedback`;
+      if (feedback !== null) {
+        await request(path, {method: 'POST', body: {feedback}});
+        return;
+      }
+      // Undo: the computer answers 400 to `{feedback: null}` on v0.1.4, so ask for the DELETE the
+      // v0.1.6 contract provides and only fall back to the older null POST when it is not there.
+      try {
+        await request(path, {method: 'DELETE'});
+        return;
+      } catch (error) {
+        if (!(error instanceof HttpError) || (error.status !== 404 && error.status !== 405)) throw error;
+      }
+      await request(path, {method: 'POST', body: {feedback: null}});
     },
     generate,
     fetchThemes,
