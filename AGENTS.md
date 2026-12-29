@@ -12,7 +12,7 @@ xpin is a personal "life context recorder": an Android phone captures audio all 
 
 - Phone: Android only (no iOS, no HarmonyOS NEXT). React Native app (TypeScript). Recording, VAD, chunking and LAN upload must live in a native Kotlin module driven by a `microphone` foreground service, never in the RN JS thread.
 - Versions start at v0.1.0 and iterate as v0.1.x; each version is an end-to-end runnable increment.
-- Computer: Node >= 20, TypeScript, agents built on `@earendil-works/pi-agent-core` (the `@mariozechner/*` packages are deprecated). Local ASR via whisper.cpp; the `ggml-large-v3-turbo` model lives at `~/.cache/whisper/` on the owner's Mac.
+- Computer: Node >= 22.5 (uses built-in `node:sqlite`), TypeScript, agents built on `@earendil-works/pi-agent-core` (the `@mariozechner/*` packages are deprecated). Local ASR via whisper.cpp; the `ggml-large-v3-turbo` model lives at `~/.cache/whisper/` on the owner's Mac.
 - Docs: `README.md` (one page), `docs/01-03` (research, feasibility, plan), `docs/04` (architecture, module list, data shapes, version sequence — the execution plan), `docs/appendix/` (sources and transcripts).
 - Design: `design/index.html` is the high-fidelity mockup (6 phone screens, 3 web pages) in the "light-novel cover + paper sheet" style; `design/DESIGN.md` holds the OKLCH tokens and typography, `design/PRODUCT.md` the product truth. Themes are plugin packs under `design/themes/<id>/` (`theme.json` + `cover.webp`), indexed by `design/themes/themes.json`; the mascot lives at `design/themes/mascot.webp`. Reuse these tokens, covers and theme manifests when building the RN app and the web pages.
 
