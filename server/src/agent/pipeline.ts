@@ -229,8 +229,27 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           { day, events: extracted.events, alias: extracted.alias, segments: segmentMap, utterances: utteranceLocations },
         );
 
-        const suppressed = { templates: aggregate.suppressed, dropped: [] as SuppressedCard[], kept: [] as SuppressedCard[] };
-        const keptCards = generated.cards.map((card, index) => ({ card, index }));
+        const eventById = new Map(extracted.events.map((event) => [event.id, event]));
+        const suppressedTemplates = new Set(aggregate.suppressed);
+        const cardSalience = (eventIds: string[]): number =>
+          Math.max(0, ...eventIds.map((eventId) => eventById.get(eventId)?.salience ?? 0));
+        const candidates = generated.cards.map((card, index) => ({
+          card,
+          index,
+          salience: cardSalience(card.eventIds),
+          suppressed: suppressedTemplates.has(card.template),
+        }));
+        // A suppressed template survives only when its events are salient; never empty the day for it.
+        const dropCandidates = candidates.filter((item) => item.suppressed && item.salience < 4);
+        const keepAll = candidates.length - dropCandidates.length < 3;
+        const droppedSuppressed: SuppressedCard[] = keepAll
+          ? []
+          : dropCandidates.map((item) => ({ index: item.index, template: item.card.template, salience: item.salience }));
+        const keptSuppressed: SuppressedCard[] = keepAll
+          ? dropCandidates.map((item) => ({ index: item.index, template: item.card.template, salience: item.salience, mark: 'suppressed_kept' }))
+          : [];
+        const droppedIndexes = new Set(droppedSuppressed.map((item) => item.index));
+        const keptCards = candidates.filter((item) => !droppedIndexes.has(item.index));
 
         const createdAt = now().toISOString();
         const cards: CardRecord[] = [];
@@ -291,6 +310,8 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           const reason = error instanceof Error ? error.message : String(error);
           deps.log.warn('memory.patch_failed', { day, runId: activeRunId, reason });
         }
+
+        const suppressed = { templates: aggregate.suppressed, dropped: droppedSuppressed, kept: keptSuppressed };
 
         const tokens = totalTokens(calls);
         const cost = totalCost(calls, deps.pricing);
