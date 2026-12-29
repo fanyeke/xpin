@@ -1,5 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createLlmClient, type LlmClient } from './agent/llm.ts';
+import type { LlmConfig } from './agent/config.ts';
+import { createCardPipeline, type CardPipeline } from './agent/pipeline.ts';
 import { createWhisperRunner, type WhisperRunner } from './asr/whisper-cli.ts';
 import { transcodeToWav } from './audio.ts';
 import type { Config } from './config.ts';
@@ -12,10 +15,16 @@ import { startServer, type HttpServer } from './server.ts';
 
 export type AppOptions = {
   config: Config;
-  /** Test seams: real ffmpeg and whisper-cli are used when these are omitted. */
+  /** Test seams: real ffmpeg, whisper-cli and model gateway are used when these are omitted. */
   transcode?: Transcode;
   runWhisper?: WhisperRunner;
   now?: () => Date;
+  /** Model settings from the local env file; without them the card endpoints answer 503. */
+  llmConfig?: LlmConfig;
+  /** Injected model client (tests); wins over `llmConfig`. */
+  llm?: LlmClient;
+  /** Injected card pipeline (tests); wins over `llm` and `llmConfig`. */
+  cards?: CardPipeline;
 };
 
 export type App = {
@@ -47,6 +56,10 @@ export function createApp(options: AppOptions): App {
       lang: config.lang,
       dataDir: config.dataDir,
     });
+  const llm: LlmClient | undefined =
+    options.llm ?? (options.llmConfig === undefined ? undefined : createLlmClient(options.llmConfig));
+  const cards: CardPipeline | undefined =
+    options.cards ?? (llm === undefined ? undefined : createCardPipeline({ db, llm, log, ...(now === undefined ? {} : { now }) }));
 
   const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, runWhisper, log });
   let watcher: InboxWatcher | undefined;
@@ -88,7 +101,7 @@ export function createApp(options: AppOptions): App {
       watcher.start();
 
       server = await startServer(
-        { dataDir: config.dataDir, db, log, transcode, onSegmentStored: kick },
+        { dataDir: config.dataDir, db, log, transcode, onSegmentStored: kick, ...(cards === undefined ? {} : { cards }) },
         { host: config.host, port: config.port },
       );
       this.url = server.url;

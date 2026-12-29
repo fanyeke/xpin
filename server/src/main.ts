@@ -1,9 +1,14 @@
 import { join } from 'node:path';
+import { loadLlmConfig, withEnvFile } from './agent/config.ts';
 import { createApp } from './app.ts';
 import { loadConfig } from './config.ts';
 
-const config = loadConfig(process.env, process.cwd());
-const app = createApp({ config });
+// .env.local lives beside the repository (the server usually runs from server/), so the agent
+// settings come from there; the model key stays in this process only.
+const env = withEnvFile(process.cwd(), process.env);
+const config = loadConfig(env, process.cwd());
+const llmConfig = loadLlmConfig(env);
+const app = createApp({ config, ...(llmConfig === undefined ? {} : { llmConfig }) });
 
 try {
   await app.start();
