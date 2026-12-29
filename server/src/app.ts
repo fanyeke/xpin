@@ -10,6 +10,7 @@ import { openDb, type XpinDb } from './db.ts';
 import { createInboxWatcher, type InboxWatcher } from './inbox.ts';
 import type { Transcode } from './ingest.ts';
 import { createLogger, type Logger } from './log.ts';
+import { createMemoryStore, type MemoryLimits, type MemoryStore } from './memory/store.ts';
 import { createPipeline, type Pipeline } from './pipeline.ts';
 import { startServer, type HttpServer } from './server.ts';
 
@@ -25,12 +26,15 @@ export type AppOptions = {
   llm?: LlmClient;
   /** Injected card pipeline (tests); wins over `llm` and `llmConfig`. */
   cards?: CardPipeline;
+  /** Character caps for the five memory files; defaults to MEMORY_LIMITS. */
+  memoryLimits?: Partial<MemoryLimits>;
 };
 
 export type App = {
   config: Config;
   db: XpinDb;
   log: Logger;
+  memory: MemoryStore;
   url: string;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -45,6 +49,10 @@ export function createApp(options: AppOptions): App {
     ...(now === undefined ? {} : { now }),
   });
   const db = openDb(join(config.dataDir, 'db', 'xpin.sqlite'));
+  const memory = createMemoryStore({
+    dir: join(config.dataDir, 'memory'),
+    ...(options.memoryLimits === undefined ? {} : { limits: options.memoryLimits }),
+  });
   const transcode: Transcode =
     options.transcode ??
     (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
@@ -59,7 +67,7 @@ export function createApp(options: AppOptions): App {
   const llm: LlmClient | undefined =
     options.llm ?? (options.llmConfig === undefined ? undefined : createLlmClient(options.llmConfig));
   const cards: CardPipeline | undefined =
-    options.cards ?? (llm === undefined ? undefined : createCardPipeline({ db, llm, log, ...(now === undefined ? {} : { now }) }));
+    options.cards ?? (llm === undefined ? undefined : createCardPipeline({ db, llm, log, memory, ...(now === undefined ? {} : { now }) }));
 
   const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, runWhisper, log });
   let watcher: InboxWatcher | undefined;
@@ -81,10 +89,12 @@ export function createApp(options: AppOptions): App {
     config,
     db,
     log,
+    memory,
     url: '',
 
     async start() {
       mkdirSync(join(config.dataDir, 'inbox'), { recursive: true });
+      memory.ensure();
       mkdirSync(join(config.dataDir, 'audio'), { recursive: true });
       mkdirSync(join(config.dataDir, 'tmp'), { recursive: true });
 
@@ -101,7 +111,15 @@ export function createApp(options: AppOptions): App {
       watcher.start();
 
       server = await startServer(
-        { dataDir: config.dataDir, db, log, transcode, onSegmentStored: kick, ...(cards === undefined ? {} : { cards }) },
+        {
+          dataDir: config.dataDir,
+          db,
+          log,
+          transcode,
+          onSegmentStored: kick,
+          ...(now === undefined ? {} : { now }),
+          ...(cards === undefined ? {} : { cards }),
+        },
         { host: config.host, port: config.port },
       );
       this.url = server.url;

@@ -77,8 +77,9 @@ function makeLlm(segmentId: () => string): LlmClient {
         },
       ],
     });
+    const system = request.messages[0]!.content;
     return {
-      text: request.messages[0]!.content.includes('事件抽取') ? extract : cards,
+      text: system.includes('事件抽取') ? extract : system.includes('记忆') ? '{"patches":[]}' : cards,
       model: 'group/cheap-models',
       usage: { promptTokens: 200, completionTokens: 80, totalTokens: 280 },
       attempts: 1,
@@ -131,6 +132,6 @@ describe('app wiring for cards (v0.1.4)', () => {
     expect(page).toContain('上午 10 点开会');
     expect(page).toContain('class="play"');
     expect(page).toContain('/themes/hoshizora/cover.webp');
-    expect(app.db.latestRun(DAY)?.tokens).toBe(560);
+    expect(app.db.latestRun(DAY)?.tokens).toBe(840);
   });
 });

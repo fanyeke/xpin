@@ -6,6 +6,7 @@ import { createCardPipeline } from '../src/agent/pipeline.ts';
 import type { LlmClient } from '../src/agent/llm.ts';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay } from '../src/log.ts';
+import { createMemoryStore } from '../src/memory/store.ts';
 import { startServer, type HttpServer } from '../src/server.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
 import { makeWav } from './helpers.ts';
@@ -33,6 +34,8 @@ const EXTRACT = JSON.stringify({
     },
   ],
 });
+
+const PATCHES = JSON.stringify({ patches: [] });
 
 const CARDS = JSON.stringify({
   cards: [
@@ -86,7 +89,8 @@ function scriptedLlm(replies: string[]): LlmClient {
 
 async function boot(llm: LlmClient | undefined, designDir?: string): Promise<void> {
   const log = createLogger({ dir: join(dataDir, 'logs'), now: () => NOW });
-  const cards = llm === undefined ? undefined : createCardPipeline({ db, llm, log, now: () => NOW });
+  const memory = createMemoryStore({ dir: join(dataDir, 'memory') });
+  const cards = llm === undefined ? undefined : createCardPipeline({ db, llm, log, memory, now: () => NOW });
   server = await startServer({
     dataDir,
     db,
@@ -147,7 +151,7 @@ describe('inbox API (docs/04 §4: generate, list, feedback)', () => {
   });
 
   it('answers 409 when the day already has cards, and regenerates with force=1', async () => {
-    await boot(scriptedLlm([EXTRACT, CARDS, EXTRACT, CARDS]));
+    await boot(scriptedLlm([EXTRACT, CARDS, PATCHES, EXTRACT, CARDS, PATCHES]));
     await generate(DAY);
 
     const again = await generate(DAY);
