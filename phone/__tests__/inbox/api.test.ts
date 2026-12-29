@@ -137,12 +137,42 @@ describe('收件箱 API · 写反馈', () => {
     expect(calls[0]!.body).toEqual({feedback: 'not_useful'});
   });
 
-  test('撤销发 feedback: null 清除反馈', async () => {
+  test('撤销走 DELETE /v1/cards/{id}/feedback，不再发 feedback: null 的 POST', async () => {
     const {inbox, calls} = client([{match: () => true, respond: () => jsonResponse(200, {card: {...CARD, feedback: null}})}]);
 
     await inbox.sendFeedback('c-2026-12-29-01', null);
 
-    expect(calls[0]!.body).toEqual({feedback: null});
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.method).toBe('DELETE');
+    expect(calls[0]!.url).toBe('http://10.0.2.2:8790/v1/cards/c-2026-12-29-01/feedback');
+    expect(calls[0]!.headers.authorization).toBe('Bearer token-a');
+  });
+
+  test.each([404, 405])('电脑端没有 DELETE（%i）时退回 POST feedback: null', async status => {
+    const {inbox, calls} = client([
+      {match: c => c.method === 'DELETE', respond: () => jsonResponse(status, {error: 'not_found'})},
+      {match: c => c.method === 'POST', respond: () => jsonResponse(200, {card: {...CARD, feedback: null}})},
+    ]);
+
+    await inbox.sendFeedback('c-2026-12-29-01', null);
+
+    expect(calls.map(c => c.method)).toEqual(['DELETE', 'POST']);
+    expect(calls[1]!.url).toBe('http://10.0.2.2:8790/v1/cards/c-2026-12-29-01/feedback');
+    expect(calls[1]!.body).toEqual({feedback: null});
+  });
+
+  test('DELETE 返回 401 时报未配对，不退回 POST', async () => {
+    const {inbox, calls} = client([{match: () => true, respond: () => jsonResponse(401, {error: 'unauthorized'})}]);
+
+    await expect(inbox.sendFeedback('c-2026-12-29-01', null)).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(calls).toHaveLength(1);
+  });
+
+  test('DELETE 返回 5xx 时报状态码，不退回 POST', async () => {
+    const {inbox, calls} = client([{match: () => true, respond: () => jsonResponse(500, {error: 'internal'})}]);
+
+    await expect(inbox.sendFeedback('c-2026-12-29-01', null)).rejects.toThrow(HttpError);
+    expect(calls).toHaveLength(1);
   });
 
   test('卡片 id 带特殊字符时 URL 编码', async () => {

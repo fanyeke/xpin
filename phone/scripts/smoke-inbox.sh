@@ -2,8 +2,8 @@
 # Emulator smoke test for the v0.1.5 phone inbox. Not run by CI.
 #
 # Covers: yesterday's inbox on the home screen, six cards in the deck, a real left swipe writing
-# not_useful, undo writing null, the list view greying answered cards, cover art and card theme
-# variables following a theme switch, and the evidence slice request.
+# not_useful, undo clearing the feedback over DELETE, the list view greying answered cards, cover
+# art and card theme variables following a theme switch, and the evidence slice request.
 #
 # Environment overrides: XPIN_MOCK_PORT (8790), XPIN_MOCK_TOKEN (token the mock hands out),
 # XPIN_SMOKE_KEEP_EMULATOR (1 keeps the AVD).
@@ -131,6 +131,12 @@ sys.exit(0 if needle in xml else 1)
 PY
 }
 
+# ui_xml_has <text>: looks at the dump already on disk instead of taking a fresh one, for steps
+# that have to act inside a short window.
+ui_xml_has() {
+  python3 -c 'import sys; sys.exit(0 if sys.argv[1] in open("/tmp/xpin-ui-inbox.xml", encoding="utf-8").read() else 1)' "$1"
+}
+
 ui_tap_edittext() {
   local index="$1" value="$2"
   ui_dump || return 1
@@ -191,17 +197,17 @@ feedback_count() {
     | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["feedback"]))'
 }
 
-last_feedback() {
-  curl -s "http://127.0.0.1:${PORT}/__feedback" | python3 - "$1" <<'PY'
+# feedback_since <count-before>: one line per feedback the phone sent after that count, as
+# `<kind> <cardId>`. `kind` is the verdict of a POST or `delete` for a DELETE clear. A heredoc
+# cannot share stdin with the curl pipe, so the reader is passed with -c.
+feedback_since() {
+  curl -s "http://127.0.0.1:${PORT}/__feedback" | python3 -c '
 import sys, json
-entries = json.load(sys.stdin)["feedback"]
-index = int(sys.argv[1])
-if index < len(entries):
-    entry = entries[index]
-    print(f"{entry['cardId']} {entry['feedback']}")
-else:
-    print("missing")
-PY
+entries = json.load(sys.stdin)["feedback"][int(sys.argv[1]):]
+for entry in entries:
+    kind = "delete" if entry.get("method") == "DELETE" else str(entry.get("feedback"))
+    print(kind, entry["cardId"])
+' "$1"
 }
 
 wait_for_feedback() {
@@ -329,7 +335,7 @@ adb exec-out screencap -p > "$HOME_SHOT"
 echo "screenshot=$HOME_SHOT"
 
 ensure_device
-log "7/10 deck: six cards, real left swipe writes not_useful"
+log "7/10 deck: six cards, left swipe, undo inside its five second window"
 ui_tap 打开收件箱
 sleep 3
 ui_has_text "还剩 6 张" && ok "堆叠显示还剩 6 张" || bad "收件箱页没有显示 6 张"
@@ -339,34 +345,34 @@ height=$(echo "$size" | awk '{print $2}')
 y=$((height * 52 / 100))
 before=$(feedback_count)
 adb shell input swipe $((width * 70 / 100)) "$y" $((width * 15 / 100)) "$y" 220
+# The undo bar lives only five seconds (UNDO_WINDOW_MS), so one dump has to serve both the "已记下"
+# assertion and the tap that follows it; a second dump after the screenshot misses the window.
+if ui_dump && ui_xml_has "已记下"; then
+  ok "底部出现“已记下 · 撤销”"
+else
+  bad "没有出现撤销条"
+fi
+if coords=$(ui_lookup 撤销); then
+  echo "tap '撤销' at $coords"
+  adb shell input tap $coords
+else
+  bad "撤销条上没有可点的“撤销”"
+fi
+log "8/10 what reached the mock: not_useful, then a DELETE clear"
 if wait_for_feedback "$before" 12; then
-  entry=$(last_feedback "$before")
-  case "$entry" in
-    *not_useful) ok "左滑写入 not_useful（$entry）" ;;
-    *) bad "左滑写入了 $entry" ;;
-  esac
+  kinds=$(feedback_since "$before")
+  echo "$kinds" | grep -q '^not_useful ' \
+    && ok "左滑写入 not_useful（$(echo "$kinds" | grep '^not_useful ' | head -1)）" \
+    || bad "左滑没有写入 not_useful：$(echo "$kinds" | tr '\n' ' ')"
+  wait_for_feedback "$((before + 1))" 12 \
+    && ok "撤销走 DELETE 清除反馈（$(feedback_since "$before" | grep '^delete ' | head -1)）" \
+    || bad "撤销没有走 DELETE：$(feedback_since "$before" | tr '\n' ' ')"
 else
   bad "左滑没有到达 mock"
 fi
 sleep 1
 adb exec-out screencap -p > "$DECK_SHOT"
 echo "screenshot=$DECK_SHOT"
-ui_has_text "已记下" && ok "底部出现“已记下 · 撤销”" || bad "没有出现撤销条"
-
-ensure_device
-log "8/10 undo writes null and puts the card back on top"
-before=$(feedback_count)
-ui_tap 撤销
-if wait_for_feedback "$before" 12; then
-  entry=$(last_feedback "$before")
-  case "$entry" in
-    *" null") ok "撤销写入 feedback null（$entry）" ;;
-    *) bad "撤销写入了 $entry" ;;
-  esac
-else
-  bad "撤销没有到达 mock"
-fi
-sleep 1
 ui_has_text "还剩 6 张" && ok "撤销后回到还剩 6 张" || bad "撤销后张数没回到 6"
 
 ensure_device
