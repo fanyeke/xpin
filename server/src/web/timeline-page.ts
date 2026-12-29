@@ -44,9 +44,14 @@ function formatDuration(ms: number): string {
   return rest === 0 ? `${hours} 小时` : `${hours} 小时 ${rest} 分`;
 }
 
-function renderLine(utterance: Utterance): string {
+function renderLine(utterance: Utterance, purged: ReadonlySet<string>): string {
   const endMs = utterance.offsetMs + (Date.parse(utterance.end) - Date.parse(utterance.start));
-  return `<button class="line" type="button" data-segment="${escapeHtml(utterance.segmentId)}" data-offset="${utterance.offsetMs}" data-end="${endMs}"><span class="time">${clock(utterance.start)}</span><span class="text">${escapeHtml(utterance.text)}</span></button>`;
+  // Retention deleted this segment's original audio (docs/04 §9.3): the line stays readable, the
+  // click says why there is nothing to play instead of failing silently on a 410.
+  const gone = purged.has(utterance.segmentId);
+  const attr = gone ? ' data-purged="1"' : '';
+  const text = gone ? '<span class="purged-note">原音已清理</span>' : '';
+  return `<button class="line${gone ? ' is-purged' : ''}" type="button" data-segment="${escapeHtml(utterance.segmentId)}" data-offset="${utterance.offsetMs}" data-end="${endMs}"${attr}><span class="time">${clock(utterance.start)}</span><span class="text">${escapeHtml(utterance.text)}</span>${text}</button>`;
 }
 
 function renderGap(gap: Gap): string {
@@ -133,6 +138,8 @@ main { max-width: 860px; margin: 0 auto; padding: 0 24px 96px; }
 }
 .line:hover { transform: translateY(-1px); }
 .line.is-playing { box-shadow: 0 8px 24px oklch(0.3 0.05 262 / 0.18); }
+.line.is-purged { cursor: default; color: var(--muted); }
+.purged-note { font-size: 0.7rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; }
 .line.is-playing .time { color: var(--accent); }
 .time {
   flex: none;
@@ -183,6 +190,8 @@ const SCRIPT = `
   document.addEventListener('click', function (event) {
     var line = event.target && event.target.closest ? event.target.closest('.line') : null;
     if (!line) return;
+    // The original audio of this line was deleted by retention: nothing to play.
+    if (line.dataset.purged === '1') return;
     var url = '/v1/audio/' + encodeURIComponent(line.dataset.segment);
     var from = Number(line.dataset.offset) / 1000;
     stopAt = Number(line.dataset.end) / 1000;
@@ -229,9 +238,10 @@ function renderSpine(timeline: DayTimeline): string {
     else hours.set(hour, [item]);
   };
 
+  const purged = new Set(timeline.segments.filter((segment) => segment.audioPurged === true).map((segment) => segment.id));
   for (const group of groupByHour(timeline.utterances)) {
     for (const utterance of group.utterances) {
-      add(group.hour, { at: Date.parse(utterance.start), html: renderLine(utterance) });
+      add(group.hour, { at: Date.parse(utterance.start), html: renderLine(utterance, purged) });
     }
   }
   for (const gap of timeline.gaps) {

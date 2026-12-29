@@ -136,3 +136,30 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
     expect(html).toContain('--radius-card: 20px');
   });
 });
+
+describe('timeline page after retention (docs/04 §9.3)', () => {
+  it('marks a line whose original audio was purged and keeps its text', () => {
+    const purged: SegmentRecord = { ...segment, state: 'purged' };
+    const html = renderTimelinePage({
+      days,
+      timeline: timeline([utterance('u0', at(9, 59, 30), 60, '这句的原音已经清掉')], [purged]),
+      inboxPath: '/srv/xpin/data/inbox',
+    });
+
+    expect(html).toContain('data-purged="1"');
+    expect(html).toContain('原音已清理');
+    expect(html).toContain('这句的原音已经清掉');
+  });
+
+  it('leaves a line inside the retention window playable as before', () => {
+    const html = renderTimelinePage({
+      days,
+      timeline: timeline([utterance('u0', at(9, 59, 30), 60, '这段还能听')]),
+      inboxPath: '/srv/xpin/data/inbox',
+    });
+
+    expect(html).not.toContain('data-purged=');
+    expect(html).not.toContain('原音已清理');
+    expect(html).toContain('data-offset="60"');
+  });
+});
