@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalProviderId } from './asr/providers.ts';
+import { parseRunAt } from './retention.ts';
 
 export type SenseVoiceConfig = {
   /** Interpreter that has sherpa-onnx installed; the server's own .venv by default. */
@@ -34,6 +35,12 @@ export type Config = {
   cloudApi: CloudApiConfig | undefined;
   /** XPIN_SKIP_AUTH=1 turns the bearer token check off for local tests and CI. Never the default. */
   skipAuth: boolean;
+  /** XPIN_RETENTION_DAYS: days whose original audio is kept before retention deletes it (docs/04 §9.3). */
+  retentionDays: number;
+  /** XPIN_TRANSCRIPT_RETENTION_DAYS: days kept whole; transcripts and cards outlive the audio. */
+  transcriptRetentionDays: number;
+  /** XPIN_RETENTION_AT, local HH:MM: when the daily clean runs. */
+  retentionAt: string;
 };
 
 const DEFAULT_WHISPER_MODEL = join(homedir(), '.cache/whisper/ggml-large-v3-turbo.bin');
@@ -94,12 +101,32 @@ function cloudApi(env: Record<string, string | undefined>): CloudApiConfig | und
   return { baseUrl, apiKey, model };
 }
 
+/** `XPIN_RETENTION_AT=03:30` — the local clock time of the daily clean; the shape is parseRunAt's. */
+function retentionAt(env: Record<string, string | undefined>): string {
+  const raw = (env.XPIN_RETENTION_AT ?? '').trim();
+  if (raw === '') return '03:30';
+  try {
+    parseRunAt(raw);
+  } catch {
+    throw new Error(`XPIN_RETENTION_AT must be HH:MM (local time), got ${JSON.stringify(env.XPIN_RETENTION_AT)}`);
+  }
+  return raw;
+}
+
 export function loadConfig(env: Record<string, string | undefined>, cwd: string): Config {
   const dataDir = env.XPIN_DATA_DIR ? expandHome(env.XPIN_DATA_DIR) : join(cwd, 'data');
   const asrProviders = providerChain(env.ASR_PROVIDER);
   const cloud = cloudApi(env);
   if (asrProviders.includes('cloud-api') && cloud === undefined) {
     throw new Error('ASR_PROVIDER asks for cloud-api but ASR_CLOUD_BASE_URL / ASR_CLOUD_API_KEY / ASR_CLOUD_MODEL are unset');
+  }
+  const retentionDays = integer(env, 'XPIN_RETENTION_DAYS', 30, 1, 3_650);
+  const transcriptRetentionDays = integer(env, 'XPIN_TRANSCRIPT_RETENTION_DAYS', 365, 1, 36_500);
+  // Audio outliving its own transcript would quietly make the audio window meaningless.
+  if (transcriptRetentionDays < retentionDays) {
+    throw new Error(
+      `XPIN_TRANSCRIPT_RETENTION_DAYS (${transcriptRetentionDays}) must not be smaller than XPIN_RETENTION_DAYS (${retentionDays})`,
+    );
   }
 
   return {
@@ -120,5 +147,8 @@ export function loadConfig(env: Record<string, string | undefined>, cwd: string)
     },
     cloudApi: cloud,
     skipAuth: flag(env, 'XPIN_SKIP_AUTH'),
+    retentionDays,
+    transcriptRetentionDays,
+    retentionAt: retentionAt(env),
   };
 }

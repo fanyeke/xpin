@@ -26,6 +26,9 @@ describe('config (docs/04 §9.1 environment driven)', () => {
       },
       cloudApi: undefined,
       skipAuth: false,
+      retentionDays: 30,
+      transcriptRetentionDays: 365,
+      retentionAt: '03:30',
     });
   });
 
@@ -73,6 +76,36 @@ describe('config (docs/04 §9.1 environment driven)', () => {
     expect(() => loadConfig({ XPIN_POLL_MS: '-5' }, '/srv/xpin')).toThrow(/XPIN_POLL_MS/);
     expect(() => loadConfig({ ASR_TIMEOUT_MS: 'soon' }, '/srv/xpin')).toThrow(/ASR_TIMEOUT_MS/);
     expect(() => loadConfig({ XPIN_SKIP_AUTH: 'maybe' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
+  });
+});
+
+describe('retention configuration (docs/04 §9.1, §9.3)', () => {
+  it('reads the two windows and the daily clean time from the environment', () => {
+    const config = loadConfig(
+      { XPIN_RETENTION_DAYS: '7', XPIN_TRANSCRIPT_RETENTION_DAYS: '90', XPIN_RETENTION_AT: '22:15' },
+      '/srv/xpin',
+    );
+    expect(config).toMatchObject({ retentionDays: 7, transcriptRetentionDays: 90, retentionAt: '22:15' });
+  });
+
+  it('refuses a retention value it cannot honour instead of quietly using the default', () => {
+    expect(() => loadConfig({ XPIN_RETENTION_DAYS: 'thirty' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_DAYS/);
+    expect(() => loadConfig({ XPIN_RETENTION_DAYS: '0' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_DAYS/);
+    expect(() => loadConfig({ XPIN_TRANSCRIPT_RETENTION_DAYS: '-1' }, '/srv/xpin')).toThrow(
+      /XPIN_TRANSCRIPT_RETENTION_DAYS/,
+    );
+    expect(() => loadConfig({ XPIN_RETENTION_AT: '3:30' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_AT/);
+    expect(() => loadConfig({ XPIN_RETENTION_AT: '25:00' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_AT/);
+  });
+
+  it('refuses a transcript window shorter than the audio window, which would hide the audio rule', () => {
+    expect(() => loadConfig({ XPIN_RETENTION_DAYS: '90', XPIN_TRANSCRIPT_RETENTION_DAYS: '30' }, '/srv/xpin')).toThrow(
+      /XPIN_TRANSCRIPT_RETENTION_DAYS/,
+    );
+    expect(loadConfig({ XPIN_RETENTION_DAYS: '30', XPIN_TRANSCRIPT_RETENTION_DAYS: '30' }, '/srv/xpin')).toMatchObject({
+      retentionDays: 30,
+      transcriptRetentionDays: 30,
+    });
   });
 });
 

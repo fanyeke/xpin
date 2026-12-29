@@ -7,6 +7,7 @@ import { loadConfig, type Config } from '../src/config.ts';
 import type { Transcode } from '../src/ingest.ts';
 import type { WhisperRunner } from '../src/asr/whisper-cli.ts';
 import { createWhisperProvider } from '../src/asr/whisper-provider.ts';
+import { createRetention } from '../src/retention.ts';
 
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/whisper-zh-tokens.json', import.meta.url), 'utf8')) as unknown;
 const RECORDED_AT = new Date(2026, 11, 29, 10, 0, 0);
@@ -87,6 +88,40 @@ describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline,
     expect(page).toContain('今天早上8点半起床');
 
     await app.stop();
+  });
+
+  it('serves the retention plan and runs the clean through the assembled server (docs/04 §9.3)', async () => {
+    app = createApp({
+      config: config(),
+      transcode: fakeTranscode,
+      providers: [createWhisperProvider(fakeWhisper)],
+      now: () => NOW,
+    });
+    await app.start();
+
+    const preview = await fetch(`${app.url}/admin/retention/preview`).then((r) => r.json());
+    expect(preview).toMatchObject({ audioDays: 30, transcriptDays: 365 });
+
+    const inboxFile = join(dataDir, 'inbox', 'talk.wav');
+    writeFileSync(inboxFile, 'raw audio');
+    utimesSync(inboxFile, RECORDED_AT, RECORDED_AT);
+    await waitFor(() => app!.db.listDayUtterances(DAY).length === 8);
+    expect(existsSync(join(dataDir, 'audio', DAY))).toBe(true);
+
+    // The app's own retention service, pointed at a clock 31 days later, purges only the audio.
+    const later = createRetention({
+      dataDir,
+      db: app.db,
+      log: app.log,
+      audioDays: 30,
+      transcriptDays: 365,
+      runAt: '03:30',
+      now: () => new Date(2027, 0, 29, 4, 0, 0),
+    });
+    expect(later.run().purgedAudio.map((plan) => plan.day)).toEqual([DAY]);
+    expect(existsSync(join(dataDir, 'audio', DAY))).toBe(false);
+    expect(app.db.listDayUtterances(DAY)).toHaveLength(8);
+    expect((await fetch(`${app.url}/v1/audio/${app.db.listDaySegments(DAY)[0]!.id}`)).status).toBe(410);
   });
 
   it('keeps the index consistent when the same drop happens twice', async () => {
