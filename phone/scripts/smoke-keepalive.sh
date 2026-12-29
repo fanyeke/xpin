@@ -151,14 +151,41 @@ PY
   adb shell input tap $coords
 }
 
+# Focus a field, wipe whatever is in it (the emulator IME can double-type into a controlled
+# TextInput), then type the value.
 type_into_edittext() {
   local index="$1" value="$2"
+  local dels
   ui_tap_edittext "$index" || return 1
+  sleep 1
+  dels=$(printf '67 %.0s' $(seq 1 40))
+  adb shell input keyevent 123 $dels
   sleep 1
   adb shell input text "$value"
   sleep 1
-  adb shell input keyevent 4
-  sleep 1
+  hide_keyboard
+}
+
+# BACK only while the IME is up: with no keyboard showing it would leave the screen instead.
+hide_keyboard() {
+  for _ in 1 2 3; do
+    if adb shell dumpsys input_method 2>/dev/null | grep -q "mInputShown=true"; then
+      adb shell input keyevent 4
+      sleep 1
+    else
+      return 0
+    fi
+  done
+  return 0
+}
+
+edittext_values() {
+  ui_dump || return 0
+  python3 - <<'PY'
+import re
+xml = open('/tmp/xpin-ui-keepalive.xml', encoding='utf-8', errors='replace').read()
+print([text for text in re.findall(r'text="([^"]*)"', xml) if text])
+PY
 }
 
 new_pair_code() {
@@ -257,6 +284,7 @@ sleep 2
 pair_code=$(new_pair_code)
 type_into_edittext 0 "$SERVER_URL"
 type_into_edittext 1 "$pair_code"
+echo "pairing form: $(edittext_values)"
 pairs_before=$(mock_count '"result":"PAIR 200"')
 ui_tap_text 开始配对
 for _ in $(seq 1 15); do
@@ -267,6 +295,7 @@ if [ "$(mock_count '"result":"PAIR 200"')" -gt "$pairs_before" ]; then
   ok "配对成功，健康上报带得上 token"
 else
   bad "配对没有到达 mock: $(tail -3 "$MOCK_LOG")"
+  echo "pairing screen after attempt: $(edittext_values)"
 fi
 sleep 2
 
@@ -276,9 +305,9 @@ sleep 2
 ui_dump || bad "uiautomator dump failed on the guide screen"
 for label in 自启动 电池 后台锁定 去应用详情; do
   if ui_has_text "$label"; then
-    ok "引导页出现「$label」"
+    ok "引导页出现「${label}」"
   else
-    bad "引导页缺少「$label」"
+    bad "引导页缺少「${label}」"
   fi
 done
 adb exec-out screencap -p > "$GUIDE_SCREENSHOT"
@@ -326,10 +355,8 @@ if wait_for_health '"type":"killed"' 25; then
 else
   bad "mock 没收到 killed 事件：$(tail -5 "$MOCK_LOG")"
 fi
-count=$(health_events)
-last=$((count - 1))
 echo "last event: $(curl -s "http://127.0.0.1:${PORT}/__health" | python3 -c 'import sys,json;print(json.dumps(json.load(sys.stdin)["events"][-1],ensure_ascii=False))')"
-reason=$(health_event_field "$last" gap)
+reason=$(curl -s "http://127.0.0.1:${PORT}/__health" | python3 -c 'import sys,json;print(json.load(sys.stdin)["events"][-1].get("gap",""))')
 if echo "$reason" | grep -q 'app-killed'; then
   ok "killed 事件带 gap=app-killed"
 else
