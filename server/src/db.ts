@@ -75,8 +75,11 @@ export type XpinDb = {
   /** Replaces every utterance of the segment, so a retranscription never leaves stale lines. */
   saveUtterances(segmentId: string, utterances: Utterance[]): void;
   listDayUtterances(day: string): Utterance[];
-  /** Records a gap the phone reported; the same start time replaces an earlier row (docs/04 §5.4). */
-  saveGap(day: string, gap: Gap): void;
+  /**
+   * Records a gap the phone reported; the same start time replaces an earlier row (docs/04 §5.4).
+   * `segmentId` names the segment that reported it, so a replaced segment takes its gap with it.
+   */
+  saveGap(day: string, gap: Gap, segmentId?: string): void;
   listDayGaps(day: string): Gap[];
   /** Appends one phone health event and returns its row id (docs/dev/health.md). */
   saveHealthEvent(event: HealthEvent & { day: string }): string;
@@ -155,6 +158,7 @@ CREATE TABLE IF NOT EXISTS gaps (
   start TEXT NOT NULL,
   "end" TEXT NOT NULL,
   reason TEXT NOT NULL,
+  segment_id TEXT,
   PRIMARY KEY (day, start)
 );
 
@@ -377,6 +381,10 @@ export function openDb(file: string): XpinDb {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  // A gaps table written before v0.1.8 knows nothing about segments: add the column and keep the
+  // old rows, which then simply belong to no segment (docs/dev/asr.md).
+  const gapColumns = (db.prepare('PRAGMA table_info(gaps)').all() as Row[]).map((row) => str(row, 'name'));
+  if (!gapColumns.includes('segment_id')) db.exec('ALTER TABLE gaps ADD COLUMN segment_id TEXT');
 
   const insertSegmentStmt = db.prepare(`INSERT OR IGNORE INTO segments (${SEGMENT_COLUMNS}) VALUES (${SEGMENT_PLACEHOLDERS})`);
   const replaceSegmentStmt = db.prepare(`INSERT OR REPLACE INTO segments (${SEGMENT_COLUMNS}) VALUES (${SEGMENT_PLACEHOLDERS})`);
@@ -392,8 +400,11 @@ export function openDb(file: string): XpinDb {
   const deleteUtterancesStmt = db.prepare('DELETE FROM utterances WHERE segment_id = ?');
   const dayUtterancesStmt = db.prepare('SELECT * FROM utterances WHERE day = ? ORDER BY start, id');
   const saveGapStmt = db.prepare(
-    'INSERT OR REPLACE INTO gaps (day, start, "end", reason) VALUES (?, ?, ?, ?)',
+    'INSERT OR REPLACE INTO gaps (day, start, "end", reason, segment_id) VALUES (?, ?, ?, ?, ?)',
   );
+  const deleteSegmentTranscriptsStmt = db.prepare('DELETE FROM asr_transcripts WHERE segment_id = ?');
+  const deleteSegmentJudgementsStmt = db.prepare('DELETE FROM asr_judgements WHERE segment_id = ?');
+  const deleteSegmentGapsStmt = db.prepare('DELETE FROM gaps WHERE segment_id = ?');
   const dayGapsStmt = db.prepare('SELECT * FROM gaps WHERE day = ? ORDER BY start, reason');
   const insertHealthEventStmt = db.prepare(
     'INSERT INTO health_events (id, ts, day, device_id, type, ok, checks_json, gap_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -473,7 +484,13 @@ export function openDb(file: string): XpinDb {
     replaceSegment(record) {
       db.exec('BEGIN');
       try {
+        // Everything derived from the old audio goes with it: its transcript, the provider lines
+        // the comparison dashboard shows side by side, the judgements made on them, and the gap
+        // the old upload reported (docs/dev/asr.md).
         deleteUtterancesStmt.run(record.id);
+        deleteSegmentTranscriptsStmt.run(record.id);
+        deleteSegmentJudgementsStmt.run(record.id);
+        deleteSegmentGapsStmt.run(record.id);
         replaceSegmentStmt.run(...segmentValues(record));
         db.exec('COMMIT');
       } catch (error) {
@@ -533,8 +550,8 @@ export function openDb(file: string): XpinDb {
       return (dayUtterancesStmt.all(day) as Row[]).map(toUtterance);
     },
 
-    saveGap(day, gap) {
-      saveGapStmt.run(day, gap.start, gap.end, gap.reason);
+    saveGap(day, gap, segmentId) {
+      saveGapStmt.run(day, gap.start, gap.end, gap.reason, segmentId ?? null);
     },
 
     listDayGaps(day) {

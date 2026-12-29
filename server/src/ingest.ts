@@ -140,9 +140,10 @@ export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): 
     return { status: 'already_indexed' };
   }
   // A silence or interruption the phone reported is a fact about this segment; store it after the
-  // row so a replace that clears the segment's old gaps cannot take the new one with it.
+  // row so a replace that clears the segment's old gaps cannot take the new one with it. The gap
+  // carries the segment id, so a later re-upload of this id drops it together with the old audio.
   const gap = reportedGap(record);
-  if (gap !== undefined) deps.db.saveGap(record.day, gap);
+  if (gap !== undefined) deps.db.saveGap(record.day, gap, record.id);
   // A segment recorded after the delete is new data: the day is live again.
   if (deletedAt !== undefined) deps.db.clearDeletedDay(day);
 

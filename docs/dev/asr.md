@@ -132,14 +132,16 @@ curl -H 'Authorization: Bearer <token>' 'http://127.0.0.1:8787/v1/status?day=202
 
 ## 缺口记录（6.6、5.4）
 
-`PUT /v1/segments/{id}` 带下面任一情况就写一行 `gaps(day, start, end, reason)`：
+`PUT /v1/segments/{id}` 带下面任一情况就写一行 `gaps(day, start, end, reason, segment_id)`：
 
 - `X-Xpin-Prev-Gap-Ms` > 15000 → `reason` 是 `X-Xpin-Interruption-Before` 给的值，没给就是 `not_recorded`；
 - `X-Xpin-Interruption-Before` 不是 `none`（`call` / `focus-loss` / `pause`）→ 即便没给毫秒数也记一行，长度未知时 `start == end`（标在分段开始时间上）。
 
 **语义**：`X-Xpin-Prev-Gap-Ms` 是"这一段开始前那段静音的毫秒数"，所以 `start = 开始时间 − prevGapMs`，`end = 开始时间`。手机端要按这个口径上报。
 
-时间轴 JSON 的 `gaps` = 从分段推导的缺口（`not_recorded` / `asr_failed`）+ 表里存的缺口；两者覆盖同一段静音时保留手机给的原因，不会把来电说成"没录到"。
+`gaps` 表是手机上报缺口的权威，`segment_id` 记住是哪一段报的（v0.1.8 之前建的库在打开时自动加这一列，老行的 `segment_id` 是 NULL）。时间轴 JSON 的 `gaps` = **表里的行** + 从分段推导的缺口（`not_recorded` / `asr_failed`）：同一段静音两边都有时只留表里那行（推导那份丢掉，所以既不会把来电说成"没录到"，也不会把同一个缺口列两遍），`asr_failed` 则总是保留。被重传覆盖的分段（同 id 再 PUT，204）连它的 `gaps` 行一起清掉。
+
+重传同 id（204）会在同一个事务里清掉旧的 `utterances`、`asr_transcripts`（两家提供方的行）、`asr_judgements` 和归属这个分段的 `gaps` 行：旧音频的转写不会再和新音频并排出现在 `/admin/asr`，也不会留下幽灵缺口。
 
 ## 管理页（8.5 基础）
 

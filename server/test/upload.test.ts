@@ -159,6 +159,42 @@ describe('PUT /v1/segments/{id} (docs/04 §4, §5.1)', () => {
     expect(db.getSegment('phone1-0008')).not.toHaveProperty('prevGapMs');
   });
 
+  it('clears the old provider lines, judgements and reported gap when the same id is uploaded again (H5)', async () => {
+    const first = await put(
+      'phone1-0007',
+      headers({ 'x-xpin-prev-gap-ms': '1140000', 'x-xpin-interruption-before': 'call' }),
+    );
+    expect(first.status).toBe(201);
+    for (const provider of ['whisper.cpp', 'sensevoice']) {
+      db.saveTranscriptLines({
+        segmentId: 'phone1-0007',
+        day: DAY,
+        provider,
+        lines: [{ offsetMs: 0, endOffsetMs: 1000, text: '旧音频的转写' }],
+      });
+    }
+    db.saveJudgement({
+      day: DAY,
+      segmentId: 'phone1-0007',
+      offsetMs: 0,
+      leftProvider: 'sensevoice',
+      rightProvider: 'whisper.cpp',
+      judgement: 'left',
+      judgedAt: STARTED_AT.toISOString(),
+    });
+    expect(db.listDayGaps(DAY).map((gap) => gap.reason)).toEqual(['call']);
+
+    const second = await put('phone1-0007', headers({ 'x-xpin-interruption-before': 'pause' }));
+
+    expect(second.status).toBe(204);
+    expect(db.listDayTranscriptLines(DAY, 'whisper.cpp')).toEqual([]);
+    expect(db.listDayTranscriptLines(DAY, 'sensevoice')).toEqual([]);
+    expect(db.listDayJudgements(DAY)).toEqual([]);
+    expect(db.listDayGaps(DAY)).toEqual([
+      { start: STARTED_AT.toISOString(), end: STARTED_AT.toISOString(), reason: 'pause' },
+    ]);
+  });
+
   it('answers 204 on a repeated PUT and replaces the file and the index row', async () => {
     const first = await put('phone1-0007', headers({ 'x-xpin-started-at': new Date(2026, 11, 29, 11, 0, 0).toISOString() }));
     expect(first.status).toBe(201);
