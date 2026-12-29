@@ -171,24 +171,25 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     });
   });
 
-  it('protects /v1/status and the inbox routes the card line adds', async () => {
+  it('protects /v1/status and keeps /v1/inbox open on loopback, where the page fetches it', async () => {
     await boot();
     expect((await fetch(`${server.url}/v1/status?day=${DAY}`)).status).toBe(401);
-    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).toBe(401);
-    expect((await fetch(`${server.url}/v1/inbox/${DAY}/generate`, { method: 'POST' })).status).toBe(401);
+    // No token needed on loopback: the inbox page's browser fetch carries none.
+    const inbox = await fetch(`${server.url}/v1/inbox/${DAY}`);
+    expect(inbox.status).toBe(200);
+    expect(await inbox.json()).toEqual({ day: DAY, cards: [] });
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}/generate`, { method: 'POST' })).status).not.toBe(401);
 
     const headers = { authorization: `Bearer ${pairing.token()}` };
     expect((await fetch(`${server.url}/v1/status?day=${DAY}`, { headers })).status).toBe(200);
-    // v0.1.4 serves the card list; the guard still answers first and the token unlocks it.
-    const inbox = await fetch(`${server.url}/v1/inbox/${DAY}`, { headers });
-    expect(inbox.status).toBe(200);
-    expect(await inbox.json()).toEqual({ day: DAY, cards: [] });
   });
 
   it('keeps the local page and read API open when the server is on loopback only', async () => {
     await boot({ lan: false });
     expect((await fetch(`${server.url}/`)).status).toBe(200);
     expect((await fetch(`${server.url}/v1/days`)).status).toBe(200);
+    // The inbox page fetches /v1/inbox from the browser without a token; loopback must not 401 it.
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).not.toBe(401);
   });
 
   it('needs the token for pages and reads once the server is reachable from the LAN', async () => {
@@ -196,6 +197,9 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     expect((await fetch(`${server.url}/`)).status).toBe(401);
     expect((await fetch(`${server.url}/v1/days`)).status).toBe(401);
     expect((await fetch(`${server.url}/v1/audio/whatever`)).status).toBe(401);
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).toBe(401);
+    // The inbox routes follow the default rule: open on loopback, token on the LAN.
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).toBe(401);
 
     const headers = { authorization: `Bearer ${pairing.token()}` };
     expect((await fetch(`${server.url}/`, { headers })).status).toBe(200);

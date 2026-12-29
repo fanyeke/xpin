@@ -143,8 +143,9 @@ export function needsToken(method: string, parts: string[], auth: ServerAuth): b
   if (method === 'PUT' && section === 'v1/segments') return true;
   if (method === 'POST' && section === 'v1/segments') return true;
   if (section === 'v1/status') return true;
-  if (section === 'v1/inbox') return true;
   if (method === 'DELETE' && section === 'v1/days') return true;
+  // /v1/inbox follows the default rule: the inbox page fetches it from the browser without a
+  // token, so loopback stays open and the LAN still requires it.
   if (section === 'v1/pair' || parts[0] === 'pair') return false;
   return auth.lan;
 }
