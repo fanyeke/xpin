@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
+import type { Gap, SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
 
 export type DaySummary = {
   day: string;
@@ -22,6 +22,9 @@ export type XpinDb = {
   /** Replaces every utterance of the segment, so a retranscription never leaves stale lines. */
   saveUtterances(segmentId: string, utterances: Utterance[]): void;
   listDayUtterances(day: string): Utterance[];
+  /** Records a gap the phone reported; the same start time replaces an earlier row (docs/04 §5.4). */
+  saveGap(day: string, gap: Gap): void;
+  listDayGaps(day: string): Gap[];
   listDays(): DaySummary[];
   close(): void;
 };
@@ -187,6 +190,10 @@ export function openDb(file: string): XpinDb {
   );
   const deleteUtterancesStmt = db.prepare('DELETE FROM utterances WHERE segment_id = ?');
   const dayUtterancesStmt = db.prepare('SELECT * FROM utterances WHERE day = ? ORDER BY start, id');
+  const saveGapStmt = db.prepare(
+    'INSERT OR REPLACE INTO gaps (day, start, "end", reason) VALUES (?, ?, ?, ?)',
+  );
+  const dayGapsStmt = db.prepare('SELECT * FROM gaps WHERE day = ? ORDER BY start, reason');
   const daysStmt = db.prepare(
     `SELECT s.day AS day,
             COUNT(DISTINCT s.id) AS segment_count,
@@ -257,6 +264,18 @@ export function openDb(file: string): XpinDb {
 
     listDayUtterances(day) {
       return (dayUtterancesStmt.all(day) as Row[]).map(toUtterance);
+    },
+
+    saveGap(day, gap) {
+      saveGapStmt.run(day, gap.start, gap.end, gap.reason);
+    },
+
+    listDayGaps(day) {
+      return (dayGapsStmt.all(day) as Row[]).map((row) => ({
+        start: str(row, 'start'),
+        end: str(row, 'end'),
+        reason: str(row, 'reason'),
+      }));
     },
 
     listDays() {

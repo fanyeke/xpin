@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, rmSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { WavInfo } from './audio.ts';
+import { reportedGap } from './gaps.ts';
 import type { XpinDb } from './db.ts';
 import type { Logger } from './log.ts';
 import { localDay } from './log.ts';
@@ -100,6 +101,11 @@ export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): 
     ...(input.interruptionBefore === undefined ? {} : { interruptionBefore: input.interruptionBefore }),
     ...(input.prevGapMs === undefined ? {} : { prevGapMs: input.prevGapMs }),
   };
+
+  // A silence or interruption the phone reported is a fact about this segment; store it so the
+  // timeline can explain the hole instead of guessing (docs/04 §5.4, §6.4).
+  const gap = reportedGap(record);
+  if (gap !== undefined) deps.db.saveGap(record.day, gap);
 
   if (replace) {
     deps.db.replaceSegment(record);

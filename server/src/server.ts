@@ -343,7 +343,12 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       const timeline =
         day === undefined || segments.length === 0
           ? undefined
-          : buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) });
+          : buildDayTimeline({
+              day,
+              segments,
+              utterances: deps.db.listDayUtterances(day),
+              gaps: deps.db.listDayGaps(day),
+            });
       const html = renderTimelinePage({ days, timeline, inboxPath });
       sendHtml(res, method, html);
       return;
@@ -368,7 +373,7 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       sendJson(
         res,
         200,
-        buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) }),
+        buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day), gaps: deps.db.listDayGaps(day) }),
       );
       return;
     }
