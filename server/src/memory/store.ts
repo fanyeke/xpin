@@ -115,8 +115,9 @@ function blankTrimmed(lines: string[]): string[] {
 }
 
 /**
- * Entries are one line or one paragraph: a blank line ends an entry, and a bullet line starts a
- * new entry when the current one is also a single bullet line.
+ * Entries are one line or one paragraph: a blank line ends an entry, and a bullet line starts a new
+ * entry whenever the current entry is itself a bullet — its continuation lines stay with it, so a
+ * bullet never swallows the next one.
  */
 function parseEntries(lines: string[]): string[] {
   const entries: string[] = [];
@@ -131,7 +132,7 @@ function parseEntries(lines: string[]): string[] {
       close();
       continue;
     }
-    if (/^-\s+/.test(line) && current.length === 1 && /^-\s+/.test(current[0]!)) close();
+    if (/^-\s+/.test(line) && /^-\s+/.test(current[0] ?? '')) close();
     current.push(line.replace(/\s+$/, ''));
   }
   close();

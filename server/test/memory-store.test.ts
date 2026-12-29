@@ -122,6 +122,35 @@ describe('memory patches (docs/04 §7.6 patch, never rewrite)', () => {
     expect(store.read('USER')).toBe('# 用户\n\n## 沟通\n\n- 喜欢短句\n- 不喜欢客套\n');
   });
 
+  it('reads a bullet with a continuation line back as one entry, not glued to the next bullet', () => {
+    store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 早上七点起床\n  周末会晚一点' });
+
+    const second = store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 晚上十二点睡' });
+    const written = '# 用户\n\n## 作息\n\n- 早上七点起床\n  周末会晚一点\n- 晚上十二点睡\n';
+
+    expect(second.applied).toBe(true);
+    expect(store.read('USER')).toBe(written);
+
+    // The same line again is now recognised as already there instead of being written twice.
+    const again = store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 晚上十二点睡' });
+    expect(again).toMatchObject({ applied: false, reason: 'duplicate' });
+    expect(store.read('USER')).toBe(written);
+  });
+
+  it('drops only the oldest entry when the oldest bullet carries a continuation line', () => {
+    const tight = createMemoryStore({ dir: join(dir, 'tight-continuation'), limits: { USER: 40 } });
+    tight.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 早上七点起床\n  周末会晚一点' });
+    tight.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 晚上十二点睡' });
+    const outcome = tight.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 中午吃饭' });
+
+    const text = tight.read('USER');
+    expect(outcome.truncated).toBe(true);
+    expect(charCount(text)).toBeLessThanOrEqual(40);
+    expect(text).not.toContain('早上七点起床');
+    expect(text).not.toContain('周末会晚一点');
+    expect(text).toBe('# 用户\n\n## 作息\n\n- 晚上十二点睡\n- 中午吃饭\n');
+  });
+
   it('ignores an append whose entry is already in the section', () => {
     store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 早上七点起床' });
     const before = store.read('USER');
