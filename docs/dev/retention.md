@@ -42,7 +42,13 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 1. `retention.started` 先记下这一趟要动的天（`audioPurge`、`dayDelete`、`starred`），再做任何删除。
 2. **整天删除**：超过 `XPIN_TRANSCRIPT_RETENTION_DAYS` 且未标星的天，走与 `DELETE /v1/days/{day}` 同一套代码（`source: "retention"`）。
 3. **只删原音**：超过 `XPIN_RETENTION_DAYS` 且未标星的天，`segments.state = 'purged'`，删掉 `data/audio/<day>/`。`utterances` 保留，时间轴的该分段多一个 `audioPurged: true`，回听 `GET /v1/audio/{id}` 返回 410 `{ error: "audio_purged" }`（不是 404，音频是有意删掉的）。
-4. `retention.finished` 记下结果：`deletedDays`、`purgedDays`、`bytesFreed`、`errors`。
+4. `retention.finished` 记下结果：`deletedDays`、`purgedDays`、`deferred`、`bytesFreed`、`errors`。
+
+**转写在途的天先留着**：某天只要还有分段处于 `transcribing`，这一趟就跳过它的原音清理，记进 `deferred`（预览、`retention.started` / `retention.finished` 日志和管理页的预览行都会写出来），等那一趟转写落了库，下一趟再清。`markDayAudioPurged` 自己也不会把 `transcribing` 的行标成 `purged`。否则在 provider 还在读 WAV 的时候删目录并改了状态，转写结果会落在一个"已清理"的行上。
+
+### 转写在途时的写回一致性
+
+`pipeline.runOnce` 在 `await chain.transcribe()` 之后、写库之前**同步**重读那一行：`state` 已经不是 `transcribing` 就丢弃结果并写 `asr.dropped`（字段 `segmentId`、`state`，失败时还有 `reason`），不写 `utterances`、不写 `asr_transcripts`、不改状态；失败路径同理，只把仍是 `transcribing` 的行标成 `failed`。sqlite 是同步 API，检查与随后的写入之间没有 `await`，所以不会被插队。这样按天删除、重传覆盖（`received`）与保留清理（`purged`）都不会被在途的转写结果覆盖：删掉的天不会复活出一句，重传后的新音频不会被旧文本标成 `transcribed`，已清理的段回听仍然是 410。
 
 边界按整点本地日算：`cutoffDay(now, N)` 是今天往前 N 天的那一天，`day < cutoff` 才算"超过 N 天"。所以 N=30、今天 2026-12-31 时，2026-12-01 还在窗口内，2026-11-30 才会被清。
 

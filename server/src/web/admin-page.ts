@@ -135,11 +135,17 @@ function renderRetention(input: NonNullable<AdminPageInput['retention']>): strin
   const del = preview.dayDelete.length;
   const delList = preview.dayDelete.map((plan) => plan.day).join('、');
   const starred = preview.starred.length;
+  const deferred = preview.deferred.length;
+  const deferredList = preview.deferred.join('、');
 
   return `<section class="sheet retention" data-retention="1">
 <h2>保留策略</h2>
 <p>原音保留 <strong>${input.audioDays}</strong> 天，转写与卡片保留 <strong>${input.transcriptDays}</strong> 天，每天 <strong>${escapeHtml(input.runAt)}</strong> 自动清理。标星的天永久保留，不参与自动清理。</p>
-<p class="muted" data-preview-purge="${purge}" data-preview-delete="${del}" data-preview-starred="${starred}">此刻预览：会清掉 ${purge} 天的原音${purge === 0 ? '' : `（${escapeHtml(purgeList)}）`}，整天删除 ${del} 天${del === 0 ? '' : `（${escapeHtml(delList)}）`}，标星保留 ${starred} 天。${
+<p class="muted" data-preview-purge="${purge}" data-preview-delete="${del}" data-preview-starred="${starred}" data-preview-deferred="${deferred}">此刻预览：会清掉 ${purge} 天的原音${purge === 0 ? '' : `（${escapeHtml(purgeList)}）`}，整天删除 ${del} 天${del === 0 ? '' : `（${escapeHtml(delList)}）`}，标星保留 ${starred} 天。${
+    deferred === 0
+      ? ''
+      : `另有 ${deferred} 天的分段还在转写，这一趟先留着它们的原音（${escapeHtml(deferredList)}）。`
+  }${
     preview.errors.length === 0 ? '' : `有 ${preview.errors.length} 处读不出，这次预览可能不完整。`
   }</p>
 <div class="actions">
