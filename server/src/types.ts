@@ -1,0 +1,53 @@
+/** Domain shapes shared across modules. Mirrors docs/04 §3 "数据形状". */
+
+export type SegmentState = 'received' | 'transcribing' | 'transcribed' | 'failed';
+export type SegmentFormat = 'wav' | 'opus-webm' | 'm4a' | 'mp3' | 'flac' | 'other';
+export type SegmentTrigger = 'continuous' | 'vad' | 'inbox' | 'upload';
+
+export type SegmentRecord = {
+  id: string;
+  /** Local calendar day of `startedAt`; a segment crossing midnight belongs to the day it started. */
+  day: string;
+  startedAt: string;
+  durationMs: number;
+  format: SegmentFormat;
+  sampleRate: number;
+  trigger: SegmentTrigger;
+  deviceId: string;
+  /** Original file name, kept for provenance only. */
+  sourceName: string;
+  /** Phone reported reason for the silence right before this segment (docs/04 §3 SegmentMeta). */
+  interruptionBefore?: 'call' | 'focus-loss' | 'pause' | 'app-killed' | 'none';
+  /** Phone reported distance from the previous segment, in milliseconds. */
+  prevGapMs?: number;
+  state: SegmentState;
+  /** Path of the 16 kHz mono WAV relative to the data directory. */
+  path: string;
+  error?: string;
+};
+
+export type Utterance = {
+  id: string;
+  day: string;
+  start: string;
+  end: string;
+  text: string;
+  segmentId: string;
+  /** Playback offset inside the segment, in milliseconds (docs/04 §6.5). */
+  offsetMs: number;
+  asrProvider: string;
+};
+
+export type Gap = {
+  start: string;
+  end: string;
+  reason: string;
+};
+
+export type DayTimeline = {
+  day: string;
+  segments: SegmentRecord[];
+  utterances: Utterance[];
+  gaps: Gap[];
+  stats: { recordedMs: number; gapMs: number; utteranceCount: number; chars: number };
+};

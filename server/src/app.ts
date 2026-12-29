@@ -1,0 +1,114 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { createWhisperRunner, type WhisperRunner } from './asr/whisper-cli.ts';
+import { transcodeToWav } from './audio.ts';
+import type { Config } from './config.ts';
+import { openDb, type XpinDb } from './db.ts';
+import { createInboxWatcher, type InboxWatcher } from './inbox.ts';
+import type { Transcode } from './ingest.ts';
+import { createLogger, type Logger } from './log.ts';
+import { createPipeline, type Pipeline } from './pipeline.ts';
+import { startServer, type HttpServer } from './server.ts';
+
+export type AppOptions = {
+  config: Config;
+  /** Test seams: real ffmpeg and whisper-cli are used when these are omitted. */
+  transcode?: Transcode;
+  runWhisper?: WhisperRunner;
+  now?: () => Date;
+};
+
+export type App = {
+  config: Config;
+  db: XpinDb;
+  log: Logger;
+  url: string;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+};
+
+/** Composition root: inbox watcher + transcription queue + HTTP API and page in one process. */
+export function createApp(options: AppOptions): App {
+  const { config } = options;
+  const now = options.now;
+  const log = createLogger({
+    dir: join(config.dataDir, 'logs'),
+    ...(now === undefined ? {} : { now }),
+  });
+  const db = openDb(join(config.dataDir, 'db', 'xpin.sqlite'));
+  const transcode: Transcode =
+    options.transcode ??
+    (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
+  const runWhisper: WhisperRunner =
+    options.runWhisper ??
+    createWhisperRunner({
+      whisperBin: config.whisperBin,
+      modelPath: config.whisperModel,
+      lang: config.lang,
+      dataDir: config.dataDir,
+    });
+
+  const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, runWhisper, log });
+  let watcher: InboxWatcher | undefined;
+  let server: HttpServer | undefined;
+  let queueTimer: NodeJS.Timeout | undefined;
+  let queue: Promise<unknown> = Promise.resolve();
+  let stopped = false;
+
+  /** Serialises transcription; a burst of drops queues up behind the run in flight. */
+  const kick = (): void => {
+    queue = queue.then(async () => {
+      await pipeline.runOnce();
+    }).catch((error: unknown) => {
+      log.error('pipeline.run_failed', { reason: error instanceof Error ? error.message : String(error) });
+    });
+  };
+
+  return {
+    config,
+    db,
+    log,
+    url: '',
+
+    async start() {
+      mkdirSync(join(config.dataDir, 'inbox'), { recursive: true });
+      mkdirSync(join(config.dataDir, 'audio'), { recursive: true });
+      mkdirSync(join(config.dataDir, 'tmp'), { recursive: true });
+
+      pipeline.recover();
+
+      watcher = createInboxWatcher({
+        dataDir: config.dataDir,
+        db,
+        transcode,
+        log,
+        pollIntervalMs: config.pollIntervalMs,
+        ...(now === undefined ? {} : { now }),
+      });
+      watcher.start();
+
+      server = await startServer(
+        { dataDir: config.dataDir, db, log, transcode, onSegmentStored: kick },
+        { host: config.host, port: config.port },
+      );
+      this.url = server.url;
+
+      // Anything already queued (a previous run, or an upload) is picked up on the next tick.
+      queueTimer = setInterval(kick, config.pollIntervalMs);
+      kick();
+      log.info('server.started', { url: this.url, dataDir: config.dataDir });
+    },
+
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      if (queueTimer !== undefined) clearInterval(queueTimer);
+      queueTimer = undefined;
+      watcher?.stop();
+      await queue;
+      await server?.close();
+      db.close();
+      log.info('server.stopped', {});
+    },
+  };
+}

@@ -1,0 +1,350 @@
+import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { dirname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import { adoptCanonicalWav } from './audio.ts';
+import type { XpinDb } from './db.ts';
+import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
+import type { Logger } from './log.ts';
+import { buildDayTimeline } from './timeline/day-timeline.ts';
+import type { SegmentRecord } from './types.ts';
+import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
+import { renderTimelinePage } from './web/timeline-page.ts';
+
+export type ServerDeps = {
+  dataDir: string;
+  db: XpinDb;
+  log: Logger;
+  transcode: Transcode;
+  now?: () => Date;
+  /** Called after an upload lands so the caller can wake the transcription queue. */
+  onSegmentStored?: (record: SegmentRecord) => void;
+};
+
+export type StartOptions = { host?: string; port?: number };
+
+export type HttpServer = {
+  url: string;
+  port: number;
+  close(): Promise<void>;
+};
+
+const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** Segment ids end up in file paths, so the shape is checked instead of repaired. */
+const SEGMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    'cache-control': 'no-store',
+  });
+  res.end(payload);
+}
+
+type Range = 'invalid' | { start: number; end: number } | null;
+
+/** Single byte range only; anything else falls back to a full body, as RFC 9110 allows. */
+export function parseRange(header: string | null | undefined, size: number): Range {
+  if (header === null || header === undefined || header === '') return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (match === null) return null;
+  const [, rawStart, rawEnd] = match;
+  if (rawStart === '' && rawEnd === '') return 'invalid';
+
+  let start: number;
+  let end: number;
+  if (rawStart === '') {
+    const suffix = Number(rawEnd);
+    if (suffix <= 0) return 'invalid';
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd === '' ? size - 1 : Math.min(Number(rawEnd), size - 1);
+  }
+  if (start > end || start >= size) return 'invalid';
+  return { start, end };
+}
+
+/** Decodes one path segment; a malformed escape is an id that cannot be valid, not a server error. */
+function decodePart(part: string): string | undefined {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Streams the request body to `dest`, refusing more than MAX_UPLOAD_BYTES. Returns the bytes written. */
+async function readUpload(req: IncomingMessage, dest: string): Promise<number> {
+  let received = 0;
+  const limiter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      received += chunk.length;
+      if (received > MAX_UPLOAD_BYTES) {
+        callback(new HttpError(413, 'upload_too_large'));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+  await pipeline(req, limiter, createWriteStream(dest));
+  return received;
+}
+
+export async function startServer(deps: ServerDeps, options: StartOptions = {}): Promise<HttpServer> {
+  const ingestDeps: IngestDeps = {
+    dataDir: deps.dataDir,
+    db: deps.db,
+    transcode: deps.transcode,
+    log: deps.log,
+  };
+
+  const handleAudio = (req: IncomingMessage, res: ServerResponse, segmentId: string): void => {
+    const segment = deps.db.getSegment(segmentId);
+    if (segment === undefined) {
+      sendJson(res, 404, { error: 'unknown_segment' });
+      return;
+    }
+    const file = join(deps.dataDir, segment.path);
+    let size: number;
+    try {
+      size = statSync(file).size;
+    } catch {
+      // The index points at a file we cannot read: report it, never pretend the audio is empty.
+      deps.log.error('audio.missing', { segmentId, path: segment.path });
+      sendJson(res, 404, { error: 'audio_missing' });
+      return;
+    }
+
+    const range = parseRange(req.headers.range, size);
+    const headers: Record<string, string> = {
+      'content-type': 'audio/wav',
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-store',
+    };
+
+    if (range === 'invalid') {
+      res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` });
+      res.end();
+      return;
+    }
+
+    if (range === null) {
+      res.writeHead(200, { ...headers, 'content-length': size });
+      if (req.method === 'HEAD') res.end();
+      else pipeline(createReadStream(file), res).catch(() => res.destroy());
+      return;
+    }
+
+    res.writeHead(206, {
+      ...headers,
+      'content-length': range.end - range.start + 1,
+      'content-range': `bytes ${range.start}-${range.end}/${size}`,
+    });
+    if (req.method === 'HEAD') res.end();
+    else pipeline(createReadStream(file, { start: range.start, end: range.end }), res).catch(() => res.destroy());
+  };
+
+  /**
+   * PUT /v1/segments/{id} (docs/04 §4, §5.1), also behind the POST /v1/segments alias. The id is the
+   * idempotency key: the first upload is 201, a repeat replaces the file and the row and is 204.
+   * `idSource` names where the id came from, for the 400 detail.
+   */
+  const handleUpload = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    segmentId: string | undefined,
+    idSource: string,
+  ): Promise<void> => {
+    if (segmentId === undefined || !SEGMENT_ID_PATTERN.test(segmentId)) {
+      sendJson(res, 400, { error: 'invalid_segment_id', detail: `${idSource} must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}` });
+      return;
+    }
+    let meta: UploadMeta;
+    try {
+      meta = parseUploadHeaders(req.headers);
+    } catch (error) {
+      if (!(error instanceof UploadError)) throw error;
+      sendJson(res, error.status, { error: error.code, header: error.header, detail: error.detail });
+      return;
+    }
+
+    const replaced = deps.db.getSegment(segmentId) !== undefined;
+    const { day, relPath } = segmentFile(meta.startedAt, segmentId);
+    // The body lands as a .tmp next to its destination, so the final rename stays on one filesystem
+    // whatever the upload turns out to need (docs/04 §5.1 atomic rename).
+    const tmpPath = join(deps.dataDir, `${relPath}.tmp`);
+    mkdirSync(dirname(tmpPath), { recursive: true });
+
+    try {
+      let bytes: number;
+      try {
+        bytes = await readUpload(req, tmpPath);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: error.message });
+          return;
+        }
+        throw error;
+      }
+
+      // A body that already is 16 kHz mono is moved into place; everything else goes through ffmpeg,
+      // then the row joins the same transcription queue as a dropped file.
+      const transcode: Transcode = async (input) => adoptCanonicalWav(input) ?? deps.transcode(input);
+      const record = await storeSegment({ ...ingestDeps, transcode }, {
+        segmentId,
+        srcFile: tmpPath,
+        startedAt: meta.startedAt,
+        format: meta.format,
+        sourceName: `${segmentId}.wav`,
+        trigger: meta.trigger,
+        deviceId: meta.deviceId,
+        replace: true,
+        ...(meta.interruptionBefore === undefined ? {} : { interruptionBefore: meta.interruptionBefore }),
+        ...(meta.prevGapMs === undefined ? {} : { prevGapMs: meta.prevGapMs }),
+      });
+      if (record === undefined) throw new Error(`storeSegment refused to replace ${segmentId}`);
+
+      deps.onSegmentStored?.(record);
+      deps.log.info('upload.accepted', {
+        segmentId,
+        day,
+        bytes,
+        contentType: meta.contentType,
+        auth: meta.auth,
+        sampleRate: meta.sampleRate,
+        ...(meta.durationMs === undefined ? {} : { reportedDurationMs: meta.durationMs }),
+        replaced,
+      });
+      if (replaced) {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      sendJson(res, 201, { segmentId: record.id, day: record.day, state: record.state });
+    } finally {
+      rmSync(tmpPath, { force: true });
+    }
+  };
+
+  const inboxPath = join(deps.dataDir, 'inbox');
+
+  const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const url = new URL(req.url ?? '/', 'http://xpin.local');
+    const parts = url.pathname.split('/').filter((part) => part !== '');
+    const method = req.method ?? 'GET';
+
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 0) {
+      const days = deps.db.listDays();
+      const requested = url.searchParams.get('day') ?? undefined;
+      const day = requested !== undefined && DAY_PATTERN.test(requested) ? requested : days[0]?.day;
+      const segments = day === undefined ? [] : deps.db.listDaySegments(day);
+      const timeline =
+        day === undefined || segments.length === 0
+          ? undefined
+          : buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) });
+      const html = renderTimelinePage({ days, timeline, inboxPath });
+      const payload = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': payload.length,
+        'cache-control': 'no-store',
+      });
+      if (method === 'HEAD') res.end();
+      else res.end(payload);
+      return;
+    }
+
+    if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 2) {
+      sendJson(res, 200, { days: deps.db.listDays() });
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'days' && parts[3] === 'timeline' && parts.length === 4) {
+      const day = decodeURIComponent(parts[2]!);
+      if (!DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const segments = deps.db.listDaySegments(day);
+      if (segments.length === 0) {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      sendJson(
+        res,
+        200,
+        buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) }),
+      );
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'audio' && parts.length === 3) {
+      handleAudio(req, res, decodeURIComponent(parts[2]!));
+      return;
+    }
+
+    if (method === 'PUT' && parts[0] === 'v1' && parts[1] === 'segments' && parts.length === 3) {
+      await handleUpload(req, res, decodePart(parts[2]!), 'path segment id');
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'segments' && parts.length === 2) {
+      // Compatibility alias for the first phone build, removed in v0.1.2 (docs/dev/server.md).
+      const id = req.headers['x-xpin-segment-id'];
+      await handleUpload(req, res, Array.isArray(id) ? id[0] : id, 'X-Xpin-Segment-Id');
+      return;
+    }
+
+    sendJson(res, 404, { error: 'not_found' });
+  };
+
+  const server = createServer((req, res) => {
+    handler(req, res).catch((error: unknown) => {
+      deps.log.error('http.failed', {
+        method: req.method,
+        url: req.url,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      if (!res.headersSent) sendJson(res, 500, { error: 'internal' });
+      else res.destroy();
+    });
+  });
+
+  const port = options.port ?? 0;
+  const host = options.host ?? '127.0.0.1';
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+
+  const address = server.address();
+  const boundPort = typeof address === 'object' && address !== null ? address.port : port;
+  const url = `http://${host}:${boundPort}`;
+
+  return {
+    url,
+    port: boundPort,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
