@@ -53,8 +53,9 @@ open http://127.0.0.1:8787/inbox/$(date +%F)
 | --- | --- |
 | 标签 | 只留 `h4 p blockquote ol li time div span small b strong em button`；其他标签去壳留字（`<a>文字</a>` → `文字`） |
 | 整块删除 | `script style iframe object embed svg math noscript template title textarea select applet noembed noframes xmp`，连同内容一起删（不然脚本会变成正文） |
-| 属性 | 只留 `class` 和 `style`；所有 `on*`、`href`、`src` 等一律丢弃，所以 `javascript:` 和外链无处落脚 |
-| class | 基础集合 `tl bars hot chips q ctx mini big`（`design/index.html` 正文用到的），加上该卡片 `classes` 里声明的名字；不合规或不在集合里的类名删掉，删空则去掉属性 |
+| 属性 | 只留 `class` 和 `style`，同名属性合并成一条（浏览器只认第一条，重复的 `style` 会变成畸形输出）；所有 `on*`、`href`、`src` 等一律丢弃，所以 `javascript:` 和外链无处落脚 |
+| 文本 | 正文里 `<`、`>`、`&` 都转义（写进去的 `&lt;` 原样显示，不会被浏览器解码成字符） |
+| class | 基础集合 `tl bars hot chips q ctx mini big`（`design/index.html` 正文用到的），加上该卡片 `classes` 里声明的名字；不合规、不在集合里或是页面外壳自己的类名（`SHELL_CLASSES`：`cover band card grid-cards fb on stars play` 等）都删掉，删空则去掉属性 |
 | style | 只保留 `height` / `width`，值必须是百分比（`/^\d{1,3}(\.\d+)?%$/`）；`url(...)`、`expression(...)`、`calc(...)` 都进不来 |
 | 大小 | 输入超过 16 KB，或清洗后仍超过 16 KB → 降级 |
 | 解析失败 | 标签畸形、闭合标签找不到开标签、`<script>` / 注释没关掉 → 降级为 `<h4>{title}</h4><p>{纯文本}</p>`，纯文本去标签、去脚本、压空白、截 300 字 |
@@ -73,7 +74,7 @@ open http://127.0.0.1:8787/inbox/$(date +%F)
 | GET | `/inbox/{day}` | 网页收件箱（`?filter=feedback`、`?theme=<id>`） |
 | GET | `/themes/<path>` | `design/themes/` 下的静态资源（封面、清单）；带 `..` 或绝对路径一律 404 |
 
-鉴权本版没做（docs/04 §8.5 是 v0.1.2），默认只听 `127.0.0.1`。
+鉴权不在本条基线里（docs/04 §8.5 归 v0.1.2 那条线）：`/v1/inbox/*` 在本机 loopback 上不带 token 也开放，跨机（`XPIN_HOST=0.0.0.0`）才要带 token——合上 v0.1.2 的鉴权线之后才是这个行为，本条基线默认只听 `127.0.0.1`，把监听放开到局域网就等于不设防。
 
 ## 收件箱页（`src/web/inbox-page.ts`）
 
