@@ -48,6 +48,8 @@ export type XpinDb = {
   getSegment(id: string): SegmentRecord | undefined;
   listSegmentsByState(state: SegmentState): SegmentRecord[];
   listDaySegments(day: string): SegmentRecord[];
+  /** Source file name of every inbox-dropped segment, per day: what a day's delete may remove (docs/04 §6.1). */
+  listInboxSources(): { day: string; sourceName: string }[];
   /** Replaces every utterance of the segment, so a retranscription never leaves stale lines. */
   saveUtterances(segmentId: string, utterances: Utterance[]): void;
   listDayUtterances(day: string): Utterance[];
@@ -270,6 +272,7 @@ export function openDb(file: string): XpinDb {
   const getSegmentStmt = db.prepare('SELECT * FROM segments WHERE id = ?');
   const byStateStmt = db.prepare('SELECT * FROM segments WHERE state = ? ORDER BY started_at, id');
   const daySegmentsStmt = db.prepare('SELECT * FROM segments WHERE day = ? ORDER BY started_at, id');
+  const inboxSourcesStmt = db.prepare("SELECT day, source_name FROM segments WHERE trigger = 'inbox'");
   const insertUtteranceStmt = db.prepare(
     `INSERT INTO utterances (id, day, segment_id, start, "end", text, offset_ms, asr_provider)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -351,6 +354,13 @@ export function openDb(file: string): XpinDb {
 
     listDaySegments(day) {
       return (daySegmentsStmt.all(day) as Row[]).map(toSegment);
+    },
+
+    listInboxSources() {
+      return (inboxSourcesStmt.all() as Row[]).map((row) => ({
+        day: str(row, 'day'),
+        sourceName: str(row, 'source_name'),
+      }));
     },
 
     saveUtterances(segmentId, utterances) {

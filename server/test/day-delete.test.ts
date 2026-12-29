@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type XpinDb } from '../src/db.ts';
+import { deleteDay as deleteDayModule } from '../src/day-delete.ts';
 import { createLogger, localDay } from '../src/log.ts';
 import { createPairing, type PairingService } from '../src/pairing.ts';
 import { startServer, type HttpServer, type ServerAuth } from '../src/server.ts';
@@ -236,5 +237,92 @@ describe('DELETE /v1/days/{day}?confirm=1 cascade (docs/04 §5.5)', () => {
     expect(timeline.status).toBe(404);
     expect(await timeline.json()).toEqual({ error: 'unknown_day', day: DAY });
     expect((await fetch(`${server.url}/v1/days/${EARLIER}/timeline`)).status).toBe(200);
+  });
+
+  it('removes the day audio directory, its inbox source file and the timeline file, and logs day.deleted', async () => {
+    const response = await deleteDay(DAY);
+    const body = (await response.json()) as {
+      day: string;
+      rows: Record<string, number>;
+      bytes: number;
+      files: { audioDir: boolean; inboxFiles: string[]; timelineFile: boolean };
+      fileErrors: string[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(existsSync(join(dataDir, 'audio', DAY))).toBe(false);
+    expect(existsSync(join(dataDir, 'audio', EARLIER))).toBe(true);
+    expect(existsSync(join(dataDir, 'inbox', 'pixel8-20261229.wav'))).toBe(false);
+    expect(existsSync(join(dataDir, 'inbox', 'pixel8-20261228.wav'))).toBe(true);
+    expect(existsSync(join(dataDir, 'timeline', `${DAY}.json`))).toBe(false);
+
+    expect(body.bytes).toBeGreaterThan(0);
+    expect(body.files).toEqual({ audioDir: true, inboxFiles: ['pixel8-20261229.wav'], timelineFile: true });
+    expect(body.fileErrors).toEqual([]);
+
+    const logged = logLines().find((line) => line.event === 'day.deleted');
+    expect(logged).toBeDefined();
+    expect(logged?.day).toBe(DAY);
+    expect(logged?.source).toBe('api');
+    expect((logged?.rows as Record<string, number>).segments).toBe(2);
+    expect(logged?.files).toEqual(body.files);
+  });
+
+  it('keeps an inbox file that another day still claims', async () => {
+    const shared = segment({
+      id: 'inbox-shared-1111aaaa',
+      sourceName: 'shared.wav',
+      trigger: 'inbox',
+      deviceId: 'local',
+      path: `audio/${DAY}/inbox-shared-1111aaaa.wav`,
+    });
+    db.insertSegment(shared);
+    db.insertSegment({
+      ...shared,
+      id: 'inbox-shared-2222bbbb',
+      day: EARLIER,
+      startedAt: new Date(2026, 11, 28, 8, 0, 0).toISOString(),
+      path: `audio/${EARLIER}/inbox-shared-2222bbbb.wav`,
+    });
+    writeFileSync(join(dataDir, 'inbox', 'shared.wav'), makeWav({ seconds: 1 }));
+
+    const response = await deleteDay(DAY);
+    expect(response.status).toBe(200);
+    expect(existsSync(join(dataDir, 'inbox', 'shared.wav'))).toBe(true);
+
+    // Once the other day is gone too, its own delete may drop the file.
+    expect((await deleteDay(EARLIER)).status).toBe(200);
+    expect(existsSync(join(dataDir, 'inbox', 'shared.wav'))).toBe(false);
+  });
+});
+
+describe('day deletion file failures (docs/dev/retention.md)', () => {
+  it('logs a file it cannot remove and keeps the rows deleted instead of rolling back', () => {
+    const dir = join(dataDir, 'logs', 'unremovable');
+    const outcome = deleteDayModule(
+      {
+        dataDir,
+        db,
+        log: createLogger({ dir, now: () => NOW }),
+        now: () => NOW,
+        remove: (path) => {
+          throw new Error(`EACCES: ${path}`);
+        },
+      },
+      DAY,
+      { source: 'api' },
+    );
+
+    expect(outcome.status).toBe('deleted');
+    expect(dayRowCounts(DAY).segments).toBe(0);
+
+    const lines = readFileSync(join(dir, `${DAY}.log`), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.filter((line) => line.event === 'day.file_failed')).toHaveLength(3);
+    const logged = lines.find((line) => line.event === 'day.deleted');
+    expect(logged?.fileErrors).toHaveLength(3);
+    expect((logged?.files as { audioDir: boolean }).audioDir).toBe(false);
   });
 });
