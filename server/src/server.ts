@@ -8,6 +8,7 @@ import type { AsrProvider } from './asr/provider.ts';
 import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './asr/quality.ts';
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
+import { deleteDay, type DayDeleteDeps } from './day-delete.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import type { Logger } from './log.ts';
 import type { PairingService } from './pairing.ts';
@@ -134,6 +135,7 @@ export function needsToken(method: string, parts: string[], auth: ServerAuth): b
   if (method === 'POST' && section === 'v1/segments') return true;
   if (section === 'v1/status') return true;
   if (section === 'v1/inbox') return true;
+  if (method === 'DELETE' && section === 'v1/days') return true;
   if (section === 'v1/pair' || parts[0] === 'pair') return false;
   return auth.lan;
 }
@@ -207,6 +209,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     db: deps.db,
     transcode: deps.transcode,
     log: deps.log,
+  };
+
+  const deleteDeps: DayDeleteDeps = {
+    dataDir: deps.dataDir,
+    db: deps.db,
+    log: deps.log,
+    ...(deps.now === undefined ? {} : { now: deps.now }),
   };
 
   const handleAudio = (req: IncomingMessage, res: ServerResponse, segmentId: string): void => {
@@ -399,6 +408,28 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       handleAudio(req, res, decodeURIComponent(parts[2]!));
       return;
     }
+
+    // --- v0.1.8: delete one day (docs/04 §5.5) ---
+    if (method === 'DELETE' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 3) {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      // Deleting is irreversible, so the caller has to say it twice: once with DELETE, once with ?confirm=1.
+      if (url.searchParams.get('confirm') !== '1') {
+        sendJson(res, 400, { error: 'confirm_required', detail: 'pass ?confirm=1 to delete a day' });
+        return;
+      }
+      const outcome = deleteDay(deleteDeps, day, { source: 'api', force: url.searchParams.get('force') === '1' });
+      if (outcome.status === 'not_found') {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      sendJson(res, 200, outcome);
+      return;
+    }
+    // --- end v0.1.8 delete route ---
 
     // --- v0.1.3: admin (docs/04 §8.5 基础) ---
     if ((method === 'GET' || method === 'HEAD') && parts.length === 1 && parts[0] === 'admin') {

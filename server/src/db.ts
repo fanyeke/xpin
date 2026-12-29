@@ -64,6 +64,12 @@ export type XpinDb = {
   saveJudgement(judgement: AsrJudgement): void;
   listDayJudgements(day: string): AsrJudgement[];
   listDays(): DaySummary[];
+  /**
+   * Deletes every row of one day and returns the count per table (docs/04 §5.5). Only tables that
+   * actually exist are touched, so a table another version owns (cards, runs) never turns a delete
+   * into a crash.
+   */
+  deleteDay(day: string): Record<string, number>;
   close(): void;
 };
 
@@ -169,6 +175,24 @@ CREATE TABLE IF NOT EXISTS feedback (
 `;
 
 type Row = Record<string, unknown>;
+
+/**
+ * Every table that carries a day column, in the order a day's data is dropped (docs/04 §5.5).
+ * `cards`, `feedback` and `runs` belong to the card and review lines; deleteDay only touches the
+ * ones sqlite reports as present, so a database without them deletes cleanly.
+ */
+const DAY_TABLES = [
+  'segments',
+  'utterances',
+  'gaps',
+  'asr_transcripts',
+  'asr_judgements',
+  'events',
+  'reviews',
+  'cards',
+  'feedback',
+  'runs',
+] as const;
 
 const str = (row: Row, column: string): string => String(row[column]);
 const optStr = (row: Row, column: string): string | undefined =>
@@ -292,6 +316,7 @@ export function openDb(file: string): XpinDb {
       GROUP BY s.day
       ORDER BY s.day DESC`,
   );
+  const tablesStmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'");
 
   return {
     insertSegment(record) {
@@ -448,6 +473,24 @@ export function openDb(file: string): XpinDb {
         utteranceCount: num(row, 'utterance_count'),
         recordedMs: num(row, 'recorded_ms'),
       }));
+    },
+
+    deleteDay(day) {
+      const present = new Set((tablesStmt.all() as Row[]).map((row) => str(row, 'name')));
+      const counts: Record<string, number> = {};
+      db.exec('BEGIN');
+      try {
+        for (const table of DAY_TABLES) {
+          if (!present.has(table)) continue;
+          // The table names come from DAY_TABLES, never from the caller, so this stays parameterised.
+          counts[table] = Number(db.prepare(`DELETE FROM ${table} WHERE day = ?`).run(day).changes);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return counts;
     },
 
     close() {
