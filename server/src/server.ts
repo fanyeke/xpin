@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -313,11 +313,12 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       return;
     }
 
-    const replaced = deps.db.getSegment(segmentId) !== undefined;
     const { day, relPath } = segmentFile(meta.startedAt, segmentId);
     // The body lands as a .tmp next to its destination, so the final rename stays on one filesystem
-    // whatever the upload turns out to need (docs/04 §5.1 atomic rename).
-    const tmpPath = join(deps.dataDir, `${relPath}.tmp`);
+    // whatever the upload turns out to need (docs/04 §5.1 atomic rename). The name carries a
+    // per-request uuid: two PUTs for one id must never stream into the same file, or the second
+    // request writes into the renamed audio while the first one adopts it (H4).
+    const tmpPath = join(deps.dataDir, `${relPath}.${randomUUID()}.tmp`);
     mkdirSync(dirname(tmpPath), { recursive: true });
 
     try {
@@ -373,9 +374,9 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         auth: meta.auth,
         sampleRate: meta.sampleRate,
         ...(meta.durationMs === undefined ? {} : { reportedDurationMs: meta.durationMs }),
-        replaced,
+        replaced: stored.replaced,
       });
-      if (replaced) {
+      if (stored.replaced) {
         res.writeHead(204);
         res.end();
         return;

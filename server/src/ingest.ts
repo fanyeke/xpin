@@ -74,7 +74,7 @@ function sha256File(file: string): Promise<string> {
  * because the segment's day was deleted before the segment was recorded (docs/dev/retention.md).
  */
 export type StoreResult =
-  | { status: 'stored'; record: SegmentRecord }
+  | { status: 'stored'; record: SegmentRecord; replaced: boolean }
   | { status: 'already_indexed' }
   | { status: 'day_deleted'; day: string; deletedAt: number };
 
@@ -82,6 +82,8 @@ export type StoreResult =
  * Turns one source file into data/audio/<day>/<id>.wav and indexes it as "received".
  * When the segment id is already indexed the ingest is idempotent (docs/04 §5.3, §5.4); with
  * `replace` the existing row and its transcript give way to the new upload instead.
+ * `replaced` says whether a row with this id existed when this ingest committed: two concurrent
+ * uploads of one id commit one after the other, so exactly one of them is the first (H4).
  */
 export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): Promise<StoreResult> {
   const replace = input.replace ?? false;
@@ -125,11 +127,14 @@ export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): 
     ...(input.prevGapMs === undefined ? {} : { prevGapMs: input.prevGapMs }),
   };
 
+  // The row as the commit point sees it: another upload for the same id may have landed while the
+  // transcoder was running, so the entry-time lookup is only good for the early-out above.
+  const current = deps.db.getSegment(input.segmentId);
   if (replace) {
     deps.db.replaceSegment(record);
     // A re-upload filed under another day must not leave the previous audio behind.
-    if (existing !== undefined && existing.path !== relPath) {
-      rmSync(join(deps.dataDir, existing.path), { force: true });
+    if (current !== undefined && current.path !== relPath) {
+      rmSync(join(deps.dataDir, current.path), { force: true });
     }
   } else if (!deps.db.insertSegment(record)) {
     return { status: 'already_indexed' };
@@ -147,9 +152,9 @@ export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): 
     durationMs: info.durationMs,
     source: input.sourceName,
     trigger: input.trigger,
-    ...(replace && existing !== undefined ? { replaced: true } : {}),
+    ...(current !== undefined ? { replaced: true } : {}),
   });
-  return { status: 'stored', record };
+  return { status: 'stored', record, replaced: current !== undefined };
 }
 
 /**

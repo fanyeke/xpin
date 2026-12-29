@@ -46,7 +46,7 @@ data/
 - `day` 是本地时区的日期。拖入文件没有录制时间，取文件自身的修改时间；上传分段取 `X-Xpin-Started-At` 在电脑时区的日期。跨午夜的分段归开始时间所在日（docs/04 §5.3）。
 - `segmentId` = `inbox-<文件名 slug>-<内容哈希前 8 位>`（拖入），或手机给的 id（上传）。同一个文件重复拖入不会产生第二条记录；同名但内容变了是新分段。
 - 分段状态：`received → transcribing → transcribed | failed`。进程被杀后，留在 `transcribing` 的行会在下次启动时重新排队。
-- 上传体先落在 `audio/<day>/<segmentId>.wav.tmp`，成功后改名（或被 ffmpeg 的 `.part` 替代），用完即删；只有进程中途被杀才可能留下。
+- 上传体先落在 `audio/<day>/<segmentId>.wav.<uuid>.tmp`（每个请求一个 uuid，两个并发的同 id 上传不会共用同一个临时文件），成功后改名（或被 ffmpeg 的 `.part` 替代），用完即删；只有进程中途被杀才可能留下。
 
 ## 接口
 
@@ -80,14 +80,14 @@ data/
 
 可选头缺省就用默认值；给了但不合规（不是整数、不在枚举里）也是 400，不会悄悄丢掉。
 
-落盘：请求体先写到 `data/audio/<day>/<segmentId>.wav.tmp`（和目标同目录，改名才是原子的），上限 200 MB，超出 413 并删掉半截文件。`day` 按 `X-Xpin-Started-At` 在电脑时区的日期。体已经是 16 kHz 单声道 16-bit WAV 就原子改名到 `.wav`，跳过 ffmpeg；否则和拖入目录一样经 ffmpeg 转码（写 `.part` 再改名）。然后写入索引 `state=received`、叫醒转写队列（和拖入目录同一条流水线），`.tmp` 用完即删。
+落盘：请求体先写到 `data/audio/<day>/<segmentId>.wav.<uuid>.tmp`（和目标同目录，改名才是原子的；uuid 每个请求一个，所以并发的同 id 上传各写各的临时文件），上限 200 MB，超出 413 并删掉半截文件。`day` 按 `X-Xpin-Started-At` 在电脑时区的日期。体已经是 16 kHz 单声道 16-bit WAV 就原子改名到 `.wav`，跳过 ffmpeg；否则和拖入目录一样经 ffmpeg 转码（写 `.part` 再改名）。然后写入索引 `state=received`、叫醒转写队列（和拖入目录同一条流水线），`.tmp` 用完即删。
 
 返回：
 
 | 码 | 含义 | 手机该怎么做（docs/04 §4.2） |
 | --- | --- | --- |
 | 201 | `{ segmentId, day, state: "received" }`，首次收到 | 记为成功 |
-| 204 | 同一 id 再次 PUT：文件和索引行已覆盖，旧的转写结果清掉，重新排队转写 | 记为成功 |
+| 204 | 同一 id 再次 PUT：文件和索引行已覆盖，旧的转写结果清掉，重新排队转写（两个并发同 id 上传里后到的那个也是 204；这一天刚被按天删除且分段录制于删除之前时同样回 204 但不落库，见 [retention.md](retention.md)） | 记为成功 |
 | 400 | `{ error: "invalid_segment_id", detail }` 或 `{ error: "invalid_header", header, detail }` | 报文有 bug，别重试，记事件 |
 | 413 | `{ error: "upload_too_large" }`，超过 200 MB | 切小重传 |
 | 415 | `{ error: "unsupported_media_type", header, detail }` | 本版只收 wav |

@@ -119,10 +119,13 @@ describe('PUT /v1/segments/{id} (docs/04 §4, §5.1)', () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ segmentId: 'phone1-0007', day: DAY, state: 'received' });
 
-    // Not 16 kHz mono, so it goes through the transcoder: from a .tmp next to the destination.
+    // Not 16 kHz mono, so it goes through the transcoder: from a per-request .tmp next to the destination.
     expect(transcodeCalls).toHaveLength(1);
     expect(transcodeCalls[0]!.dest).toBe(storedPath('phone1-0007'));
-    expect(transcodeCalls[0]!.src).toBe(`${storedPath('phone1-0007')}.tmp`);
+    const tmp = transcodeCalls[0]!.src;
+    expect(tmp.startsWith(`${storedPath('phone1-0007')}.`)).toBe(true);
+    expect(tmp.endsWith('.tmp')).toBe(true);
+    expect(tmp).not.toBe(`${storedPath('phone1-0007')}.tmp`);
     expect(existsSync(storedPath('phone1-0007'))).toBe(true);
     expect(readdirSync(join(dataDir, 'audio', DAY))).toEqual(['phone1-0007.wav']);
 
@@ -257,7 +260,8 @@ describe('PUT /v1/segments/{id} (docs/04 §4, §5.1)', () => {
     expect(transcodeCalls).toEqual([]);
     expect(db.getSegment('phone1-0007')).toBeUndefined();
     expect(existsSync(storedPath('phone1-0007'))).toBe(false);
-    expect(existsSync(`${storedPath('phone1-0007')}.tmp`)).toBe(false);
+    const dayDir = join(dataDir, 'audio', DAY);
+    expect(existsSync(dayDir) ? readdirSync(dayDir) : []).toEqual([]);
   });
 
   it('records the presented token and the reported metadata without validating or logging the token', async () => {
