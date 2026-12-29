@@ -6,6 +6,7 @@ import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
+import com.xpin.recording.SelfCheckWorker
 import com.xpin.recording.XpinRecordingPackage
 
 class MainApplication : Application(), ReactApplication {
@@ -23,5 +24,7 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     loadReactNative(this)
+    // 15 minute self-check (module 3.6). Safe to call on every start.
+    SelfCheckWorker.schedule(this)
   }
 }

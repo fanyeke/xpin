@@ -42,7 +42,7 @@ class RecorderService : Service() {
     private const val SEGMENTS_DIR = "segments"
     private const val QUEUE_DB = "queue.db"
     private const val CHANNEL_ID = "xpin_recorder"
-    private const val NOTIFICATION_ID = 3301
+    const val NOTIFICATION_ID = 3301
     private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
     private const val HEARTBEAT_MS = 5_000L
     private const val RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
@@ -68,6 +68,7 @@ class RecorderService : Service() {
   private lateinit var audioManager: AudioManager
   private lateinit var notificationManager: NotificationManager
   private lateinit var vadGate: VadGate
+  private lateinit var keepAlive: KeepAliveCenter
 
   private var engine: RecorderEngine? = null
   private var currentWriter: WavWriter? = null
@@ -193,6 +194,7 @@ class RecorderService : Service() {
     settings = RecorderSettings(kv, BuildConfig.SEGMENT_DURATION_MS, KeystoreCipher())
     gapLog = GapLog(kv)
     sessionWatch = SessionWatch(kv)
+    keepAlive = KeepAliveCenter(this)
     vadGate = VadGate(VadConfig(), SpeechDetectors.create(this), enabled = settings.vadEnabled())
     store = SegmentStore(File(filesDir, SEGMENTS_DIR))
     stats = RecorderStats(kv)
@@ -281,7 +283,12 @@ class RecorderService : Service() {
       sink = sink,
       vad = vadGate,
     )
-    sessionWatch.beginSession(System.currentTimeMillis())?.let { gapLog.add(it) }
+    val startedAtMs = System.currentTimeMillis()
+    sessionWatch.beginSession(startedAtMs)?.let { gap ->
+      // v0.1.2 already logged the gap; v0.1.9 also reports it to the computer as a health event.
+      gapLog.add(gap)
+      uploadExecutor.execute { keepAlive.recordKilled(gap, startedAtMs) }
+    }
     newEngine.start()
     engine = newEngine
     enterForeground()

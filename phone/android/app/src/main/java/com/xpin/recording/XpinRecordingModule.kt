@@ -34,10 +34,13 @@ class XpinRecordingModule(
     const val STATUS_EVENT = "XpinRecorderStatus"
     private const val REQUEST_CODE_PERMISSIONS = 4401
     private const val TAG = "XpinRecorder"
+    private const val EVENT_PREVIEW_COUNT = 5
   }
 
   private val settings =
     RecorderSettings(SharedPrefsKeyValueStore(reactContext), cipher = KeystoreCipher())
+  private val guideStore = GuideStore(SharedPrefsKeyValueStore(reactContext))
+  private val keepAlive = KeepAliveCenter(reactContext)
   private val mainHandler = Handler(Looper.getMainLooper())
   private val ioExecutor = Executors.newSingleThreadExecutor()
   private var pendingPermissionPromise: Promise? = null
@@ -249,6 +252,94 @@ class XpinRecordingModule(
       setOf(RecorderState.RECORDING, RecorderState.PAUSED),
       promise,
     )
+  }
+
+  /** What the phone is, plus the brand entry the guide screen renders. */
+  override fun getDeviceProfile(promise: Promise) {
+    val guide = BrandResolver(GuideCatalog.load(reactContext) ?: emptyList())
+      .resolve(Build.MANUFACTURER ?: "", Build.BRAND ?: "")
+    val map = Arguments.createMap().apply {
+      putString("manufacturer", Build.MANUFACTURER ?: "")
+      putString("brand", Build.BRAND ?: "")
+      putString("model", Build.MODEL ?: "")
+      putInt("sdkInt", Build.VERSION.SDK_INT)
+      putString("brandId", guide?.id ?: "")
+      putString("brandName", guide?.displayName ?: "")
+      val osNames = Arguments.createArray()
+      guide?.osNames?.forEach { osNames.pushString(it) }
+      putArray("osNames", osNames)
+    }
+    promise.resolve(map)
+  }
+
+  override fun getGuideProgress(brandId: String, promise: Promise) {
+    val done = Arguments.createArray()
+    guideStore.doneSteps(brandId).sorted().forEach { done.pushString(it) }
+    promise.resolve(done)
+  }
+
+  override fun setGuideStepDone(brandId: String, stepId: String, done: Boolean, promise: Promise) {
+    guideStore.setDone(brandId, stepId, done)
+    promise.resolve(null)
+  }
+
+  /** Launches a step's settings screen; the native layer owns intents, the UI stays in RN. */
+  override fun openGuideStepIntent(brandId: String, stepId: String, promise: Promise) {
+    val step = GuideCatalog.step(reactContext, brandId, stepId)
+    if (step == null) {
+      promise.resolve(false)
+      return
+    }
+    val context: Context = reactContext.currentActivity ?: reactContext
+    mainHandler.post { promise.resolve(GuideLauncher.open(context, step)) }
+  }
+
+  override fun getKeepAliveStatus(promise: Promise) {
+    ioExecutor.execute { promise.resolve(keepAliveMap()) }
+  }
+
+  /** The debug button on the status screen: run the same check the 15 minute worker runs. */
+  override fun runSelfCheckNow(promise: Promise) {
+    ioExecutor.execute {
+      keepAlive.runSelfCheck()
+      promise.resolve(keepAliveMap())
+    }
+  }
+
+  private fun keepAliveMap(): WritableMap {
+    val latest = keepAlive.latestCheck()
+    val selfCheck = Arguments.createMap().apply {
+      putBoolean("hasResult", latest != null)
+      putDouble("ts", (latest?.ts ?: 0L).toDouble())
+      putBoolean("ok", latest?.ok ?: false)
+      putInt("passed", latest?.passedCount() ?: 0)
+      putInt("total", latest?.checks?.size ?: 0)
+      val checks = Arguments.createArray()
+      latest?.checks?.forEach { entry ->
+        checks.pushMap(
+          Arguments.createMap().apply {
+            putString("name", entry.key)
+            putBoolean("passed", entry.value)
+          },
+        )
+      }
+      putArray("checks", checks)
+    }
+    val events = Arguments.createArray()
+    for (event in keepAlive.recentEvents(EVENT_PREVIEW_COUNT)) {
+      events.pushMap(
+        Arguments.createMap().apply {
+          putDouble("ts", event.ts.toDouble())
+          putString("type", event.type.wire)
+          putBoolean("ok", event.ok)
+        },
+      )
+    }
+    return Arguments.createMap().apply {
+      putMap("selfCheck", selfCheck)
+      putArray("events", events)
+      putInt("pendingReports", keepAlive.pendingReports())
+    }
   }
 
   override fun addListener(eventName: String) {}
