@@ -2,7 +2,7 @@ import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import {Card, Notice, PillButton, Screen} from '../components';
 import {controlEnabled} from '../controls';
-import {formatDuration, statusLabel} from '../format';
+import {formatDuration, gapReasonLabel, statusLabel} from '../format';
 import {colors, fonts, radii, spacing} from '../theme';
 import type {PermissionStatus, RecorderSettings, RecorderStatus} from '../types';
 
@@ -17,6 +17,7 @@ type Props = {
   onStop: () => void;
   onOpenPermissions: () => void;
   onOpenSettings: () => void;
+  onOpenPairing: () => void;
 };
 
 export function HomeScreen({
@@ -30,6 +31,7 @@ export function HomeScreen({
   onStop,
   onOpenPermissions,
   onOpenSettings,
+  onOpenPairing,
 }: Props) {
   const enabled = controlEnabled(status, permissions?.microphone === true);
   const dotStyle =
@@ -38,6 +40,7 @@ export function HomeScreen({
       : status.state === 'paused'
         ? styles.dotPaused
         : styles.dotIdle;
+  const gaps = status.recentGaps.slice(0, 5);
 
   return (
     <Screen title="录音" caption="前台服务常驻通知，分段自动上传">
@@ -60,6 +63,21 @@ export function HomeScreen({
         </View>
       </Card>
 
+      {status.needsPairing ? (
+        <Notice>
+          <Text testID="needs-pairing">
+            电脑端拒绝了 token，需要重新配对；上传已暂停
+          </Text>
+        </Notice>
+      ) : null}
+      {status.needsPairing ? (
+        <PillButton
+          testID="nav-pairing"
+          label="重新配对"
+          variant="primary"
+          onPress={onOpenPairing}
+        />
+      ) : null}
       {settings && !settings.serverUrl ? (
         <Notice>未配置服务器地址，分段只保存在手机本地</Notice>
       ) : null}
@@ -70,6 +88,20 @@ export function HomeScreen({
         <Notice>
           <Text testID="control-error">{error}</Text>
         </Notice>
+      ) : null}
+
+      {gaps.length > 0 ? (
+        <Card>
+          <Text style={styles.gapTitle}>最近的缺口</Text>
+          {gaps.map((gap, index) => (
+            <Text
+              key={`${gap.startedAtMs}-${index}`}
+              testID={`gap-${index}`}
+              style={styles.gapRow}>
+              {`${gapReasonLabel(gap.reason)} · ${formatDuration(gap.endedAtMs - gap.startedAtMs)}`}
+            </Text>
+          ))}
+        </Card>
       ) : null}
 
       <View style={styles.controls}>
@@ -181,6 +213,16 @@ const styles = StyleSheet.create({
   },
   controls: {
     gap: spacing.sm,
+  },
+  gapTitle: {
+    color: colors.inkMuted,
+    fontSize: 12,
+    marginBottom: 4,
+  },
+  gapRow: {
+    color: colors.inkPrimary,
+    fontFamily: fonts.mono,
+    fontSize: 12,
   },
   navRow: {
     flexDirection: 'row',

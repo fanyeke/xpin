@@ -1,4 +1,4 @@
-import type {RecorderStatus} from './types';
+import type {GapReason, RecorderStatus} from './types';
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
@@ -22,5 +22,22 @@ export function statusLabel(status: RecorderStatus): string {
       return '已停止';
     default:
       return '未录音';
+  }
+}
+
+export function gapReasonLabel(reason: GapReason): string {
+  switch (reason) {
+    case 'pause':
+      return '手动暂停';
+    case 'call':
+      return '来电';
+    case 'focus-loss':
+      return '焦点丢失';
+    case 'app-killed':
+      return '进程被杀';
+    case 'silent':
+      return '安静无语音';
+    default:
+      return '缺口';
   }
 }

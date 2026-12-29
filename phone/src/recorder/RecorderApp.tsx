@@ -3,12 +3,20 @@ import {Alert} from 'react-native';
 import {getNativeBridge} from './native';
 import type {RecorderBridge} from './native';
 import {HomeScreen} from './screens/HomeScreen';
+import {PairingScreen} from './screens/PairingScreen';
 import {PermissionsScreen} from './screens/PermissionsScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
 import {INITIAL_STATUS} from './types';
-import type {PermissionStatus, RecorderSettings, RecorderStatus} from './types';
+import type {
+  PairOutcome,
+  PermissionStatus,
+  RecorderSettings,
+  RecorderStatus,
+} from './types';
 
-type Screen = 'home' | 'permissions' | 'settings';
+type Screen = 'home' | 'permissions' | 'settings' | 'pairing';
+
+const PAIRING_CODE = /^[0-9]{6}$/;
 
 export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
   const activeBridge = useMemo(() => bridge ?? getNativeBridge(), [bridge]);
@@ -18,6 +26,9 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
   const [settings, setSettings] = useState<RecorderSettings | null>(null);
   const [serverUrlDraft, setServerUrlDraft] = useState('');
   const [tokenDraft, setTokenDraft] = useState('');
+  const [pairingCode, setPairingCode] = useState('');
+  const [pairingOutcome, setPairingOutcome] = useState<PairOutcome | null>(null);
+  const [pairingBusy, setPairingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refreshStatus = useCallback(async () => {
@@ -127,6 +138,93 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
     await refreshSettings();
   }, [activeBridge, refreshSettings, serverUrlDraft, tokenDraft]);
 
+  const handleUnpair = useCallback(async () => {
+    await activeBridge.unpair();
+    await refreshSettings();
+    await refreshStatus();
+  }, [activeBridge, refreshSettings, refreshStatus]);
+
+  const handleVadToggle = useCallback(
+    async (enabled: boolean) => {
+      try {
+        await activeBridge.setVadEnabled(enabled);
+      } catch (e) {
+        setError(`切换 VAD 失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+      await refreshSettings();
+    },
+    [activeBridge, refreshSettings],
+  );
+
+  const handleTestConnection = useCallback(async () => {
+    setPairingOutcome(null);
+    setPairingBusy(true);
+    try {
+      await activeBridge.saveSettings(serverUrlDraft, tokenDraft);
+      setPairingOutcome(await activeBridge.testConnection(serverUrlDraft));
+    } catch (e) {
+      setPairingOutcome({
+        ok: false,
+        serverVersion: '',
+        message: `连通性测试失败：${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setPairingBusy(false);
+    }
+  }, [activeBridge, serverUrlDraft, tokenDraft]);
+
+  const handlePair = useCallback(async () => {
+    const code = pairingCode.trim();
+    if (!PAIRING_CODE.test(code)) {
+      setPairingOutcome({
+        ok: false,
+        serverVersion: '',
+        message: '配对码是 6 位数字，看电脑端 /pair 页',
+      });
+      return;
+    }
+    setPairingOutcome(null);
+    setPairingBusy(true);
+    try {
+      await activeBridge.saveSettings(serverUrlDraft, tokenDraft);
+      const outcome = await activeBridge.pair(code);
+      setPairingOutcome(outcome);
+      if (outcome.ok) {
+        setPairingCode('');
+        await refreshSettings();
+        await refreshStatus();
+        setScreen('home');
+      }
+    } catch (e) {
+      setPairingOutcome({
+        ok: false,
+        serverVersion: '',
+        message: `配对失败：${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setPairingBusy(false);
+    }
+  }, [activeBridge, pairingCode, refreshSettings, refreshStatus, serverUrlDraft, tokenDraft]);
+
+  if (screen === 'pairing') {
+    return (
+      <PairingScreen
+        serverUrl={serverUrlDraft}
+        code={pairingCode}
+        busy={pairingBusy}
+        outcome={pairingOutcome}
+        onChangeServerUrl={setServerUrlDraft}
+        onChangeCode={setPairingCode}
+        onTest={handleTestConnection}
+        onPair={handlePair}
+        onBack={() => {
+          setPairingOutcome(null);
+          setScreen('home');
+        }}
+      />
+    );
+  }
+
   if (screen === 'permissions') {
     return (
       <PermissionsScreen
@@ -151,6 +249,8 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
         onChangeServerUrl={setServerUrlDraft}
         onChangeToken={setTokenDraft}
         onSave={handleSaveSettings}
+        onUnpair={handleUnpair}
+        onToggleVad={handleVadToggle}
         onBack={() => setScreen('home')}
       />
     );
@@ -168,6 +268,7 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
       onStop={handleStop}
       onOpenPermissions={() => setScreen('permissions')}
       onOpenSettings={() => setScreen('settings')}
+      onOpenPairing={() => setScreen('pairing')}
     />
   );
 }
