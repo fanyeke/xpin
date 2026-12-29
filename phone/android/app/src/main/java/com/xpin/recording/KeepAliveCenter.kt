@@ -12,6 +12,28 @@ import android.os.PowerManager
 import android.util.Log
 import com.xpin.R
 import java.io.File
+import java.util.concurrent.Executors
+
+/**
+ * One background thread for keep-alive network work. Reporting a killed session must never block
+ * the recorder's upload thread or the main thread, so everything that talks to `POST /v1/health`
+ * outside WorkManager/RN hops onto this queue.
+ */
+object KeepAliveExecutor {
+  private val executor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "xpin-keepalive")
+  }
+
+  fun execute(task: () -> Unit) {
+    executor.execute {
+      try {
+        task()
+      } catch (e: Exception) {
+        Log.w("XpinRecorder", "keep-alive task failed", e)
+      }
+    }
+  }
+}
 
 /**
  * Android side of module 3.6: turns the device's real state into a [SelfCheckInput], stores the

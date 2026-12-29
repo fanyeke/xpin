@@ -3,7 +3,6 @@ package com.xpin.recording
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.util.Log
 
 /**
  * `BOOT_COMPLETED`: Android 14+ forbids starting a `microphone` foreground service from a boot
@@ -16,18 +15,12 @@ class BootReceiver : BroadcastReceiver() {
     val center = KeepAliveCenter(context)
     SelfCheckNotifier.notifyBootPrompt(context)
     val pending = goAsync()
-    Thread {
+    KeepAliveExecutor.execute {
       try {
         center.recordBooted()
-      } catch (e: Exception) {
-        Log.w(TAG, "recording the booted event failed", e)
       } finally {
         pending.finish()
       }
-    }.start()
-  }
-
-  private companion object {
-    const val TAG = "XpinRecorder"
+    }
   }
 }

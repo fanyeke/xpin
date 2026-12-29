@@ -111,6 +111,22 @@ sys.exit(0 if needle in xml else 1)
 PY
 }
 
+# Metro's first bundle after --reset-cache is slower than a fixed sleep, so wait for a label.
+wait_for_text() {
+  local label="$1" tries="${2:-60}"
+  for _ in $(seq 1 "$tries"); do
+    if ui_has_text "$label"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+dump_react_errors() {
+  adb logcat -d -s ReactNativeJS:* AndroidRuntime:E 2>/dev/null | tail -15
+}
+
 ui_tap_edittext() {
   ui_dump || { bad "uiautomator dump failed before EditText $1"; return 1; }
   local coords
@@ -228,7 +244,12 @@ adb shell pm grant com.xpin android.permission.RECORD_AUDIO
 adb shell pm grant com.xpin android.permission.POST_NOTIFICATIONS
 adb shell cmd deviceidle whitelist +com.xpin >/dev/null 2>&1 || true
 adb shell am start -n com.xpin/.MainActivity >/dev/null
-sleep 8
+if wait_for_text 设置 90; then
+  ok "首页已渲染"
+else
+  bad "首页没有渲染出来"
+  dump_react_errors
+fi
 ui_tap_text 设置
 sleep 2
 ui_tap_text 配对
@@ -250,7 +271,7 @@ fi
 sleep 2
 
 log "5/8 brand detection and the guide screen"
-ui_tap_text 保活引导
+ui_tap_text 保活引导 20
 sleep 2
 ui_dump || bad "uiautomator dump failed on the guide screen"
 for label in 自启动 电池 后台锁定 去应用详情; do
@@ -293,7 +314,12 @@ echo "prefs before kill: $(app_prefs | grep -o 'name="session_open">[^<]*')"
 adb shell am force-stop com.xpin
 sleep 2
 adb shell am start -n com.xpin/.MainActivity >/dev/null
-sleep 8
+if wait_for_text 开始 90; then
+  ok "杀进程后重新打开，首页恢复"
+else
+  bad "杀进程后首页没有渲染出来"
+  dump_react_errors
+fi
 ui_tap_text 开始 12
 if wait_for_health '"type":"killed"' 25; then
   ok "mock 收到 killed 事件"

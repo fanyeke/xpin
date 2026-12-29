@@ -287,7 +287,7 @@ class RecorderService : Service() {
     sessionWatch.beginSession(startedAtMs)?.let { gap ->
       // v0.1.2 already logged the gap; v0.1.9 also reports it to the computer as a health event.
       gapLog.add(gap)
-      uploadExecutor.execute { keepAlive.recordKilled(gap, startedAtMs) }
+      KeepAliveExecutor.execute { keepAlive.recordKilled(gap, startedAtMs) }
     }
     newEngine.start()
     engine = newEngine
