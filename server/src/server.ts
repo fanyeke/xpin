@@ -7,6 +7,7 @@ import type { XpinDb } from './db.ts';
 import { storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import type { Logger } from './log.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
+import { renderTimelinePage } from './web/timeline-page.ts';
 import type { SegmentFormat, SegmentRecord, SegmentTrigger } from './types.ts';
 
 export type ServerDeps = {
@@ -232,10 +233,33 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
   };
 
+  const inboxPath = join(deps.dataDir, 'inbox');
+
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://xpin.local');
     const parts = url.pathname.split('/').filter((part) => part !== '');
     const method = req.method ?? 'GET';
+
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 0) {
+      const days = deps.db.listDays();
+      const requested = url.searchParams.get('day') ?? undefined;
+      const day = requested !== undefined && DAY_PATTERN.test(requested) ? requested : days[0]?.day;
+      const segments = day === undefined ? [] : deps.db.listDaySegments(day);
+      const timeline =
+        day === undefined || segments.length === 0
+          ? undefined
+          : buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) });
+      const html = renderTimelinePage({ days, timeline, inboxPath });
+      const payload = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': payload.length,
+        'cache-control': 'no-store',
+      });
+      if (method === 'HEAD') res.end();
+      else res.end(payload);
+      return;
+    }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 2) {
       sendJson(res, 200, { days: deps.db.listDays() });
