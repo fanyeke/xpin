@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.BatteryManager
 import android.os.Build
@@ -117,6 +118,7 @@ class KeepAliveCenter(context: Context) {
       batteryPct = batteryPct(),
       vadEnabled = settings.vadEnabled(),
       lastSpeechAtMs = RecorderStats(kv).lastSpeechAtMs(),
+      localNetworkGranted = localNetworkGranted(),
     )
   }
 
@@ -127,6 +129,15 @@ class KeepAliveCenter(context: Context) {
     if (!manager.areNotificationsEnabled()) return false
     val active = manager.activeNotifications ?: return false
     return active.any { it.id == RecorderService.NOTIFICATION_ID }
+  }
+
+  /** Android 17+ blocks LAN access without this permission; below 37 there is nothing to check. */
+  private fun localNetworkGranted(): Boolean? {
+    val sdkInt = Build.VERSION.SDK_INT
+    if (!LocalNetwork.required(sdkInt)) return null
+    return LocalNetwork.granted(sdkInt) { permission ->
+      app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
   }
 
   private fun ignoringBatteryOptimizations(): Boolean {
@@ -192,6 +203,7 @@ object SelfCheckNotifier {
     SelfCheck.CHECK_BATTERY_OPTIMIZATION -> "未加入电池优化白名单"
     SelfCheck.CHECK_RECENT_SEGMENT -> "20 分钟没有写新分段"
     SelfCheck.CHECK_BATTERY -> "电量低于 ${SelfCheck.LOW_BATTERY_PCT}%"
+    SelfCheck.CHECK_LOCAL_NETWORK -> "未允许本地网络，连不上家里电脑"
     else -> check
   }
 

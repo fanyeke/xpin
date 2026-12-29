@@ -85,9 +85,11 @@ class XpinRecordingModule(
     val powerManager = reactContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val batteryIgnored =
       powerManager?.isIgnoringBatteryOptimizations(reactContext.packageName) ?: false
+    val localNetwork = LocalNetwork.granted(sdkInt) { permission -> hasPermission(permission) }
     val map = Arguments.createMap().apply {
       putBoolean("microphone", microphone)
       putBoolean("notifications", notifications)
+      putBoolean("localNetwork", localNetwork)
       putBoolean("batteryOptimizationIgnored", batteryIgnored)
       putInt("sdkInt", sdkInt)
     }

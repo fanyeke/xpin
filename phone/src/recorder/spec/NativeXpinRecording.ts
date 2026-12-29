@@ -21,6 +21,7 @@ export type NativeStatusPayload = {
 export type NativePermissionsPayload = {
   microphone: boolean;
   notifications: boolean;
+  localNetwork: boolean;
   batteryOptimizationIgnored: boolean;
   sdkInt: number;
 };

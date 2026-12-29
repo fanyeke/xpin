@@ -32,6 +32,8 @@ function buildSteps(props: Props): Step[] {
   const batteryIgnored = permissions?.batteryOptimizationIgnored === true;
   const sdkInt = permissions?.sdkInt ?? 0;
   const notificationSupported = sdkInt >= 33;
+  const localNetworkSupported = sdkInt >= 37;
+  const localNetworkGranted = permissions?.localNetwork === true;
 
   const microphone: Step = {
     key: 'microphone',
@@ -62,6 +64,24 @@ function buildSteps(props: Props): Step[] {
         : null,
   };
 
+  const localNetwork: Step = {
+    key: 'local-network',
+    title: '本地网络',
+    explanation: '连家里电脑需要这个权限。',
+    granted: localNetworkSupported ? localNetworkGranted : true,
+    statusText: localNetworkSupported
+      ? localNetworkGranted
+        ? '已允许'
+        : '未允许'
+      : '系统不需要',
+    actionLabel: null,
+    onAction: () => {},
+    degrade:
+      localNetworkSupported && !localNetworkGranted
+        ? '没给本地网络权限：手机连不上电脑，录音传不出去。'
+        : null,
+  };
+
   const battery: Step = {
     key: 'battery',
     title: '电池优化',
@@ -73,7 +93,9 @@ function buildSteps(props: Props): Step[] {
     degrade: batteryIgnored ? null : '系统可能在锁屏后暂停录音，建议把 xpin 设为无限制。',
   };
 
-  return [microphone, notifications, battery];
+  return localNetworkSupported
+    ? [microphone, notifications, localNetwork, battery]
+    : [microphone, notifications, battery];
 }
 
 export function PermissionsScreen(props: Props) {
