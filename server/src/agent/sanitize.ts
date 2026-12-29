@@ -225,8 +225,8 @@ function filterClass(value: string, allowed: Set<string>, removed: string[]): st
   const kept: string[] = [];
   for (const name of value.split(/\s+/)) {
     if (name === '') continue;
-    if (allowed.has(name)) kept.push(name);
-    else removed.push(`class:${name}`);
+    if (!allowed.has(name)) removed.push(`class:${name}`);
+    else if (!kept.includes(name)) kept.push(name);
   }
   return kept.length === 0 ? undefined : kept.join(' ');
 }
@@ -251,14 +251,24 @@ function filterStyle(value: string, removed: string[]): string | undefined {
 }
 
 function renderAttributes(tag: string, attrs: Attr[], allowed: Set<string>, removed: string[]): string {
-  const out: string[] = [];
+  // html has one attribute per name — a browser keeps the first and drops the rest — so repeated
+  // `style` (or `class`) attributes are merged, never emitted twice.
+  const values = new Map<string, string[]>();
   for (const attr of attrs) {
     const name = attr.name.toLowerCase();
     if (!ALLOWED_ATTRS.has(name)) {
       removed.push(`${name}@${tag}`);
       continue;
     }
-    const value = name === 'class' ? filterClass(attr.value, allowed, removed) : filterStyle(attr.value, removed);
+    const seen = values.get(name);
+    if (seen === undefined) values.set(name, [attr.value]);
+    else seen.push(attr.value);
+  }
+
+  const out: string[] = [];
+  for (const [name, parts] of values) {
+    const value =
+      name === 'class' ? filterClass(parts.join(' '), allowed, removed) : filterStyle(parts.join(';'), removed);
     if (value !== undefined) out.push(`${name}="${escapeAttr(value)}"`);
   }
   return out.length === 0 ? '' : ` ${out.join(' ')}`;
