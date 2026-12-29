@@ -106,6 +106,41 @@ data class HealthEvent(
 }
 
 /**
+ * The newest events whether or not they were delivered, so the status screen can show what
+ * happened lately even after the computer took them.
+ */
+class HealthEventLog(
+  private val store: KeyValueStore,
+  private val limit: Int = DEFAULT_LIMIT,
+) {
+  fun add(event: HealthEvent) {
+    val rows = read().toMutableList()
+    rows -= event
+    rows += event
+    store.putString(KEY, rows.takeLast(limit).joinToString("\n") { it.toJson() })
+  }
+
+  /** Newest first. */
+  fun recent(count: Int): List<HealthEvent> =
+    read().takeLast(limit).takeLast(count.coerceAtLeast(0)).reversed()
+
+  private fun read(): List<HealthEvent> {
+    val raw = store.getString(KEY) ?: return emptyList()
+    val rows = mutableListOf<HealthEvent>()
+    for (line in raw.split("\n")) {
+      if (line.isBlank()) continue
+      rows += HealthEvent.fromJson(line) ?: continue
+    }
+    return rows
+  }
+
+  companion object {
+    const val DEFAULT_LIMIT = 10
+    private const val KEY = "health_log"
+  }
+}
+
+/**
  * Pending health reports, oldest first, at most [limit]. A failed send keeps the event here so the
  * next self-check retries it; only the newest [limit] survive a long offline stretch.
  */
