@@ -299,7 +299,7 @@ else
 fi
 
 log "6/8 VAD on: 60 s of emulator silence must produce no segments"
-ui_tap_text 返回
+ui_tap_text 返回 || true
 sleep 2
 ui_tap_text 开始
 sleep 2
@@ -354,9 +354,9 @@ done
 puts_after=$(mock_put_count)
 echo "notification: $(notification_text)"
 if [ "$uploaded" = "1" ] && [ "$puts_after" -gt "$puts_before" ]; then
-  ok "2 分钟内全部上传（PUT $puts_before → $puts_after）"
+  ok "2 分钟内全部上传（PUT $puts_before → ${puts_after}）"
 else
-  bad "2 分钟内没有全部上传（待上传 ${pending:-?}，PUT $puts_before → $puts_after）"
+  bad "2 分钟内没有全部上传（待上传 ${pending:-?}，PUT $puts_before → ${puts_after}）"
 fi
 adb exec-out screencap -p > "$STATUS_SCREENSHOT"
 echo "screenshot=$STATUS_SCREENSHOT"
