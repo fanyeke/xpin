@@ -6,7 +6,7 @@ xpin is a personal "life context recorder": an Android phone captures audio all 
 
 - Sole user and owner: the repository owner (self-use first). Chinese for human-facing docs, English for agent instructions.
 - This checkout owns planning docs and, later, both the phone app and the computer service. There is no separate implementation repo.
-- Current state (2026-12-29): research and planning only. No code, no Git checkout yet.
+- Current state (2026-12-29 night): planning and design done; private repo `github.com/fanyeke/xpin`, tracker GitHub Issues (binding `.agents/dev-flow.json`), v0.1.x executing overnight under issue #1 (children #2–#13).
 
 ## Stack and layout (planned, not yet present)
 
@@ -26,14 +26,18 @@ xpin is a personal "life context recorder": an Android phone captures audio all 
 
 ## Working commands
 
-- There is no build yet. Do not document commands that have not been run.
+- CI runs on this Mac only (GitHub Actions quota exhausted; no workflow files): `bash scripts/ci.sh` from the root. It runs verify-docs, server typecheck/lint/tests, phone jest and Android unit tests when those parts exist. `SKIP_ANDROID=1` skips the Gradle step.
 - After changing guidance or docs, run from the root: `node .agents/scripts/verify-docs.mjs --root .`
+- Tracker inventory: `gh issue list -R fanyeke/xpin --state all --limit 100`; pickup tree: `node ~/.config/alma/skills/dev-flow/scripts/pickup.mjs '#1' --root .`
+- Binding check: `node ~/.config/alma/skills/dev-init/scripts/init.mjs check --root . --lang zh --platform github --repo fanyeke/xpin --remote origin --base main`
 - Planned local ASR check once audio exists: `whisper-cli -m ~/.cache/whisper/ggml-large-v3-turbo.bin -f <16k-mono.wav> -l zh -otxt -osrt -of <out>` (verified 2026-12-29 on the owner's Mac).
 
 ## Delivery
 
-- No tracker binding and no remote yet. Do not create a GitHub or Codeup repository, push, or open a tracker item without explicit user authorization.
-- Parallel writers must use OVNFS via `dev-workspace` once code lands.
+- Tracker and remote: GitHub Issues + PRs on `fanyeke/xpin` (private). For v0.1.x the owner authorized: pushing feature branches, opening PRs, issue writes and comments. Merge, release and any other external write still need explicit authorization per action. PRs stay open until the owner reviews.
+- Every version: one issue, one branch, one PR; strict TDD (failing behavior test first); `scripts/ci.sh` green before pushing.
+- Parallel writers use OVNFS via `dev-workspace` (`ovnfs new /Users/Admin/project/xpin --rev <sha> --name <writer>`), with disjoint path ownership.
+- Runtime data (`data/`), secrets (`.env.local`) and build products are never committed.
 
 <!-- dev-init:start -->
 ## Project guidance
