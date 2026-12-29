@@ -1,16 +1,19 @@
 import { join } from 'node:path';
-import type { WhisperRunner } from './asr/whisper-cli.ts';
-import { toSentences } from './asr/whisper-json.ts';
+import { createProviderChain, type ProviderChain } from './asr/chain.ts';
+import type { AsrProvider } from './asr/provider.ts';
 import type { XpinDb } from './db.ts';
 import type { Logger } from './log.ts';
-import { toUtterances } from './timeline/utterances.ts';
+
+/** Per-attempt ceiling before the chain falls back to the next provider (docs/04 §6.2). */
+const DEFAULT_TIMEOUT_MS = 300_000;
 
 export type PipelineDeps = {
   db: XpinDb;
   dataDir: string;
-  runWhisper: WhisperRunner;
   log: Logger;
-  asrProvider?: string;
+  /** Ordered providers: the first one that answers wins (docs/04 §6.2). */
+  providers: AsrProvider[];
+  timeoutMs?: number;
 };
 
 export type Pipeline = {
@@ -21,7 +24,11 @@ export type Pipeline = {
 };
 
 export function createPipeline(deps: PipelineDeps): Pipeline {
-  const asrProvider = deps.asrProvider ?? 'whisper.cpp';
+  const chain: ProviderChain = createProviderChain({
+    providers: deps.providers,
+    timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    log: (event, fields) => deps.log.warn(event, fields),
+  });
 
   return {
     recover() {
@@ -37,23 +44,20 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
         attempted += 1;
         deps.db.updateSegmentState(segment.id, 'transcribing');
         try {
-          const payload = await deps.runWhisper({
-            segmentId: segment.id,
-            wavPath: join(deps.dataDir, segment.path),
-          });
-          const sentences = toSentences(payload);
-          const utterances = toUtterances({
+          const result = await chain.transcribe(join(deps.dataDir, segment.path), {
             segmentId: segment.id,
             startedAt: segment.startedAt,
-            sentences,
-            asrProvider,
           });
-          deps.db.saveUtterances(segment.id, utterances);
+          deps.db.saveUtterances(segment.id, result.utterances);
           deps.db.updateSegmentState(segment.id, 'transcribed');
           deps.log.info('asr.transcribed', {
             segmentId: segment.id,
-            sentences: sentences.length,
+            sentences: result.utterances.length,
             durationMs: segment.durationMs,
+            provider: result.providerId,
+            ...(result.failures.length === 0
+              ? {}
+              : { failedProviders: result.failures.map((failure) => failure.providerId) }),
           });
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);

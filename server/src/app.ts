@@ -1,6 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { createWhisperRunner, type WhisperRunner } from './asr/whisper-cli.ts';
+import type { AsrProvider } from './asr/provider.ts';
+import { createWhisperRunner } from './asr/whisper-cli.ts';
+import { createWhisperProvider } from './asr/whisper-provider.ts';
 import { transcodeToWav } from './audio.ts';
 import type { Config } from './config.ts';
 import { openDb, type XpinDb } from './db.ts';
@@ -12,9 +14,9 @@ import { startServer, type HttpServer } from './server.ts';
 
 export type AppOptions = {
   config: Config;
-  /** Test seams: real ffmpeg and whisper-cli are used when these are omitted. */
+  /** Test seams: real ffmpeg, whisper-cli and sherpa-onnx are used when these are omitted. */
   transcode?: Transcode;
-  runWhisper?: WhisperRunner;
+  providers?: AsrProvider[];
   now?: () => Date;
 };
 
@@ -39,16 +41,20 @@ export function createApp(options: AppOptions): App {
   const transcode: Transcode =
     options.transcode ??
     (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
-  const runWhisper: WhisperRunner =
-    options.runWhisper ??
-    createWhisperRunner({
-      whisperBin: config.whisperBin,
-      modelPath: config.whisperModel,
-      lang: config.lang,
-      dataDir: config.dataDir,
-    });
+  const providers: AsrProvider[] =
+    options.providers ??
+    [
+      createWhisperProvider(
+        createWhisperRunner({
+          whisperBin: config.whisperBin,
+          modelPath: config.whisperModel,
+          lang: config.lang,
+          dataDir: config.dataDir,
+        }),
+      ),
+    ];
 
-  const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, runWhisper, log });
+  const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, providers, log });
   let watcher: InboxWatcher | undefined;
   let server: HttpServer | undefined;
   let queueTimer: NodeJS.Timeout | undefined;

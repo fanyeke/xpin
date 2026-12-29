@@ -6,6 +6,7 @@ import { createApp, type App } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import type { Transcode } from '../src/ingest.ts';
 import type { WhisperRunner } from '../src/asr/whisper-cli.ts';
+import { createWhisperProvider } from '../src/asr/whisper-provider.ts';
 
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/whisper-zh-tokens.json', import.meta.url), 'utf8')) as unknown;
 const RECORDED_AT = new Date(2026, 11, 29, 10, 0, 0);
@@ -58,7 +59,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
 
 describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline, play a line)', () => {
   it('creates the documented data layout on start', async () => {
-    app = createApp({ config: config(), transcode: fakeTranscode, runWhisper: fakeWhisper });
+    app = createApp({ config: config(), transcode: fakeTranscode, providers: [createWhisperProvider(fakeWhisper)] });
     await app.start();
 
     expect(existsSync(join(dataDir, 'inbox'))).toBe(true);
@@ -67,7 +68,7 @@ describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline,
   });
 
   it('turns a dropped file into timeline text and audio the page can play', async () => {
-    app = createApp({ config: config(), transcode: fakeTranscode, runWhisper: fakeWhisper, now: () => NOW });
+    app = createApp({ config: config(), transcode: fakeTranscode, providers: [createWhisperProvider(fakeWhisper)], now: () => NOW });
     await app.start();
 
     const inboxFile = join(dataDir, 'inbox', 'talk.wav');
@@ -92,7 +93,7 @@ describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline,
   });
 
   it('keeps the index consistent when the same drop happens twice', async () => {
-    app = createApp({ config: config(), transcode: fakeTranscode, runWhisper: fakeWhisper, now: () => NOW });
+    app = createApp({ config: config(), transcode: fakeTranscode, providers: [createWhisperProvider(fakeWhisper)], now: () => NOW });
     await app.start();
 
     const inboxFile = join(dataDir, 'inbox', 'talk.wav');
