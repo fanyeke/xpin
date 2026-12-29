@@ -174,6 +174,50 @@ class VadRecorderTest {
   }
 
   @Test
+  fun `turning the vad on in the middle of a segment keeps the audio already written`() {
+    val clock = VadTestClock(t0)
+    val sink = VadRecordingSink()
+    val gate = VadGate(VadConfig(), EnergySpeechDetector(), enabled = false)
+    val engine = engine(clock, sink, gate)
+    engine.start()
+
+    // Two minutes with the gate off: one open segment, all of it audio the user recorded.
+    feed(engine, clock, vadSilenceFrame(), 3_750)
+    assertEquals(1, sink.started.size)
+    assertEquals(0, sink.closed.size)
+    assertEquals(120_000L, engine.currentSegmentDurationMs())
+    val beforeSwitch = sink.audioBytes
+
+    // Switching the gate on resets its own byte counter; a short burst then closes it again.
+    gate.enabled = true
+    feed(engine, clock, vadVoiceFrame(), 10)
+    feed(engine, clock, vadSilenceFrame(), 80)
+
+    assertTrue("the recorded segment was discarded: ${sink.discarded}", sink.discarded.isEmpty())
+    assertEquals(1, sink.closed.size)
+    assertEquals(120_000L + 10 * VAD_TEST_FRAME_MS, sink.closed[0].durationMs)
+    assertEquals(beforeSwitch + 10 * VAD_TEST_FRAME_BYTES.toLong(), sink.audioBytes)
+  }
+
+  @Test
+  fun `a gated segment still ends without the pause and the trailing silence`() {
+    val clock = VadTestClock(t0)
+    val sink = VadRecordingSink()
+    val gate = gated()
+    val engine = engine(clock, sink, gate)
+    engine.start()
+
+    feed(engine, clock, vadSilenceFrame(), 100)
+    feed(engine, clock, vadVoiceFrame(), 40)
+    feed(engine, clock, vadSilenceFrame(), 80)
+
+    assertEquals(1, sink.closed.size)
+    // 300 ms pre-roll plus the forty speech frames; the two seconds of silence stay out.
+    assertEquals(300L + 40 * VAD_TEST_FRAME_MS, sink.closed[0].durationMs)
+    assertEquals(300L * 32 + 40 * VAD_TEST_FRAME_BYTES.toLong(), sink.audioBytes)
+  }
+
+  @Test
   fun `the segment cap still rotates long speech with the vad on`() {
     val clock = VadTestClock(t0)
     val sink = VadRecordingSink()

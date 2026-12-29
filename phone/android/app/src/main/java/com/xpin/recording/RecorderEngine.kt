@@ -180,6 +180,10 @@ class RecorderEngine(
   }
 
   private fun closeGatedSegment(discard: Boolean) {
+    // The gate only knows the audio it counted itself. Switching VAD on in the middle of a segment
+    // resets the gate to zero bytes while this engine already holds minutes of audio, so the
+    // discard decision has to come from the engine's own byte count (issue #11 K2).
+    val discardSegment = discard && segmentBytes < gateMinSegmentBytes()
     val id = segmentId
     val info = id?.let {
       SegmentInfo(
@@ -193,10 +197,16 @@ class RecorderEngine(
     resetOpenSegment()
     val endedAtMs = clock.nowMs()
     if (info != null) {
-      if (discard) sink.onSegmentDiscarded(info) else sink.onSegmentClosed(info)
+      if (discardSegment) sink.onSegmentDiscarded(info) else sink.onSegmentClosed(info)
     }
     lastEndedAtMs = endedAtMs
     openGap(endedAtMs, GapReason.SILENT)
+  }
+
+  /** The shortest segment the gate is allowed to drop, in engine bytes; 0 without a gate. */
+  private fun gateMinSegmentBytes(): Long {
+    val minMs = vad?.config?.minSegmentMs ?: return 0L
+    return minMs * config.bytesPerSecond / 1000L
   }
 
   private fun openGap(atMs: Long, reason: GapReason?) {
