@@ -62,6 +62,9 @@ describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline,
     expect(existsSync(join(dataDir, 'inbox'))).toBe(true);
     expect(existsSync(join(dataDir, 'db', 'xpin.sqlite'))).toBe(true);
     expect(existsSync(join(dataDir, 'logs'))).toBe(true);
+    for (const file of ['USER', 'PEOPLE', 'PROJECTS', 'PATTERNS', 'PREFERENCES']) {
+      expect(existsSync(join(dataDir, 'memory', `${file}.md`))).toBe(true);
+    }
   });
 
   it('turns a dropped file into timeline text and audio the page can play', async () => {

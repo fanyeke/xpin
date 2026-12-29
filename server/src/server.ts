@@ -10,10 +10,12 @@ import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './a
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
-import type { Logger } from './log.ts';
+import { localDay, type Logger } from './log.ts';
+import { refreshPreferences } from './memory/preferences.ts';
+import type { MemoryStore } from './memory/store.ts';
 import type { PairingService } from './pairing.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
-import type { CardFeedback, Judgement, SegmentRecord, TranscriptLine } from './types.ts';
+import type { CardFeedback, Judgement, RunRecord, SegmentRecord, TranscriptLine } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { dayAudioBytes } from './storage.ts';
 import { serverVersion } from './version.ts';
@@ -42,6 +44,8 @@ export type ServerDeps = {
   onSegmentStored?: (record: SegmentRecord) => void;
   /** Card pipeline; without it the generate endpoint answers 503 instead of pretending. */
   cards?: CardPipeline;
+  /** Memory files; when present, feedback refreshes the 卡片偏好 section after every rating. */
+  memory?: MemoryStore;
   /** Where design/themes lives; defaults to the design directory beside this service. */
   designDir?: string;
 };
@@ -217,6 +221,7 @@ async function readUpload(req: IncomingMessage, dest: string): Promise<number> {
 }
 
 export async function startServer(deps: ServerDeps, options: StartOptions = {}): Promise<HttpServer> {
+  const clock = deps.now ?? ((): Date => new Date());
   const ingestDeps: IngestDeps = {
     dataDir: deps.dataDir,
     db: deps.db,
@@ -392,8 +397,35 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     pipeline(createReadStream(target), res).catch(() => res.destroy());
   };
 
-  /** POST /v1/inbox/{day}/generate — runs the whole card pipeline and answers with the cards (docs/04 §4). */
-  const handleGenerate = async (req: IncomingMessage, res: ServerResponse, day: string, force: boolean): Promise<void> => {
+  /** Runs queued by the async endpoint; `close()` waits for them so nothing writes to a closed db. */
+  const pendingRuns = new Set<Promise<void>>();
+
+  const refreshMemoryPreferences = (): void => {
+    if (deps.memory === undefined) return;
+    try {
+      refreshPreferences({ db: deps.db, memory: deps.memory, today: localDay(clock()), log: deps.log });
+    } catch (error) {
+      // The rating itself is stored; a memory file we could not write is reported, not hidden.
+      deps.log.error('preferences.refresh_failed', { reason: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  const runResponse = (run: RunRecord): RunRecord & { durationMs: number } => {
+    const end = run.finished === null ? clock().getTime() : Date.parse(run.finished);
+    return { ...run, durationMs: Math.max(0, end - Date.parse(run.started)) };
+  };
+
+  /**
+   * POST /v1/inbox/{day}/generate (docs/04 §4, §7.8). Default answers 202 with the queued run and
+   * works in the background; `?sync=1` keeps the old synchronous call so tests need no polling.
+   */
+  const handleGenerate = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    day: string,
+    force: boolean,
+    sync: boolean,
+  ): Promise<void> => {
     if (!DAY_PATTERN.test(day)) {
       sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
       return;
@@ -404,6 +436,43 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
     if (generating.has(day)) {
       sendJson(res, 409, { error: 'generating', day });
+      return;
+    }
+
+    if (!sync) {
+      // Refuse what can be refused before queueing, so the caller reads it from the status code.
+      if (!force && deps.db.listDayCards(day).length > 0) {
+        sendJson(res, 409, { error: 'already_generated', day });
+        return;
+      }
+      if (deps.db.listDayUtterances(day).length === 0) {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+
+      const runId = deps.db.insertRun({ day, started: clock().toISOString(), status: 'queued', stage: 'queued' });
+      generating.add(day);
+      sendJson(res, 202, { runId, day, status: 'queued' });
+      // The work starts on the next tick so the 202 is already on its way out.
+      setImmediate(() => {
+        const cards = deps.cards!;
+        const task = (async (): Promise<void> => {
+          try {
+            const result = await cards.generate(day, { force, runId });
+            deps.log.info('inbox.generated', { day, cards: result.cards.length, runId, force, async: true });
+          } catch (error) {
+            deps.log.error('inbox.generate_failed', {
+              day,
+              runId,
+              reason: error instanceof Error ? error.message : String(error),
+            });
+          } finally {
+            generating.delete(day);
+          }
+        })();
+        pendingRuns.add(task);
+        void task.finally(() => pendingRuns.delete(task));
+      });
       return;
     }
 
@@ -418,6 +487,8 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         events: result.events.length,
         dropped: result.dropped,
         degraded: result.degraded,
+        suppressed: result.suppressed,
+        memoryPatches: result.memoryPatches,
       });
     } catch (error) {
       if (error instanceof AlreadyGeneratedError) {
@@ -496,6 +567,7 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         days: deps.db.listDays(),
         theme: pickTheme(manifest, url.searchParams.get('theme') ?? undefined),
         filter: url.searchParams.get('filter') === 'feedback' ? ('feedback' as InboxFilter) : 'all',
+        runs: deps.db.listDayRuns(day),
       });
       const payload = Buffer.from(html, 'utf8');
       res.writeHead(200, {
@@ -710,7 +782,29 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
 
     if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'inbox' && parts[3] === 'generate' && parts.length === 4) {
       const force = url.searchParams.get('force');
-      await handleGenerate(req, res, decodePart(parts[2]!) ?? '', force === '1' || force === 'true');
+      const sync = url.searchParams.get('sync');
+      await handleGenerate(
+        req,
+        res,
+        decodePart(parts[2]!) ?? '',
+        force === '1' || force === 'true',
+        sync === '1' || sync === 'true',
+      );
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'runs' && parts.length === 3) {
+      const raw = decodePart(parts[2]!) ?? '';
+      if (!/^[0-9]{1,15}$/.test(raw)) {
+        sendJson(res, 400, { error: 'invalid_run_id', detail: 'run id must be a number' });
+        return;
+      }
+      const run = deps.db.getRun(Number(raw));
+      if (run === undefined) {
+        sendJson(res, 404, { error: 'unknown_run' });
+        return;
+      }
+      sendJson(res, 200, { run: runResponse(run) });
       return;
     }
 
@@ -747,7 +841,30 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         sendJson(res, 404, { error: 'unknown_card' });
         return;
       }
+      deps.db.insertFeedback({
+        reviewId: `run-${card.runId}`,
+        cardId: card.id,
+        day: card.day,
+        value: feedback as CardFeedback,
+        category: card.template,
+        at: clock().toISOString(),
+      });
       deps.log.info('card.feedback', { cardId, day: card.day, template: card.template, feedback });
+      refreshMemoryPreferences();
+      sendJson(res, 200, { card });
+      return;
+    }
+
+    if (method === 'DELETE' && parts[0] === 'v1' && parts[1] === 'cards' && parts[3] === 'feedback' && parts.length === 4) {
+      // Lifting a dont_show_again: the card's rating and its appended rows are removed together.
+      const cardId = decodePart(parts[2]!) ?? '';
+      const card = deps.db.clearCardFeedback(cardId);
+      if (card === undefined) {
+        sendJson(res, 404, { error: 'unknown_card' });
+        return;
+      }
+      deps.log.info('card.feedback_cleared', { cardId, day: card.day, template: card.template });
+      refreshMemoryPreferences();
       sendJson(res, 200, { card });
       return;
     }
@@ -786,10 +903,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   return {
     url,
     port: boundPort,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async (): Promise<void> => {
+      await new Promise<void>((resolve) => {
         server.closeAllConnections?.();
         server.close(() => resolve());
-      }),
+      });
+      // Let queued generations finish before the caller closes the database.
+      await Promise.allSettled([...pendingRuns]);
+    },
   };
 }

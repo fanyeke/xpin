@@ -81,8 +81,9 @@ function makeLlm(segmentId: () => string): LlmClient {
         },
       ],
     });
+    const system = request.messages[0]!.content;
     return {
-      text: request.messages[0]!.content.includes('事件抽取') ? extract : cards,
+      text: system.includes('事件抽取') ? extract : system.includes('记忆') ? '{"patches":[]}' : cards,
       model: 'group/cheap-models',
       usage: { promptTokens: 200, completionTokens: 80, totalTokens: 280 },
       attempts: 1,
@@ -124,7 +125,7 @@ describe('app wiring for cards (v0.1.4)', () => {
     utimesSync(inboxFile, RECORDED_AT, RECORDED_AT);
     await waitFor(() => app?.db.listDayUtterances(DAY).length === 8);
 
-    const response = await fetch(`${app.url}/v1/inbox/${DAY}/generate`, { method: 'POST' });
+    const response = await fetch(`${app.url}/v1/inbox/${DAY}/generate?sync=1`, { method: 'POST' });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { cards: Array<{ id: string; title: string; evidence: unknown[] }> };
     expect(body.cards).toHaveLength(1);
@@ -135,6 +136,6 @@ describe('app wiring for cards (v0.1.4)', () => {
     expect(page).toContain('上午 10 点开会');
     expect(page).toContain('class="play"');
     expect(page).toContain('/themes/hoshizora/cover.webp');
-    expect(app.db.latestRun(DAY)?.tokens).toBe(560);
+    expect(app.db.latestRun(DAY)?.tokens).toBe(840);
   });
 });

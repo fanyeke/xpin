@@ -42,8 +42,10 @@ function run(over: Partial<RunRecord> = {}): RunRecord {
     finished: '2026-12-29T23:30:20.000Z',
     tokens: 12_000,
     cost: null,
-    status: 'ok',
+    status: 'done',
+    stage: 'done',
     error: null,
+    calls: [],
     ...over,
   };
 }
@@ -98,9 +100,20 @@ describe('card and run storage (docs/04 §5.4, §7.9)', () => {
   it('starts a run, finishes it with tokens and reports the latest one', () => {
     const id = db.insertRun({ day: DAY, started: '2026-12-29T23:30:00.000Z', status: 'running' });
     expect(db.getRun(id)?.finished).toBeNull();
-    db.finishRun(id, { finished: '2026-12-29T23:30:20.000Z', tokens: 12_345, cost: null, status: 'ok', error: null });
+    db.finishRun(id, { finished: '2026-12-29T23:30:20.000Z', tokens: 12_345, cost: null, status: 'done', error: null, stage: 'done' });
     const latest = db.latestRun(DAY);
-    expect(latest).toEqual({ id, day: DAY, started: '2026-12-29T23:30:00.000Z', finished: '2026-12-29T23:30:20.000Z', tokens: 12_345, cost: null, status: 'ok', error: null });
+    expect(latest).toEqual({
+      id,
+      day: DAY,
+      started: '2026-12-29T23:30:00.000Z',
+      finished: '2026-12-29T23:30:20.000Z',
+      tokens: 12_345,
+      cost: null,
+      status: 'done',
+      stage: 'done',
+      error: null,
+      calls: [],
+    });
     expect(db.listDayRuns(DAY)).toHaveLength(1);
   });
 
@@ -121,7 +134,7 @@ describe('card and run storage (docs/04 §5.4, §7.9)', () => {
 
   it('stores runs with increasing ids when a day is regenerated twice', () => {
     const first = db.insertRun({ day: DAY, started: '2026-12-29T23:30:00.000Z', status: 'running' });
-    db.finishRun(first, { finished: '2026-12-29T23:30:20.000Z', tokens: 100, cost: 0.002, status: 'ok', error: null });
+    db.finishRun(first, { finished: '2026-12-29T23:30:20.000Z', tokens: 100, cost: 0.002, status: 'done', error: null });
     const second = db.insertRun(run({ status: 'running' }));
     expect(second).toBeGreaterThan(first);
     expect(db.latestRun(DAY)?.id).toBe(second);

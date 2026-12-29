@@ -6,6 +6,7 @@ import { createCardPipeline } from '../src/agent/pipeline.ts';
 import type { LlmClient } from '../src/agent/llm.ts';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay } from '../src/log.ts';
+import { createMemoryStore } from '../src/memory/store.ts';
 import { createPairing } from '../src/pairing.ts';
 import { startServer, type HttpServer } from '../src/server.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
@@ -34,6 +35,8 @@ const EXTRACT = JSON.stringify({
     },
   ],
 });
+
+const PATCHES = JSON.stringify({ patches: [] });
 
 const CARDS = JSON.stringify({
   cards: [
@@ -87,10 +90,11 @@ function scriptedLlm(replies: string[]): LlmClient {
 
 async function boot(llm: LlmClient | undefined, designDir?: string): Promise<void> {
   const log = createLogger({ dir: join(dataDir, 'logs'), now: () => NOW });
-  const cards = llm === undefined ? undefined : createCardPipeline({ db, llm, log, now: () => NOW });
   // The inbox routes are token-guarded (v0.1.3); these tests are about the card pipeline, not auth,
   // so they run the local CI escape hatch the other route tests use.
   const pairing = createPairing({ configPath: join(dataDir, 'config.json'), now: () => NOW });
+  const memory = createMemoryStore({ dir: join(dataDir, 'memory') });
+  const cards = llm === undefined ? undefined : createCardPipeline({ db, llm, log, memory, now: () => NOW });
   server = await startServer({
     dataDir,
     db,
@@ -127,8 +131,12 @@ afterEach(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-const generate = (day: string, query = ''): Promise<Response> =>
-  fetch(`${server.url}/v1/inbox/${day}/generate${query}`, { method: 'POST' });
+// These cases cover the synchronous path; the async 202 flow lives in runs-api.test.ts.
+const generate = (day: string, query = ''): Promise<Response> => {
+  const params = new URLSearchParams(query.replace(/^\?/, ''));
+  params.set('sync', '1');
+  return fetch(`${server.url}/v1/inbox/${day}/generate?${params.toString()}`, { method: 'POST' });
+};
 
 describe('inbox API (docs/04 §4: generate, list, feedback)', () => {
   it('lists an empty inbox for a day that has none', async () => {
@@ -146,14 +154,14 @@ describe('inbox API (docs/04 §4: generate, list, feedback)', () => {
     expect(body.day).toBe(DAY);
     expect(body.cards).toHaveLength(1);
     expect(body.cards[0]).toMatchObject({ id: `c-${DAY}-01`, template: 'event', title: '答应周三前给文档', feedback: null });
-    expect(body.run).toMatchObject({ day: DAY, status: 'ok', tokens: 300 });
+    expect(body.run).toMatchObject({ day: DAY, status: 'done', tokens: 300 });
 
     const listed = (await (await fetch(`${server.url}/v1/inbox/${DAY}`)).json()) as { cards: unknown[] };
     expect(listed.cards).toEqual(body.cards);
   });
 
   it('answers 409 when the day already has cards, and regenerates with force=1', async () => {
-    await boot(scriptedLlm([EXTRACT, CARDS, EXTRACT, CARDS]));
+    await boot(scriptedLlm([EXTRACT, CARDS, PATCHES, EXTRACT, CARDS, PATCHES]));
     await generate(DAY);
 
     const again = await generate(DAY);

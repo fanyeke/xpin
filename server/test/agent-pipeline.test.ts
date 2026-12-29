@@ -14,6 +14,7 @@ import { CARD_TEMPLATES } from '../src/agent/prompts.ts';
 import type { LlmClient, LlmRequest, LlmResponse, LlmUsage } from '../src/agent/llm.ts';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay } from '../src/log.ts';
+import { createMemoryStore } from '../src/memory/store.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
 
 const STARTED_A = new Date(2026, 11, 29, 9, 2, 11);
@@ -154,6 +155,9 @@ const CARD_REPLY = JSON.stringify({
 
 const USAGE: LlmUsage = { promptTokens: 900, completionTokens: 150, totalTokens: 1050 };
 
+/** The memory stage's reply when today adds nothing durable. */
+const NO_PATCHES = JSON.stringify({ patches: [] });
+
 type Step = { reply: string; usage?: LlmUsage | null } | { fail: Error };
 
 function scriptedLlm(steps: Step[]): { llm: LlmClient; calls: LlmRequest[] } {
@@ -180,6 +184,7 @@ function pipeline(llm: LlmClient, over: Partial<Parameters<typeof createCardPipe
     db,
     llm,
     log: createLogger({ dir: logs, now: () => NOW }),
+    memory: createMemoryStore({ dir: join(dataDir, 'memory') }),
     now: () => NOW,
     ...over,
   });
@@ -187,15 +192,15 @@ function pipeline(llm: LlmClient, over: Partial<Parameters<typeof createCardPipe
 
 const promptText = (call: LlmRequest): string => call.messages.map((message) => message.content).join('\n');
 
-describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)', () => {
-  it('makes exactly two calls: events first, cards second', async () => {
+describe('card pipeline (docs/04 §7.x.2 two calls plus the memory patch: extract, cards, memory)', () => {
+  it('makes three calls in order: events, cards, then the memory patch', async () => {
     seedDay();
-    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
 
     const result = await pipeline(llm).generate(DAY);
 
-    expect(calls).toHaveLength(2);
-    expect(result.calls.map((call) => call.stage)).toEqual(['extract', 'cards']);
+    expect(calls).toHaveLength(3);
+    expect(result.calls.map((call) => call.stage)).toEqual(['extract', 'cards', 'memory']);
     expect(promptText(calls[0]!)).toContain('文档我周三前给你');
     expect(promptText(calls[0]!)).toContain('seg-1-u1');
     expect(promptText(calls[1]!)).toContain('答应周三前给文档'.slice(0, 3));
@@ -213,7 +218,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
 
   it('hands the card stage the real clips each event can cite', async () => {
     seedDay();
-    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
     await pipeline(llm).generate(DAY);
 
     const cards = promptText(calls[1]!);
@@ -224,7 +229,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
 
   it('writes the cards it parsed, sanitised, with evidence and event ids', async () => {
     seedDay();
-    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
 
     const result = await pipeline(llm).generate(DAY);
 
@@ -253,20 +258,21 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     expect(result.degraded).toEqual([]);
   });
 
-  it('records the run with the summed tokens of both calls and the elapsed time', async () => {
+  it('records the run with the summed tokens of every call and the elapsed time', async () => {
     seedDay();
     const { llm } = scriptedLlm([
       { reply: EXTRACT_REPLY, usage: { promptTokens: 1000, completionTokens: 200, totalTokens: 1200 } },
       { reply: CARD_REPLY, usage: { promptTokens: 800, completionTokens: 100, totalTokens: 900 } },
+      { reply: NO_PATCHES, usage: { promptTokens: 500, completionTokens: 50, totalTokens: 550 } },
     ]);
 
     const result = await pipeline(llm).generate(DAY);
 
     expect(result.run.id).toBeTypeOf('number');
-    expect(result.run).toMatchObject({ day: DAY, started: NOW.toISOString(), finished: NOW.toISOString(), tokens: 2100, cost: null, status: 'ok', error: null });
+    expect(result.run).toMatchObject({ day: DAY, started: NOW.toISOString(), finished: NOW.toISOString(), tokens: 2650, cost: null, status: 'done', error: null });
     expect(db.latestRun(DAY)).toEqual(result.run);
     expect(result.cards[0]!.runId).toBe(result.run.id!);
-    expect(result.calls.map((call) => call.usage?.totalTokens ?? null)).toEqual([1200, 900]);
+    expect(result.calls.map((call) => call.usage?.totalTokens ?? null)).toEqual([1200, 900, 550]);
   });
 
   it('leaves the run token count unknown when the provider reported no usage', async () => {
@@ -274,6 +280,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     const { llm } = scriptedLlm([
       { reply: EXTRACT_REPLY, usage: null },
       { reply: CARD_REPLY, usage: null },
+      { reply: NO_PATCHES, usage: null },
     ]);
     const result = await pipeline(llm).generate(DAY);
     expect(result.run.tokens).toBeNull();
@@ -283,7 +290,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     seedDay();
     const dirty = JSON.parse(CARD_REPLY) as { cards: Array<Record<string, unknown>> };
     dirty.cards[0]!.html = '<h4>答应周三前给文档</h4><script>fetch("/v1/days").then(r=>r.text()).then(t=>document.body.append(t))</script><p>正文</p>';
-    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: JSON.stringify(dirty) }]);
+    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: JSON.stringify(dirty) }, { reply: NO_PATCHES }]);
 
     const result = await pipeline(llm).generate(DAY);
 
@@ -297,7 +304,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     seedDay();
     const broken = JSON.parse(CARD_REPLY) as { cards: Array<Record<string, unknown>> };
     broken.cards[0]!.html = '<div class="tl" <p>坏了</p>';
-    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: JSON.stringify(broken) }]);
+    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: JSON.stringify(broken) }, { reply: NO_PATCHES }]);
 
     const result = await pipeline(llm).generate(DAY);
 
@@ -309,7 +316,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     seedDay();
     const partial = JSON.parse(CARD_REPLY) as { cards: Array<Record<string, unknown>> };
     partial.cards[0]!.evidence = [];
-    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: JSON.stringify(partial) }]);
+    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: JSON.stringify(partial) }, { reply: NO_PATCHES }]);
 
     const result = await pipeline(llm).generate(DAY);
 
@@ -320,17 +327,17 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
 
   it('refuses to generate a day that already has cards unless forced', async () => {
     seedDay();
-    const first = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const first = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
     const agent = pipeline(first.llm);
     await agent.generate(DAY);
 
-    const second = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const second = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
     const forced = pipeline(second.llm);
     await expect(forced.generate(DAY)).rejects.toBeInstanceOf(AlreadyGeneratedError);
     expect(second.calls).toHaveLength(0);
 
     await forced.generate(DAY, { force: true });
-    expect(second.calls).toHaveLength(2);
+    expect(second.calls).toHaveLength(3);
     expect(db.listDayCards(DAY)).toHaveLength(2);
     expect(db.listDayRuns(DAY)).toHaveLength(2);
   });
@@ -354,12 +361,12 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
 
   it('writes the run to the json lines log with tokens and duration', async () => {
     seedDay();
-    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
     await pipeline(llm).generate(DAY);
 
     const lines = readFileSync(join(logs, `${DAY}.log`), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
     const runLine = lines.find((line) => line.event === 'agent.run');
-    expect(runLine).toMatchObject({ level: 'info', day: DAY, cards: 2, events: 2, tokens: 2100, status: 'ok' });
+    expect(runLine).toMatchObject({ level: 'info', day: DAY, cards: 2, events: 2, tokens: 3150, status: 'done' });
     expect(runLine?.durationMs).toBeTypeOf('number');
     expect(Array.isArray(runLine?.calls)).toBe(true);
     expect(JSON.stringify(runLine)).not.toContain('文档我周三前给你');
@@ -381,13 +388,13 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
       ]);
     }
     const summaryReply = JSON.stringify({ hours: [{ hour: 9, summary: '上午写文档' }, { hour: 14, summary: '下午过接口' }] });
-    const { llm, calls } = scriptedLlm([{ reply: summaryReply }, { reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const { llm, calls } = scriptedLlm([{ reply: summaryReply }, { reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
 
     const result = await pipeline(llm).generate(DAY);
 
     expect(estimateTokens(filler.repeat(2))).toBeGreaterThan(SUMMARY_THRESHOLD_TOKENS);
-    expect(calls).toHaveLength(3);
-    expect(result.calls.map((call) => call.stage)).toEqual(['summary', 'extract', 'cards']);
+    expect(calls).toHaveLength(4);
+    expect(result.calls.map((call) => call.stage)).toEqual(['summary', 'extract', 'cards', 'memory']);
     expect(promptText(calls[0]!)).toContain('甲乙丙丁戊己庚辛壬癸');
     // The extractor still cites real segments, so it reads the day itself; the summaries go to the
     // card stage, which is what docs/04 §7.2 says they are for.
@@ -397,19 +404,21 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     expect(result.cards).toHaveLength(2);
   });
 
-  it('stays on two calls when the day is under the token threshold', async () => {
+  it('skips the hour summaries when the day is under the token threshold', async () => {
     seedDay();
-    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
     const result = await pipeline(llm).generate(DAY);
-    expect(calls).toHaveLength(2);
-    expect(result.calls.map((call) => call.stage)).toEqual(['extract', 'cards']);
+    expect(calls).toHaveLength(3);
+    expect(result.calls.map((call) => call.stage)).toEqual(['extract', 'cards', 'memory']);
   });
 
-  it('includes the injected memory placeholder in the card prompt', async () => {
+  it('injects the long-term memory files into the card prompt', async () => {
     seedDay();
-    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
-    await pipeline(llm, { memory: 'USER.md: 早睡早起。' }).generate(DAY);
-    expect(promptText(calls[1]!)).toContain('USER.md: 早睡早起。');
+    const store = createMemoryStore({ dir: join(dataDir, 'memory') });
+    store.applyPatch({ file: 'USER.md', op: 'append', section: '作息', text: '- 早睡早起' });
+    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
+    await pipeline(llm, { memory: store }).generate(DAY);
+    expect(promptText(calls[1]!)).toContain('- 早睡早起');
   });
 
   it('estimates tokens from characters at the documented ratio', () => {

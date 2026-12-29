@@ -12,6 +12,7 @@ import { openDb, type XpinDb } from './db.ts';
 import { createInboxWatcher, type InboxWatcher } from './inbox.ts';
 import type { Transcode } from './ingest.ts';
 import { createLogger, type Logger } from './log.ts';
+import { createMemoryStore, type MemoryLimits, type MemoryStore } from './memory/store.ts';
 import { createPairing, type PairingService } from './pairing.ts';
 import { createPipeline, type Pipeline } from './pipeline.ts';
 import { isLoopback, startServer, type HttpServer } from './server.ts';
@@ -28,12 +29,15 @@ export type AppOptions = {
   llm?: LlmClient;
   /** Injected card pipeline (tests); wins over `llm` and `llmConfig`. */
   cards?: CardPipeline;
+  /** Character caps for the five memory files; defaults to MEMORY_LIMITS. */
+  memoryLimits?: Partial<MemoryLimits>;
 };
 
 export type App = {
   config: Config;
   db: XpinDb;
   log: Logger;
+  memory: MemoryStore;
   url: string;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -48,6 +52,10 @@ export function createApp(options: AppOptions): App {
     ...(now === undefined ? {} : { now }),
   });
   const db = openDb(join(config.dataDir, 'db', 'xpin.sqlite'));
+  const memory = createMemoryStore({
+    dir: join(config.dataDir, 'memory'),
+    ...(options.memoryLimits === undefined ? {} : { limits: options.memoryLimits }),
+  });
   const transcode: Transcode =
     options.transcode ??
     (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
@@ -55,7 +63,7 @@ export function createApp(options: AppOptions): App {
   const llm: LlmClient | undefined =
     options.llm ?? (options.llmConfig === undefined ? undefined : createLlmClient(options.llmConfig));
   const cards: CardPipeline | undefined =
-    options.cards ?? (llm === undefined ? undefined : createCardPipeline({ db, llm, log, ...(now === undefined ? {} : { now }) }));
+    options.cards ?? (llm === undefined ? undefined : createCardPipeline({ db, llm, log, memory, ...(now === undefined ? {} : { now }) }));
 
   const pipeline: Pipeline = createPipeline({
     db,
@@ -87,10 +95,12 @@ export function createApp(options: AppOptions): App {
     config,
     db,
     log,
+    memory,
     url: '',
 
     async start() {
       mkdirSync(join(config.dataDir, 'inbox'), { recursive: true });
+      memory.ensure();
       mkdirSync(join(config.dataDir, 'audio'), { recursive: true });
       mkdirSync(join(config.dataDir, 'tmp'), { recursive: true });
 
@@ -123,6 +133,8 @@ export function createApp(options: AppOptions): App {
                 },
               }
             : {}),
+          memory,
+          ...(now === undefined ? {} : { now }),
           ...(cards === undefined ? {} : { cards }),
           onSegmentStored: kick,
         },

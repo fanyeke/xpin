@@ -63,7 +63,33 @@ ${CARD_TEMPLATES}
 
 数量：4 到 8 张，按对本人有用程度排序；六种模板都要用到，至少各一张（day / event / pattern / question / suggestion / quote）；
 某一种今天确实没有合适素材时，就换一个角度写同一天的真实事实，不要编造。
+如果「卡片偏好」把某类标成「用户不想要的卡片类型」，这次就不要写那类模板，用别的模板写同一天的真实事实；
+标成「用户标记有用的类型」的可以多写一张。
 同一件事不要写两张卡；evidence 的 durationMs 是要听多久，一般 10 到 20 秒。`;
+
+/** docs/04 §7.6: after the cards, one call proposes patches to the long-term memory files. */
+export const MEMORY_SYSTEM = `你是 xpin 的记忆整理器。输入是最近写入的长期记忆文件（USER / PEOPLE / PROJECTS / PATTERNS）、今天抽出的事件和今天写出的卡片。
+
+只记录跨天仍然成立的事实：
+- USER.md：作息、习惯、沟通偏好。
+- PEOPLE.md：提到的人、称呼、关系。
+- PROJECTS.md：在忙的事和它的进展。
+- PATTERNS.md：跨日重复出现的模式，每条带日期证据。
+PREFERENCES.md 由反馈代码维护，不要改它，也不要输出它的补丁。
+
+规则：
+- 不推断情绪、性格、压力或健康；不评价、不猜测。
+- 不抄长段原话；不写密码、密钥、证件号、住址等敏感信息。
+- 只写今天材料里能站住的事实；没有值得长期记住的就输出 {"patches":[]}。
+- 最多 5 条补丁；文件里已经有的内容不要重复追加。
+
+只输出 JSON，不要解释，不要 markdown 围栏：
+{"patches":[{"file":"USER.md","op":"append","section":"作息","text":"- 早上七点多起床（2026-12-30）"}]}
+
+- file 只能是 USER.md / PEOPLE.md / PROJECTS.md / PATTERNS.md。
+- op：append 在段末追加一条；replace_section 用新的整段内容替换同名段（事实被更新或需要合并时用）。
+- section：短中文标题（如 作息、同事、接口联调、重复抱怨），没有同名段时会新建。
+- text：一条事实，一行或一小段，不超过 120 字。`;
 
 function clock(iso: string): string {
   const date = new Date(iso);
@@ -127,13 +153,21 @@ export function buildCardsMessages(input: {
   day: string;
   events: CardEventInput[];
   summaries: HourSummary[];
+  /** Long-term memory files (docs/04 §7.5): USER/PEOPLE/PROJECTS/PATTERNS, rendered with headings. */
   memory: string;
+  /** The 卡片偏好 lines aggregated from feedback (docs/04 §7.7); empty means no feedback yet. */
+  preferences: string[];
 }): Array<{ role: 'system' | 'user'; content: string }> {
   const summaries = input.summaries.length === 0 ? '没有小时摘要。' : input.summaries.map((item) => `${hourLabel(item.hour)}：${item.summary}`).join('\n');
+  const preferences = input.preferences.length === 0 ? '（无）' : input.preferences.join('\n');
   const user = `日期：${input.day}
 
-用户记忆（占位，可能为空）：
+用户记忆（长期，可能为空）：
 ${input.memory === '' ? '（空）' : input.memory}
+
+卡片偏好（近 7 天反馈聚合，来自 PREFERENCES.md）：
+${preferences}
+（不想要的类型这次不要写；标为有用的类型可以多写）
 
 小时摘要：
 ${summaries}
@@ -144,6 +178,37 @@ ${summaries}
 ${JSON.stringify(input.events, null, 2)}`;
   return [
     { role: 'system', content: CARD_SYSTEM },
+    { role: 'user', content: user },
+  ];
+}
+
+/** One card as the memory stage sees it: the title and template, not the html. */
+export type MemoryCardInput = { id: string; template: string; title: string; eventIds: string[] };
+
+export function buildMemoryMessages(input: {
+  day: string;
+  /** Current contents of USER / PEOPLE / PROJECTS / PATTERNS; PREFERENCES must not be here. */
+  files: Array<{ file: string; content: string }>;
+  events: CardEventInput[];
+  cards: MemoryCardInput[];
+}): Array<{ role: 'system' | 'user'; content: string }> {
+  const files = input.files
+    .map((item) => `--- ${item.file} ---\n${item.content.trim() === '' ? '（空）' : item.content.trim()}`)
+    .join('\n\n');
+  const user = `日期：${input.day}
+
+当前记忆文件（只能改这四个；PREFERENCES.md 由反馈代码维护）：
+${files}
+
+今天的事件（JSON）：
+${JSON.stringify(input.events, null, 2)}
+
+今天的卡片（JSON）：
+${JSON.stringify(input.cards, null, 2)}
+
+请输出要写入记忆的补丁（JSON）：{"patches":[…]}`;
+  return [
+    { role: 'system', content: MEMORY_SYSTEM },
     { role: 'user', content: user },
   ];
 }

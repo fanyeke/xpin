@@ -1,16 +1,20 @@
 /**
- * The card pipeline (docs/04 §7.x.2): one day of transcript in, cards out, in two model calls.
- * Call 1 extracts events, call 2 writes cards from those events — kept separate so a bad day can be
- * diagnosed as an extraction problem or a writing problem without re-running both.
+ * The card pipeline (docs/04 §7.x.2): one day of transcript in, cards out, in two model calls, then
+ * a third call that patches the long-term memory files (docs/04 §7.6). Call 1 extracts events, call
+ * 2 writes cards from those events — kept separate so a bad day can be diagnosed as an extraction
+ * problem or a writing problem without re-running both.
  */
 
 import type { XpinDb } from '../db.ts';
 import type { Logger } from '../log.ts';
+import { localDay } from '../log.ts';
+import { preferencesLines, refreshPreferences } from '../memory/preferences.ts';
+import { canonicalFile, charCount, parseMemoryPatches, type MemoryPatchOutcome, type MemoryStore } from '../memory/store.ts';
 import { buildDayTimeline, groupByHour } from '../timeline/day-timeline.ts';
-import type { CardRecord, RunRecord } from '../types.ts';
+import type { CardRecord, RunCall, RunRecord, RunStage } from '../types.ts';
 import { parseEvents, parseGenerationCards, type AgentEvent, type DroppedCard, type TimelineSegment } from './cards.ts';
 import { extractJson, type LlmClient, type LlmMessage, type LlmUsage } from './llm.ts';
-import { buildCardsMessages, buildExtractMessages, buildHourlySummaryMessages, type HourSummary } from './prompts.ts';
+import { buildCardsMessages, buildExtractMessages, buildHourlySummaryMessages, buildMemoryMessages, type HourSummary } from './prompts.ts';
 import { sanitizeCardHtml, type DegradeReason } from './sanitize.ts';
 
 /** docs/04 §7.2: over 3 万 token a day gets hour summaries first; under it the extractor reads the day. */
@@ -20,6 +24,9 @@ export const SUMMARY_THRESHOLD_TOKENS = 30_000;
 const TOKENS_PER_CHAR = 0.85;
 
 const MAX_SUMMARY_CHARS = 300;
+
+/** Files the model may patch; PREFERENCES.md is owned by feedback aggregation (docs/04 §7.6). */
+const PATCHABLE_MEMORY_FILES = ['USER', 'PEOPLE', 'PROJECTS', 'PATTERNS'] as const;
 
 export type ModelPricing = {
   /** Price per million prompt tokens. */
@@ -32,14 +39,14 @@ export type CardPipelineDeps = {
   db: XpinDb;
   llm: LlmClient;
   log: Logger;
+  /** The five memory files of docs/04 §7.5; read for the prompt and patched after the cards. */
+  memory: MemoryStore;
   now?: () => Date;
-  /** Placeholder for the injected memory files (docs/04 §7.5); empty in v0.1.4. */
-  memory?: string;
   /** Optional price table; without it the run's cost stays unknown (`null`). */
   pricing?: ModelPricing;
 };
 
-export type AgentStage = 'summary' | 'extract' | 'cards';
+export type AgentStage = 'summary' | 'extract' | 'cards' | 'memory';
 
 export type AgentCallRecord = {
   stage: AgentStage;
@@ -51,6 +58,15 @@ export type AgentCallRecord = {
 
 export type DegradedCard = { cardId: string; reason: DegradeReason; removed: string[] };
 
+/** A card of a suppressed template that the deterministic post-filter dropped or had to keep. */
+export type SuppressedCard = {
+  index: number;
+  template: string;
+  /** Highest salience among the events the card cites. */
+  salience: number;
+  mark?: 'suppressed_kept';
+};
+
 export type GenerateResult = {
   day: string;
   cards: CardRecord[];
@@ -59,9 +75,15 @@ export type GenerateResult = {
   calls: AgentCallRecord[];
   dropped: DroppedCard[];
   degraded: DegradedCard[];
+  suppressed: { templates: string[]; dropped: SuppressedCard[]; kept: SuppressedCard[] };
+  memoryPatches: MemoryPatchOutcome[];
 };
 
-export type GenerateOptions = { force?: boolean };
+export type GenerateOptions = {
+  force?: boolean;
+  /** Run row created by the async endpoint; the pipeline adopts it and marks it running. */
+  runId?: number;
+};
 
 export type CardPipeline = {
   generate(day: string, options?: GenerateOptions): Promise<GenerateResult>;
@@ -119,34 +141,43 @@ function readSummaries(raw: unknown): HourSummary[] {
 
 export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
   const now = deps.now ?? ((): Date => new Date());
-  const memory = deps.memory ?? '';
+  const memory = deps.memory;
 
   return {
     async generate(day, options = {}) {
-      const segments = deps.db.listDaySegments(day);
-      const utterances = deps.db.listDayUtterances(day);
-      const timeline = buildDayTimeline({ day, segments, utterances });
-      if (timeline.utterances.length === 0) throw new DayEmptyError(day);
-      if (options.force !== true && deps.db.listDayCards(day).length > 0) throw new AlreadyGeneratedError(day);
-
       const started = now().toISOString();
-      const runId = deps.db.insertRun({ day, started, status: 'running' });
       const calls: AgentCallRecord[] = [];
-
-      const ask = async (stage: AgentStage, messages: LlmMessage[]): Promise<string> => {
-        const startedAt = Date.now();
-        const response = await deps.llm({ messages });
-        calls.push({
-          stage,
-          model: response.model,
-          attempts: response.attempts,
-          durationMs: Date.now() - startedAt,
-          usage: response.usage,
-        });
-        return response.text;
-      };
+      let runId = options.runId;
 
       try {
+        const segments = deps.db.listDaySegments(day);
+        const utterances = deps.db.listDayUtterances(day);
+        const timeline = buildDayTimeline({ day, segments, utterances });
+        if (timeline.utterances.length === 0) throw new DayEmptyError(day);
+        if (options.force !== true && deps.db.listDayCards(day).length > 0) throw new AlreadyGeneratedError(day);
+
+        // A run the async endpoint already queued is adopted; otherwise one is created here.
+        if (runId === undefined) {
+          runId = deps.db.insertRun({ day, started, status: 'running', stage: null });
+        } else {
+          deps.db.markRunRunning(runId);
+        }
+        const activeRunId = runId;
+
+        const ask = async (stage: AgentStage, messages: LlmMessage[]): Promise<string> => {
+          deps.db.setRunStage(activeRunId, stage);
+          const startedAt = Date.now();
+          const response = await deps.llm({ messages });
+          calls.push({
+            stage,
+            model: response.model,
+            attempts: response.attempts,
+            durationMs: Date.now() - startedAt,
+            usage: response.usage,
+          });
+          return response.text;
+        };
+
         const hours = groupByHour(timeline.utterances);
         const segmentMap = new Map<string, TimelineSegment>(
           segments.map((segment) => [segment.id, { id: segment.id, startedAt: segment.startedAt, durationMs: segment.durationMs }]),
@@ -162,7 +193,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           segments: segmentMap,
           utteranceIds: new Set(timeline.utterances.map((utterance) => utterance.id)),
         });
-        if (extracted.events.length === 0) deps.log.warn('agent.no_events', { day, runId });
+        if (extracted.events.length === 0) deps.log.warn('agent.no_events', { day, runId: activeRunId });
 
         const utteranceById = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs, text: utterance.text }]));
         const utteranceLocations = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs }]));
@@ -176,21 +207,56 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
             .map((found) => ({ segmentId: found.segmentId, offsetMs: found.offsetMs, quote: found.text })),
         }));
 
+        // Feedback decides what the user does not want; the same list goes to the prompt and the
+        // deterministic filter below, and PREFERENCES.md is refreshed from it (docs/04 §7.7).
+        const aggregate = refreshPreferences({ db: deps.db, memory, today: localDay(now()), log: deps.log });
+        const memoryFiles = PATCHABLE_MEMORY_FILES.map((file) => ({ file: `${file}.md`, content: memory.read(file) }));
+        const memoryText = memoryFiles.map((item) => `--- ${item.file} ---\n${item.content.trim()}`).join('\n\n');
+
         const generated = parseGenerationCards(
           extractJson(
             await ask(
               'cards',
-              buildCardsMessages({ day, events: eventsForPrompt, summaries, memory }),
+              buildCardsMessages({
+                day,
+                events: eventsForPrompt,
+                summaries,
+                memory: memoryText,
+                preferences: preferencesLines(aggregate),
+              }),
             ),
           ),
           { day, events: extracted.events, alias: extracted.alias, segments: segmentMap, utterances: utteranceLocations },
         );
 
+        const eventById = new Map(extracted.events.map((event) => [event.id, event]));
+        const suppressedTemplates = new Set(aggregate.suppressed);
+        const cardSalience = (eventIds: string[]): number =>
+          Math.max(0, ...eventIds.map((eventId) => eventById.get(eventId)?.salience ?? 0));
+        const candidates = generated.cards.map((card, index) => ({
+          card,
+          index,
+          salience: cardSalience(card.eventIds),
+          suppressed: suppressedTemplates.has(card.template),
+        }));
+        // A suppressed template survives only when its events are salient; never empty the day for it.
+        const dropCandidates = candidates.filter((item) => item.suppressed && item.salience < 4);
+        const keepAll = candidates.length - dropCandidates.length < 3;
+        const droppedSuppressed: SuppressedCard[] = keepAll
+          ? []
+          : dropCandidates.map((item) => ({ index: item.index, template: item.card.template, salience: item.salience }));
+        const keptSuppressed: SuppressedCard[] = keepAll
+          ? dropCandidates.map((item) => ({ index: item.index, template: item.card.template, salience: item.salience, mark: 'suppressed_kept' }))
+          : [];
+        const droppedIndexes = new Set(droppedSuppressed.map((item) => item.index));
+        const keptCards = candidates.filter((item) => !droppedIndexes.has(item.index));
+
         const createdAt = now().toISOString();
         const cards: CardRecord[] = [];
         const degraded: DegradedCard[] = [];
-        for (const [index, parsed] of generated.cards.entries()) {
-          const id = `c-${day}-${String(index + 1).padStart(2, '0')}`;
+        for (const [position, item] of keptCards.entries()) {
+          const parsed = item.card;
+          const id = `c-${day}-${String(position + 1).padStart(2, '0')}`;
           const sanitized = sanitizeCardHtml({ html: parsed.html, title: parsed.title, classes: parsed.classes });
           if (sanitized.degraded !== 'none') {
             degraded.push({ cardId: id, reason: sanitized.degraded, removed: sanitized.removed });
@@ -205,26 +271,76 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
             evidence: parsed.evidence,
             feedback: null,
             createdAt,
-            runId,
+            runId: activeRunId,
           });
         }
 
         deps.db.replaceDayCards(day, cards);
 
+        // docs/04 §7.6: the memory patch is the third call, and it must never cost us the day.
+        const memoryPatches: MemoryPatchOutcome[] = [];
+        try {
+          const reply = await ask(
+            'memory',
+            buildMemoryMessages({
+              day,
+              files: memoryFiles,
+              events: eventsForPrompt,
+              cards: cards.map((card) => ({ id: card.id, template: card.template, title: card.title, eventIds: card.eventIds })),
+            }),
+          );
+          const parsedPatches = parseMemoryPatches(extractJson(reply));
+          for (const patch of parsedPatches.patches) {
+            deps.log.info('memory.patch_before', {
+              day,
+              runId: activeRunId,
+              file: canonicalFile(patch.file) ?? patch.file,
+              op: patch.op,
+              section: patch.section,
+              chars: charCount(patch.text),
+            });
+            const outcome = memory.applyPatch(patch, { source: 'llm' });
+            memoryPatches.push(outcome);
+            deps.log.info('memory.patch_after', { day, runId: activeRunId, ...outcome });
+          }
+          if (parsedPatches.rejected.length > 0) {
+            deps.log.warn('memory.patch_rejected', { day, runId: activeRunId, rejected: parsedPatches.rejected });
+          }
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          deps.log.warn('memory.patch_failed', { day, runId: activeRunId, reason });
+        }
+
+        const suppressed = { templates: aggregate.suppressed, dropped: droppedSuppressed, kept: keptSuppressed };
+
         const tokens = totalTokens(calls);
         const cost = totalCost(calls, deps.pricing);
         const finished = now().toISOString();
-        deps.db.finishRun(runId, { finished, tokens, cost, status: 'ok', error: null });
-        const run: RunRecord = { id: runId, day, started, finished, tokens, cost, status: 'ok', error: null };
+        deps.db.finishRun(activeRunId, { finished, tokens, cost, status: 'done', error: null, stage: 'done', calls });
+        const run: RunRecord = {
+          id: activeRunId,
+          day,
+          started,
+          finished,
+          tokens,
+          cost,
+          status: 'done',
+          stage: 'done',
+          error: null,
+          calls: calls as RunCall[],
+        };
 
         deps.log.info('agent.run', {
           day,
-          runId,
-          status: 'ok',
+          runId: activeRunId,
+          status: 'done',
           cards: cards.length,
           events: extracted.events.length,
           dropped: generated.dropped,
           degraded,
+          suppressed,
+          memoryPatches,
+          preferences: { suppressed: aggregate.suppressed, useful: aggregate.useful },
           tokens,
           cost,
           durationMs: calls.reduce((sum, call) => sum + call.durationMs, 0),
@@ -239,18 +355,29 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           calls,
           dropped: generated.dropped,
           degraded,
+          suppressed,
+          memoryPatches,
         };
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        const finished = now().toISOString();
-        deps.db.finishRun(runId, { finished, tokens: totalTokens(calls), cost: totalCost(calls, deps.pricing), status: 'failed', error: reason });
-        deps.log.error('agent.run_failed', {
-          day,
-          runId,
-          reason,
-          durationMs: calls.reduce((sum, call) => sum + call.durationMs, 0),
-          calls,
-        });
+        if (runId !== undefined) {
+          const finished = now().toISOString();
+          deps.db.finishRun(runId, {
+            finished,
+            tokens: totalTokens(calls),
+            cost: totalCost(calls, deps.pricing),
+            status: 'failed',
+            error: reason,
+            calls: calls as RunCall[],
+          });
+          deps.log.error('agent.run_failed', {
+            day,
+            runId,
+            reason,
+            durationMs: calls.reduce((sum, call) => sum + call.durationMs, 0),
+            calls,
+          });
+        }
         throw error;
       }
     },
