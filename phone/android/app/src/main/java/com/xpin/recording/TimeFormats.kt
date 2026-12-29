@@ -16,4 +16,6 @@ object TimeFormats {
     SimpleDateFormat("yyyy-MM-dd", Locale.US)
       .apply { this.timeZone = timeZone }
       .format(Date(ms))
+
+  fun formatDuration(ms: Long): String = ""
 }

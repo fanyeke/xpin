@@ -148,6 +148,14 @@ class TimeFormatsTest {
     assertEquals("2023-11-14", TimeFormats.dayKey(epochMs, TimeZone.getTimeZone("America/New_York")))
     assertEquals("2023-11-14", TimeFormats.dayKey(epochMs, TimeZone.getTimeZone("UTC")))
   }
+
+  @Test
+  fun `notification duration renders hours minutes and seconds`() {
+    assertEquals("0:00:00", TimeFormats.formatDuration(0L))
+    assertEquals("0:01:01", TimeFormats.formatDuration(61_000L))
+    assertEquals("1:01:05", TimeFormats.formatDuration(3_665_000L))
+    assertEquals("0:00:00", TimeFormats.formatDuration(-5_000L))
+  }
 }
 
 class RecorderStatsTest {
