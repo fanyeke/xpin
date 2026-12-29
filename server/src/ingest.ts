@@ -65,10 +65,8 @@ function sha256File(file: string): Promise<string> {
  * Returns undefined when the segment id is already indexed, so ingest stays idempotent (docs/04 §5.3, §5.4).
  */
 export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): Promise<SegmentRecord | undefined> {
-  if (deps.db.getSegment(input.segmentId) !== undefined) {
-    deps.log.info('ingest.duplicate', { segmentId: input.segmentId });
-    return undefined;
-  }
+  // Already indexed (same content hash landed before): idempotent no-op, not worth a log line.
+  if (deps.db.getSegment(input.segmentId) !== undefined) return undefined;
 
   const day = localDay(input.startedAt);
   const relPath = `audio/${day}/${input.segmentId}.wav`;

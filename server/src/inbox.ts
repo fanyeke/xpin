@@ -24,6 +24,10 @@ export function createInboxWatcher(deps: InboxWatcherDeps): InboxWatcher {
   const settleMs = deps.settleMs ?? DEFAULT_SETTLE_MS;
   const now = deps.now ?? ((): Date => new Date());
 
+  // name -> "<size>:<mtimeMs>" already handled in this process. Without it every poll would
+  // re-hash the whole file, retry a broken one and write a log line every couple of seconds.
+  const handled = new Map<string, string>();
+
   async function scanOnce(): Promise<SegmentRecord[]> {
     const entries = readdirSync(inboxDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     const settledBefore = now().getTime() - settleMs;
@@ -32,13 +36,17 @@ export function createInboxWatcher(deps: InboxWatcherDeps): InboxWatcher {
     for (const entry of entries) {
       if (!entry.isFile() || entry.name.startsWith('.')) continue;
       const path = join(inboxDir, entry.name);
+      let signature: string;
       let modifiedMs: number;
       try {
-        modifiedMs = statSync(path).mtimeMs;
+        const stat = statSync(path);
+        modifiedMs = stat.mtimeMs;
+        signature = `${stat.size}:${stat.mtimeMs}`;
       } catch {
         continue; // vanished mid-scan
       }
       if (modifiedMs > settledBefore) continue; // a copy is still in flight
+      if (handled.get(entry.name) === signature) continue; // unchanged since we last dealt with it
 
       try {
         const record = await ingestFile(deps, path);
@@ -49,6 +57,7 @@ export function createInboxWatcher(deps: InboxWatcherDeps): InboxWatcher {
           reason: error instanceof Error ? error.message : String(error),
         });
       }
+      handled.set(entry.name, signature);
     }
     return ingested;
   }
