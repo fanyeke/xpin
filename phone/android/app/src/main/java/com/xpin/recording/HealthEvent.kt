@@ -69,6 +69,15 @@ data class HealthEvent(
       gap = HealthGap(gap.startedAtMs, gap.endedAtMs, gap.reason.wire),
     )
 
+    /** Audio that stopped without a manual pause (docs/04 3.5: an `AudioRecord` error). */
+    fun gap(gap: GapRecord, deviceId: String, ts: Long): HealthEvent = HealthEvent(
+      ts = ts,
+      deviceId = deviceId,
+      type = HealthEventType.GAP,
+      ok = false,
+      gap = HealthGap(gap.startedAtMs, gap.endedAtMs, gap.reason.wire),
+    )
+
     fun booted(deviceId: String, ts: Long): HealthEvent = HealthEvent(
       ts = ts,
       deviceId = deviceId,

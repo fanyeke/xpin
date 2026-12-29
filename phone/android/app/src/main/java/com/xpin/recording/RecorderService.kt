@@ -14,10 +14,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -75,14 +72,21 @@ class RecorderService : Service() {
   private var engine: RecorderEngine? = null
   private var currentWriter: WavWriter? = null
   private var isForeground = false
+
+  @Volatile
   private var capturing = false
+
+  @Volatile
   private var captureThread: Thread? = null
+  private var captureRecovery: CaptureRecovery? = null
   private var tickerRunning = false
   private var wakeLock: PowerManager.WakeLock? = null
   private var audioFocusRequest: AudioFocusRequest? = null
 
+  private val captureLock = Any()
+
   @Volatile
-  private var activeRecord: AudioRecord? = null
+  private var activeSource: AudioSource? = null
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val uploadExecutor = Executors.newSingleThreadExecutor()
@@ -160,6 +164,11 @@ class RecorderService : Service() {
 
     override fun onGap(gap: GapRecord) {
       gapLog.add(gap)
+      if (gap.reason == GapReason.FOCUS_LOSS) {
+        // A capture thread that died is the only source of a focus-loss gap: report it once the
+        // restart closed it, so the computer sees "未录：原因" (docs/04 3.5).
+        KeepAliveExecutor.execute { keepAlive.recordGap(gap, gap.startedAtMs) }
+      }
       mainHandler.post { refreshForegroundUi() }
     }
   }
@@ -320,6 +329,16 @@ class RecorderService : Service() {
     }
     newEngine.start()
     engine = newEngine
+    captureRecovery = CaptureRecovery(
+      engine = newEngine,
+      onRestart = {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+      },
+      scheduleRestart = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
+      onStateChanged = { mainHandler.post { refreshForegroundUi() } },
+    )
     enterForeground()
     acquireWakeLock()
     requestAudioFocus()
@@ -348,6 +367,7 @@ class RecorderService : Service() {
       return
     }
     current.resume()
+    captureRecovery?.reset()
     acquireWakeLock()
     startCapture()
     startTicker()
@@ -491,24 +511,29 @@ class RecorderService : Service() {
   }
 
   private fun startCapture() {
-    if (capturing) return
-    capturing = true
-    val thread = Thread({ captureLoop() }, "xpin-capture")
-    captureThread = thread
-    thread.start()
+    synchronized(captureLock) {
+      if (capturing) return
+      capturing = true
+      val thread = Thread({ runCapture() }, "xpin-capture")
+      captureThread = thread
+      thread.start()
+    }
   }
 
   private fun stopCapture() {
-    capturing = false
-    activeRecord?.let { record ->
+    val thread: Thread?
+    synchronized(captureLock) {
+      capturing = false
+      thread = captureThread
+      captureThread = null
+    }
+    activeSource?.let { source ->
       try {
-        record.stop()
+        source.stop()
       } catch (e: Exception) {
-        Log.w(TAG, "record.stop failed", e)
+        Log.w(TAG, "stopping the microphone failed", e)
       }
     }
-    val thread = captureThread
-    captureThread = null
     if (thread != null && thread !== Thread.currentThread()) {
       try {
         thread.join(1_500L)
@@ -518,55 +543,51 @@ class RecorderService : Service() {
     }
   }
 
-  private fun captureLoop() {
-    val minBuffer = AudioRecord.getMinBufferSize(
-      config.sampleRateHz,
-      AudioFormat.CHANNEL_IN_MONO,
-      AudioFormat.ENCODING_PCM_16BIT,
+  /** One capture run; a run that ends on its own leaves the recording paused and restarts later. */
+  private fun runCapture() {
+    val self = Thread.currentThread()
+    val outcome = CapturePump(
+      sourceFactory = {
+        AudioRecordSource(config.sampleRateHz, config.bytesPerSecond).also { activeSource = it }
+      },
+      shouldContinue = { capturing },
+      onFrame = { bytes, length -> engine?.onAudioFrame(bytes, length) },
+      chunkBytes = CAPTURE_CHUNK_BYTES,
+    ).run()
+    activeSource = null
+    synchronized(captureLock) {
+      if (captureThread === self) {
+        captureThread = null
+        capturing = false
+      }
+    }
+    if (outcome != CaptureOutcome.Stopped) {
+      Log.e(TAG, "capture ended on its own: $outcome")
+      mainHandler.post { handleCaptureFailed(outcome) }
+    }
+  }
+
+  /**
+   * docs/04 3.5: an `AudioRecord` error pauses the recording, shows it in the notification and
+   * schedules a restart, so the service never keeps claiming "录音中" with a dead capture thread.
+   */
+  private fun handleCaptureFailed(outcome: CaptureOutcome) {
+    val recovery = captureRecovery
+    val current = engine
+    if (recovery == null || current == null) {
+      refreshForegroundUi()
+      return
+    }
+    val scheduled = recovery.onCaptureFailed()
+    Log.w(
+      TAG,
+      "capture failure ($outcome) paused the recording: " +
+        if (scheduled) "restart scheduled" else "no restart (${recovery.restartsUsed} used)",
     )
-    val bufferSize = maxOf(minBuffer * 2, config.bytesPerSecond.toInt() / 2)
-    val record = try {
-      AudioRecord(
-        MediaRecorder.AudioSource.MIC,
-        config.sampleRateHz,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT,
-        bufferSize,
-      )
-    } catch (e: Exception) {
-      Log.e(TAG, "AudioRecord creation failed", e)
-      capturing = false
-      return
-    }
-    if (record.state != AudioRecord.STATE_INITIALIZED) {
-      Log.e(TAG, "AudioRecord not initialized: state=${record.state}")
-      record.release()
-      capturing = false
-      return
-    }
-    activeRecord = record
-    val chunk = ByteArray(CAPTURE_CHUNK_BYTES)
-    try {
-      record.startRecording()
-      while (capturing) {
-        val read = record.read(chunk, 0, chunk.size)
-        if (read > 0) {
-          engine?.onAudioFrame(chunk, read)
-        } else if (read < 0) {
-          Log.e(TAG, "AudioRecord read error: $read")
-          break
-        }
-      }
-    } catch (e: Exception) {
-      Log.e(TAG, "capture loop failed", e)
-    } finally {
-      try {
-        record.stop()
-      } catch (e: Exception) {
-        // Already stopped from stopCapture().
-      }
-      record.release()
-      activeRecord = null
+    if (scheduled) {
+      // The gap the pause opened is only known to be closed once the restart has run; the sink
+      // reports it to the computer then.
+      refreshForegroundUi()
     }
   }
 

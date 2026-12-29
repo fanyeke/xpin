@@ -74,6 +74,12 @@ class KeepAliveCenter(context: Context) {
     flush()
   }
 
+  /** Audio missing because the capture thread died (docs/04 3.5): one `gap` event per gap. */
+  fun recordGap(gap: GapRecord, nowMs: Long = System.currentTimeMillis()) {
+    publish(HealthEvent.gap(gap, settings.deviceId(), nowMs))
+    flush()
+  }
+
   fun recordBooted(nowMs: Long = System.currentTimeMillis()) {
     publish(HealthEvent.booted(settings.deviceId(), nowMs))
     flush()
