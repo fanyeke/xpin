@@ -18,6 +18,7 @@ type Props = {
   onOpenPermissions: () => void;
   onOpenSettings: () => void;
   onOpenPairing: () => void;
+  onOpenGuide: () => void;
 };
 
 export function HomeScreen({
@@ -32,6 +33,7 @@ export function HomeScreen({
   onOpenPermissions,
   onOpenSettings,
   onOpenPairing,
+  onOpenGuide,
 }: Props) {
   const enabled = controlEnabled(status, permissions?.microphone === true);
   const dotStyle =
@@ -131,6 +133,12 @@ export function HomeScreen({
           onPress={onStop}
         />
       </View>
+
+      <PillButton
+        testID="nav-keepalive"
+        label="保活引导"
+        onPress={onOpenGuide}
+      />
 
       <View style={styles.navRow}>
         <PillButton

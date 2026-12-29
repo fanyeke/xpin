@@ -53,3 +53,67 @@ export const INITIAL_STATUS: RecorderStatus = {
   needsPairing: false,
   recentGaps: [],
 };
+
+export type DeviceProfile = {
+  manufacturer: string;
+  brand: string;
+  model: string;
+  sdkInt: number;
+  /** The brand entry the keep-alive guide renders; empty when the guide data is unreadable. */
+  brandId: string;
+  brandName: string;
+  osNames: string[];
+};
+
+export type SelfCheckCheck = {
+  name: string;
+  passed: boolean;
+};
+
+export type SelfCheckSnapshot = {
+  hasResult: boolean;
+  ts: number;
+  ok: boolean;
+  passed: number;
+  total: number;
+  checks: SelfCheckCheck[];
+};
+
+export type HealthEventType = 'selfcheck' | 'killed' | 'booted' | 'gap';
+
+export type HealthEventView = {
+  ts: number;
+  type: HealthEventType;
+  ok: boolean;
+};
+
+export type KeepAliveStatus = {
+  selfCheck: SelfCheckSnapshot;
+  events: HealthEventView[];
+  pendingReports: number;
+};
+
+export const INITIAL_DEVICE_PROFILE: DeviceProfile = {
+  manufacturer: '',
+  brand: '',
+  model: '',
+  sdkInt: 0,
+  brandId: '',
+  brandName: '',
+  osNames: [],
+};
+
+export const INITIAL_SELF_CHECK: SelfCheckSnapshot = {
+  hasResult: false,
+  ts: 0,
+  ok: false,
+  passed: 0,
+  total: 0,
+  checks: [],
+};
+
+export const INITIAL_KEEP_ALIVE: KeepAliveStatus = {
+  selfCheck: INITIAL_SELF_CHECK,
+  events: [],
+  pendingReports: 0,
+};
