@@ -118,8 +118,10 @@ describe('card html allowlist (docs/04 §7.4a)', () => {
     expect(clean('<p>1 < 2 且 3 > 2</p>')).toBe('<p>1 &lt; 2 且 3 &gt; 2</p>');
   });
 
-  it('keeps html entities in text as written', () => {
-    expect(clean('<p>&lt;script&gt; 不是标签</p>')).toBe('<p>&lt;script&gt; 不是标签</p>');
+  it('escapes an ampersand in text so the page shows the characters the model wrote', () => {
+    expect(clean('<p>a & b</p>')).toBe('<p>a &amp; b</p>');
+    // An entity in the model's text is text, not markup: the reader must see what was written.
+    expect(clean('<p>&lt;script&gt; 不是标签</p>')).toBe('<p>&amp;lt;script&amp;gt; 不是标签</p>');
   });
 
   it('drops comments and doctypes', () => {
@@ -167,6 +169,24 @@ describe('card html allowlist (docs/04 §7.4a)', () => {
     const result = sanitizeCardHtml({ html: '<div <p>', title: 'a<b>c' });
     expect(result.degraded).toBe('parse-error');
     expect(result.html).toBe('<h4>a&lt;b&gt;c</h4><p></p>');
+  });
+
+  it('merges repeated style and class attributes instead of emitting the attribute twice', () => {
+    const styles = sanitizeCardHtml({ html: '<p style="height:10%" style="width:20%">x</p>', title: 't' });
+    expect(styles.html).toBe('<p style="height:10%;width:20%">x</p>');
+
+    const classes = sanitizeCardHtml({ html: '<div class="tl" class="chips tl">x</div>', title: 't' });
+    expect(classes.html).toBe('<div class="tl chips">x</div>');
+  });
+
+  it('refuses a declared class name the page shell owns', () => {
+    const result = sanitizeCardHtml({
+      html: '<div class="cover play tl">x</div>',
+      title: 't',
+      classes: ['cover', 'play', 'meeting-grid'],
+    });
+    expect(result.html).toBe('<div class="tl">x</div>');
+    expect(result.removed.join(' ')).toContain('class:cover');
   });
 
   it('reports the six template class names it allowlists', () => {

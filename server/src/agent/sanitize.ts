@@ -73,7 +73,7 @@ type Token =
 class ParseError extends Error {}
 
 function escapeText(value: string): string {
-  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function escapeAttr(value: string): string {
