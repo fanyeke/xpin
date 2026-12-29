@@ -46,6 +46,7 @@ class RecorderService : Service() {
     private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
     private const val HEARTBEAT_MS = 5_000L
     private const val RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
+    private const val UPLOAD_DRAIN_MS = 2_000L
 
     const val ACTION_START = "com.xpin.recording.action.START"
     const val ACTION_PAUSE = "com.xpin.recording.action.PAUSE"
@@ -65,6 +66,7 @@ class RecorderService : Service() {
   private lateinit var sessionWatch: SessionWatch
   private lateinit var statusClient: StatusClient
   private lateinit var reconciler: Reconciler
+  private lateinit var uploadLoop: UploadLoop
   private lateinit var audioManager: AudioManager
   private lateinit var notificationManager: NotificationManager
   private lateinit var vadGate: VadGate
@@ -84,9 +86,6 @@ class RecorderService : Service() {
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val uploadExecutor = Executors.newSingleThreadExecutor()
-  private val uploadLock = Any()
-  private var uploadQueued = false
-  private var uploadRequested = false
   private var lastAliveAtMs = 0L
   private var lastReconcileAtMs = 0L
   private var connectivity: ConnectivityManager? = null
@@ -220,6 +219,16 @@ class RecorderService : Service() {
     }
     statusClient = StatusClient({ settings.serverUrl() }, { settings.token() }, client)
     reconciler = Reconciler(queue, SystemWallClock, log = { message -> Log.d(TAG, message) })
+    uploadLoop = UploadLoop(
+      queue = queue,
+      uploader = queueUploader,
+      reconcileIfDue = { reconcileIfDue() },
+      onStatusChanged = { mainHandler.post { refreshForegroundUi() } },
+      wakeLater = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
+      nowMs = { System.currentTimeMillis() },
+      log = { message, error -> Log.e(TAG, message, error) },
+      execute = { task -> uploadExecutor.execute(task) },
+    )
     QueueRecovery.recover(queue, store)
     registerNetworkCallback()
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -243,27 +252,44 @@ class RecorderService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onDestroy() {
-    stopTicker()
-    stopCapture()
+    // Order matters (issue #11 K1): capture and the upload thread stop before the SQLite queue
+    // they still read is closed, otherwise the upload thread dies on a closed database.
+    ServiceLifecycle(
+      listOf(
+        "ticker" to { stopTicker() },
+        "capture" to { stopCapture() },
+        "writer" to { closeCurrentWriter() },
+        "audio-focus" to { abandonAudioFocus() },
+        "wake-lock" to { releaseWakeLock() },
+        "upload-executor" to { stopUploadExecutor() },
+        "main-handler" to { mainHandler.removeCallbacksAndMessages(null) },
+        "network-callback" to { unregisterNetworkCallback() },
+        "queue-db" to { if (::queueDb.isInitialized) queueDb.close() },
+      ),
+      log = { message, error -> Log.w(TAG, message, error) },
+    ).shutdown()
+    super.onDestroy()
+  }
+
+  private fun closeCurrentWriter() {
     try {
       currentWriter?.close()
     } catch (e: Exception) {
       Log.w(TAG, "closing open writer on destroy failed", e)
     }
     currentWriter = null
-    abandonAudioFocus()
-    releaseWakeLock()
+  }
+
+  /** The upload loop reads `queue.db`, so it has to be off the executor before the database closes. */
+  private fun stopUploadExecutor() {
     uploadExecutor.shutdownNow()
-    mainHandler.removeCallbacksAndMessages(null)
-    unregisterNetworkCallback()
-    if (::queueDb.isInitialized) {
-      try {
-        queueDb.close()
-      } catch (e: Exception) {
-        Log.w(TAG, "closing the queue database failed", e)
+    try {
+      if (!uploadExecutor.awaitTermination(UPLOAD_DRAIN_MS, TimeUnit.MILLISECONDS)) {
+        Log.w(TAG, "the upload thread did not stop within ${UPLOAD_DRAIN_MS} ms")
       }
+    } catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
     }
-    super.onDestroy()
   }
 
   private fun handleStart() {
@@ -594,44 +620,7 @@ class RecorderService : Service() {
   }
 
   private fun scheduleUpload() {
-    synchronized(uploadLock) {
-      uploadRequested = true
-      if (uploadQueued) return
-      uploadQueued = true
-    }
-    uploadExecutor.execute { uploadLoop() }
-  }
-
-  private fun uploadLoop() {
-    while (true) {
-      synchronized(uploadLock) {
-        if (!uploadRequested) {
-          uploadQueued = false
-          queueUploader.let { worker ->
-            val nextAt = worker.nextDueAtMs()
-            if (!worker.unauthorized && nextAt != null) {
-              val waitMs = (nextAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
-              mainHandler.postDelayed({ scheduleUpload() }, waitMs)
-            }
-          }
-          return
-        }
-        uploadRequested = false
-      }
-      try {
-        queueUploader.processDue()
-      } catch (e: Exception) {
-        Log.e(TAG, "upload loop failed", e)
-      }
-      if (!queueUploader.unauthorized && queue.pendingCount() == 0) {
-        reconcileIfDue()
-      }
-      mainHandler.post { refreshForegroundUi() }
-      if (queueUploader.unauthorized) {
-        synchronized(uploadLock) { uploadQueued = false }
-        return
-      }
-    }
+    uploadLoop.request()
   }
 
   /**
