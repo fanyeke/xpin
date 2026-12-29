@@ -52,6 +52,7 @@ class VadGate(
 
   /** Drops buffered audio and any open segment; the caller closes its own file. */
   fun reset() {
+    detector.reset()
     ringSize = 0
     ringHead = 0
     windowFill = 0

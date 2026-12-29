@@ -4,11 +4,15 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 
 /**
- * One VAD decision on a fixed window of mono PCM16 samples. Implementations must be stateless or
- * reset between windows so [VadGate] stays the only state machine.
+ * One VAD decision on a fixed window of mono PCM16 samples. Implementations may keep per-stream
+ * state (the Silero model does) but must clear it in [reset], so [VadGate] stays the only state
+ * machine.
  */
 interface SpeechDetector {
   fun isSpeech(pcm: ShortArray, count: Int): Boolean
+
+  /** Drops any per-stream state; called when the gate restarts or is switched on or off. */
+  fun reset() {}
 }
 
 /**
