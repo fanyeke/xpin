@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Transcode } from '../src/ingest.ts';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay } from '../src/log.ts';
+import { createPairing, type PairingService } from '../src/pairing.ts';
 import { startServer, type HttpServer } from '../src/server.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
 import { makeWav } from './helpers.ts';
@@ -27,8 +28,10 @@ const REQUIRED: Headers = {
   'x-xpin-started-at': STARTED_AT.toISOString(),
 };
 
+
 let dataDir: string;
 let db: XpinDb;
+let pairing: PairingService;
 let server: HttpServer;
 let transcodeCalls: { src: string; dest: string }[];
 let handedToPipeline: SegmentRecord[];
@@ -83,12 +86,17 @@ function utterance(segmentId: string): Utterance {
 beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'xpin-upload-'));
   db = openDb(join(dataDir, 'db', 'xpin.sqlite'));
+  pairing = createPairing({ configPath: join(dataDir, 'config.json') });
   transcodeCalls = [];
   handedToPipeline = [];
   server = await startServer({
     dataDir,
     db,
     log: createLogger({ dir: join(dataDir, 'logs'), now: () => NOW }),
+    pairing,
+    // XPIN_SKIP_AUTH=1: these cases predate pairing and test other contracts; test/auth-http.test.ts
+    // covers the real bearer check.
+    auth: { token: pairing.token(), skip: true, lan: false },
     transcode: fakeTranscode,
     onSegmentStored: (record) => handedToPipeline.push(record),
   });

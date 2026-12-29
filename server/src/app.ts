@@ -8,8 +8,9 @@ import { openDb, type XpinDb } from './db.ts';
 import { createInboxWatcher, type InboxWatcher } from './inbox.ts';
 import type { Transcode } from './ingest.ts';
 import { createLogger, type Logger } from './log.ts';
+import { createPairing, type PairingService } from './pairing.ts';
 import { createPipeline, type Pipeline } from './pipeline.ts';
-import { startServer, type HttpServer } from './server.ts';
+import { isLoopback, startServer, type HttpServer } from './server.ts';
 
 export type AppOptions = {
   config: Config;
@@ -48,6 +49,10 @@ export function createApp(options: AppOptions): App {
     providers,
     timeoutMs: config.asrTimeoutMs,
     log,
+  });
+  const pairing: PairingService = createPairing({
+    configPath: join(config.dataDir, 'config.json'),
+    ...(now === undefined ? {} : { now }),
   });
   let watcher: InboxWatcher | undefined;
   let server: HttpServer | undefined;
@@ -88,7 +93,15 @@ export function createApp(options: AppOptions): App {
       watcher.start();
 
       server = await startServer(
-        { dataDir: config.dataDir, db, log, transcode, onSegmentStored: kick },
+        {
+          dataDir: config.dataDir,
+          db,
+          log,
+          transcode,
+          pairing,
+          auth: { token: pairing.token(), skip: config.skipAuth, lan: !isLoopback(config.host) },
+          onSegmentStored: kick,
+        },
         { host: config.host, port: config.port },
       );
       this.url = server.url;

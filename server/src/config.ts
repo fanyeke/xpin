@@ -32,6 +32,8 @@ export type Config = {
   senseVoice: SenseVoiceConfig;
   /** Only set when the cloud provider is configured (or asked for). */
   cloudApi: CloudApiConfig | undefined;
+  /** XPIN_SKIP_AUTH=1 turns the bearer token check off for local tests and CI. Never the default. */
+  skipAuth: boolean;
 };
 
 const DEFAULT_WHISPER_MODEL = join(homedir(), '.cache/whisper/ggml-large-v3-turbo.bin');
@@ -52,6 +54,14 @@ function integer(env: Record<string, string | undefined>, name: string, fallback
   const value = Number(raw);
   if (value < min || value > max) throw new Error(`${name} must be between ${min} and ${max}, got ${value}`);
   return value;
+}
+
+/** `XPIN_SKIP_AUTH=1` is the documented spelling; 'true' is accepted, anything else is off. */
+function flag(env: Record<string, string | undefined>, name: string): boolean {
+  const raw = (env[name] ?? '').trim().toLowerCase();
+  if (raw === '' || raw === '0' || raw === 'false') return false;
+  if (raw === '1' || raw === 'true') return true;
+  throw new Error(`${name} must be 0 or 1, got ${JSON.stringify(env[name])}`);
 }
 
 /** `ASR_PROVIDER=api,local` — aliases from docs/04 §6.2 plus the concrete provider ids. */
@@ -109,5 +119,6 @@ export function loadConfig(env: Record<string, string | undefined>, cwd: string)
       vadModel: expandHome(env.ASR_SENSEVOICE_VAD || join(XPIN_MODELS, 'silero_vad.onnx')),
     },
     cloudApi: cloud,
+    skipAuth: flag(env, 'XPIN_SKIP_AUTH'),
   };
 }

@@ -69,6 +69,8 @@ beforeAll(async () => {
         XPIN_FFMPEG_BIN: process.env.XPIN_FFMPEG_BIN,
         XPIN_POLL_MS: '100',
         ASR_PROVIDER: 'whisper',
+        // This case predates pairing; the bearer check itself is covered by test/auth-http.test.ts.
+        XPIN_SKIP_AUTH: '1',
       },
       process.cwd(),
     ),

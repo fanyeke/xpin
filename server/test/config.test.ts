@@ -25,6 +25,7 @@ describe('config (docs/04 §9.1 environment driven)', () => {
         vadModel: join(MODELS, 'silero_vad.onnx'),
       },
       cloudApi: undefined,
+      skipAuth: false,
     });
   });
 
@@ -71,6 +72,7 @@ describe('config (docs/04 §9.1 environment driven)', () => {
     expect(() => loadConfig({ XPIN_PORT: '70000' }, '/srv/xpin')).toThrow(/XPIN_PORT/);
     expect(() => loadConfig({ XPIN_POLL_MS: '-5' }, '/srv/xpin')).toThrow(/XPIN_POLL_MS/);
     expect(() => loadConfig({ ASR_TIMEOUT_MS: 'soon' }, '/srv/xpin')).toThrow(/ASR_TIMEOUT_MS/);
+    expect(() => loadConfig({ XPIN_SKIP_AUTH: 'maybe' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
   });
 });
 
@@ -87,6 +89,12 @@ describe('ASR provider configuration (docs/04 §6.2)', () => {
   it('refuses a provider id it does not know instead of skipping it', () => {
     expect(() => loadConfig({ ASR_PROVIDER: 'sensevoice,fire-red' }, '/srv/xpin')).toThrow(/ASR_PROVIDER.*fire-red/);
     expect(() => loadConfig({ ASR_PROVIDER: ' ' }, '/srv/xpin')).toThrow(/ASR_PROVIDER/);
+  });
+
+  it('turns the bearer check off only for the documented XPIN_SKIP_AUTH=1', () => {
+    expect(loadConfig({}, '/srv/xpin').skipAuth).toBe(false);
+    expect(loadConfig({ XPIN_SKIP_AUTH: '1' }, '/srv/xpin').skipAuth).toBe(true);
+    expect(loadConfig({ XPIN_SKIP_AUTH: '0' }, '/srv/xpin').skipAuth).toBe(false);
   });
 
   it('reads the OpenAI compatible cloud credentials when all three are present', () => {
