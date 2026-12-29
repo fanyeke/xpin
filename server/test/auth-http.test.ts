@@ -186,6 +186,8 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     await boot({ lan: false });
     expect((await fetch(`${server.url}/`)).status).toBe(200);
     expect((await fetch(`${server.url}/v1/days`)).status).toBe(200);
+    // The inbox page fetches /v1/inbox from the browser without a token; loopback must not 401 it.
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).not.toBe(401);
   });
 
   it('needs the token for pages and reads once the server is reachable from the LAN', async () => {
