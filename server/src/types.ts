@@ -77,7 +77,33 @@ export type CardRecord = {
   runId: number;
 };
 
-export type RunStatus = 'running' | 'ok' | 'failed';
+/** One feedback append (docs/04 §3 Feedback): `category` is the card template for aggregation. */
+export type FeedbackRecord = {
+  reviewId: string;
+  cardId: string;
+  day: string;
+  value: CardFeedback;
+  category: string;
+  at: string;
+};
+
+/** A run is queued by the async generate endpoint, then runs to done or failed. */
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed';
+
+/** Progress stage reported while a run is in flight; `done` marks a finished run. */
+export type RunStage = 'queued' | 'summary' | 'extract' | 'cards' | 'memory' | 'done';
+
+export type RunUsage = { promptTokens: number; completionTokens: number; totalTokens: number };
+
+/** One model call inside a run: what it cost in time and tokens (docs/04 §7.9). */
+export type RunCall = {
+  stage: string;
+  model: string;
+  attempts: number;
+  durationMs: number;
+  /** `null` when the provider reported no usage: unknown, never a fabricated zero. */
+  usage: RunUsage | null;
+};
 
 /** One Agent run (docs/04 §7.9): what it cost and whether it finished. */
 export type RunRecord = {
@@ -90,5 +116,9 @@ export type RunRecord = {
   /** Cost in the configured currency unit; `null` when no price is configured. */
   cost: number | null;
   status: RunStatus;
+  /** Last stage reached; `null` for a run written before stages existed. */
+  stage: RunStage | null;
   error: string | null;
+  /** Every model call of this run, in call order. */
+  calls: RunCall[];
 };

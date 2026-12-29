@@ -65,7 +65,7 @@ describe.skipIf((process.env.LLM_API_KEY ?? '') === '')('card agent against the 
       }
 
       expect(db.listDayCards(FIXTURE.day)).toHaveLength(result.cards.length);
-      expect(db.latestRun(FIXTURE.day)?.status).toBe('ok');
+      expect(db.latestRun(FIXTURE.day)?.status).toBe('done');
       expect(db.latestRun(FIXTURE.day)?.tokens).toBeGreaterThan(0);
     },
     600_000,

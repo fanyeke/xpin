@@ -5,7 +5,10 @@ import type {
   CardEvidence,
   CardFeedback,
   CardRecord,
+  FeedbackRecord,
+  RunCall,
   RunRecord,
+  RunStage,
   RunStatus,
   SegmentFormat,
   SegmentRecord,
@@ -40,11 +43,28 @@ export type XpinDb = {
   getCard(id: string): CardRecord | undefined;
   /** Returns the updated card, or undefined when the id is unknown. */
   setCardFeedback(id: string, feedback: CardFeedback): CardRecord | undefined;
-  /** Inserts a run in state `running` and returns its row id. */
-  insertRun(run: { day: string; started: string; status: RunStatus }): number;
+  /** Drops the card's feedback and every appended row for it; undefined when the card is unknown. */
+  clearCardFeedback(id: string): CardRecord | undefined;
+  /** Appends one feedback row (docs/04 §8.3); the latest row per card is what aggregation counts. */
+  insertFeedback(record: FeedbackRecord): void;
+  /** Every appended feedback row, ordered by day then time. */
+  listFeedback(): FeedbackRecord[];
+  /** Inserts a run and returns its row id; stage defaults to null (unknown) and calls to none. */
+  insertRun(run: { day: string; started: string; status: RunStatus; stage?: RunStage | null }): number;
+  /** Queued -> running when the worker picks the run up. */
+  markRunRunning(id: number): void;
+  setRunStage(id: number, stage: RunStage): void;
   finishRun(
     id: number,
-    run: { finished: string; tokens: number | null; cost: number | null; status: RunStatus; error: string | null },
+    run: {
+      finished: string;
+      tokens: number | null;
+      cost: number | null;
+      status: RunStatus;
+      error: string | null;
+      stage?: RunStage | null;
+      calls?: RunCall[];
+    },
   ): void;
   getRun(id: number): RunRecord | undefined;
   latestRun(day: string): RunRecord | undefined;
@@ -145,6 +165,7 @@ CREATE INDEX IF NOT EXISTS idx_cards_day ON cards(day, id);
 
 -- One row per Agent run (docs/04 §7.9): tokens and cost stay NULL when they are unknown.
 -- INTEGER PRIMARY KEY reuses the rowid, so no sqlite_sequence side table appears.
+-- stage is the progress phase the async endpoint reports; calls is the JSON of per-call usage.
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY,
   day TEXT NOT NULL,
@@ -153,10 +174,25 @@ CREATE TABLE IF NOT EXISTS runs (
   tokens INTEGER,
   cost REAL,
   status TEXT NOT NULL,
-  error TEXT
+  error TEXT,
+  stage TEXT,
+  calls TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_runs_day ON runs(day, id);
 `;
+
+/** Columns added after v0.1.4; an older database file gets them via ALTER TABLE on open. */
+const ADDED_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
+  { table: 'runs', column: 'stage', definition: 'TEXT' },
+  { table: 'runs', column: 'calls', definition: 'TEXT' },
+];
+
+function addMissingColumns(db: DatabaseSync): void {
+  for (const { table, column, definition } of ADDED_COLUMNS) {
+    const columns = (db.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((row) => String(row.name));
+    if (!columns.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 type Row = Record<string, unknown>;
 
@@ -226,6 +262,7 @@ function toCard(row: Row): CardRecord {
 }
 
 function toRun(row: Row): RunRecord {
+  const stage = optStr(row, 'stage') as RunStage | undefined;
   const run: RunRecord = {
     id: num(row, 'id'),
     day: str(row, 'day'),
@@ -234,9 +271,22 @@ function toRun(row: Row): RunRecord {
     tokens: row.tokens === null || row.tokens === undefined ? null : num(row, 'tokens'),
     cost: row.cost === null || row.cost === undefined ? null : Number(row.cost),
     status: str(row, 'status') as RunStatus,
+    stage: stage ?? null,
     error: optStr(row, 'error') ?? null,
+    calls: parseJson<RunCall[]>(optStr(row, 'calls') ?? '', []),
   };
   return run;
+}
+
+function toFeedback(row: Row): FeedbackRecord {
+  return {
+    reviewId: str(row, 'review_id'),
+    cardId: str(row, 'card_id'),
+    day: str(row, 'day'),
+    value: str(row, 'value') as CardFeedback,
+    category: str(row, 'category'),
+    at: str(row, 'at'),
+  };
 }
 
 const SEGMENT_COLUMNS = `id, day, started_at, duration_ms, format, sample_rate, trigger, device_id, source_name,
@@ -267,6 +317,18 @@ export function openDb(file: string): XpinDb {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  addMissingColumns(db);
+  // v0.1.4 stored a successful run as `ok`; the async endpoint reports it as `done`.
+  db.exec("UPDATE runs SET status = 'done' WHERE status = 'ok'");
+  // A card rated before feedback rows existed still counts for aggregation: backfill one row per
+  // rated card, keyed so a database that already has the row is left alone.
+  db.exec(`
+    INSERT INTO feedback (review_id, card_id, day, value, category, at)
+    SELECT 'run-' || c.run_id, c.id, c.day, c.feedback, c.template, c.created_at
+      FROM cards c
+     WHERE c.feedback IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.card_id = c.id AND f.value = c.feedback)
+  `);
 
   const insertSegmentStmt = db.prepare(`INSERT OR IGNORE INTO segments (${SEGMENT_COLUMNS}) VALUES (${SEGMENT_PLACEHOLDERS})`);
   const replaceSegmentStmt = db.prepare(`INSERT OR REPLACE INTO segments (${SEGMENT_COLUMNS}) VALUES (${SEGMENT_PLACEHOLDERS})`);
@@ -298,9 +360,17 @@ export function openDb(file: string): XpinDb {
   const dayCardsStmt = db.prepare('SELECT * FROM cards WHERE day = ? ORDER BY id');
   const getCardStmt = db.prepare('SELECT * FROM cards WHERE id = ?');
   const cardFeedbackStmt = db.prepare('UPDATE cards SET feedback = ? WHERE id = ?');
-  const insertRunStmt = db.prepare('INSERT INTO runs (day, started, status) VALUES (?, ?, ?)');
+  const clearCardFeedbackStmt = db.prepare('UPDATE cards SET feedback = NULL WHERE id = ?');
+  const deleteCardFeedbackStmt = db.prepare('DELETE FROM feedback WHERE card_id = ?');
+  const insertFeedbackStmt = db.prepare(
+    'INSERT OR REPLACE INTO feedback (review_id, card_id, day, value, category, at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const listFeedbackStmt = db.prepare('SELECT * FROM feedback ORDER BY day, at, card_id');
+  const insertRunStmt = db.prepare('INSERT INTO runs (day, started, status, stage) VALUES (?, ?, ?, ?)');
+  const markRunRunningStmt = db.prepare("UPDATE runs SET status = 'running' WHERE id = ?");
+  const runStageStmt = db.prepare('UPDATE runs SET stage = ? WHERE id = ?');
   const finishRunStmt = db.prepare(
-    'UPDATE runs SET finished = ?, tokens = ?, cost = ?, status = ?, error = ? WHERE id = ?',
+    'UPDATE runs SET finished = ?, tokens = ?, cost = ?, status = ?, error = ?, stage = COALESCE(?, stage), calls = ? WHERE id = ?',
   );
   const getRunStmt = db.prepare('SELECT * FROM runs WHERE id = ?');
   const latestRunStmt = db.prepare('SELECT * FROM runs WHERE day = ? ORDER BY id DESC LIMIT 1');
@@ -421,13 +491,55 @@ export function openDb(file: string): XpinDb {
       return readCard(id);
     },
 
+    clearCardFeedback(id) {
+      db.exec('BEGIN');
+      try {
+        const result = clearCardFeedbackStmt.run(id);
+        if (Number(result.changes) === 0) {
+          db.exec('ROLLBACK');
+          return undefined;
+        }
+        deleteCardFeedbackStmt.run(id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return readCard(id);
+    },
+
+    insertFeedback(record) {
+      insertFeedbackStmt.run(record.reviewId, record.cardId, record.day, record.value, record.category, record.at);
+    },
+
+    listFeedback() {
+      return (listFeedbackStmt.all() as Row[]).map(toFeedback);
+    },
+
     insertRun(run) {
-      const result = insertRunStmt.run(run.day, run.started, run.status);
+      const result = insertRunStmt.run(run.day, run.started, run.status, run.stage ?? null);
       return Number(result.lastInsertRowid);
     },
 
+    markRunRunning(id) {
+      markRunRunningStmt.run(id);
+    },
+
+    setRunStage(id, stage) {
+      runStageStmt.run(stage, id);
+    },
+
     finishRun(id, run) {
-      finishRunStmt.run(run.finished, run.tokens, run.cost, run.status, run.error, id);
+      finishRunStmt.run(
+        run.finished,
+        run.tokens,
+        run.cost,
+        run.status,
+        run.error,
+        run.stage ?? null,
+        JSON.stringify(run.calls ?? []),
+        id,
+      );
     },
 
     getRun(id) {

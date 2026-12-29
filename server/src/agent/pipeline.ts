@@ -214,13 +214,24 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
         const tokens = totalTokens(calls);
         const cost = totalCost(calls, deps.pricing);
         const finished = now().toISOString();
-        deps.db.finishRun(runId, { finished, tokens, cost, status: 'ok', error: null });
-        const run: RunRecord = { id: runId, day, started, finished, tokens, cost, status: 'ok', error: null };
+        deps.db.finishRun(runId, { finished, tokens, cost, status: 'done', error: null, stage: 'done', calls });
+        const run: RunRecord = {
+          id: runId,
+          day,
+          started,
+          finished,
+          tokens,
+          cost,
+          status: 'done',
+          stage: 'done',
+          error: null,
+          calls,
+        };
 
         deps.log.info('agent.run', {
           day,
           runId,
-          status: 'ok',
+          status: 'done',
           cards: cards.length,
           events: extracted.events.length,
           dropped: generated.dropped,

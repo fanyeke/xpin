@@ -263,7 +263,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     const result = await pipeline(llm).generate(DAY);
 
     expect(result.run.id).toBeTypeOf('number');
-    expect(result.run).toMatchObject({ day: DAY, started: NOW.toISOString(), finished: NOW.toISOString(), tokens: 2100, cost: null, status: 'ok', error: null });
+    expect(result.run).toMatchObject({ day: DAY, started: NOW.toISOString(), finished: NOW.toISOString(), tokens: 2100, cost: null, status: 'done', error: null });
     expect(db.latestRun(DAY)).toEqual(result.run);
     expect(result.cards[0]!.runId).toBe(result.run.id!);
     expect(result.calls.map((call) => call.usage?.totalTokens ?? null)).toEqual([1200, 900]);
@@ -359,7 +359,7 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
 
     const lines = readFileSync(join(logs, `${DAY}.log`), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
     const runLine = lines.find((line) => line.event === 'agent.run');
-    expect(runLine).toMatchObject({ level: 'info', day: DAY, cards: 2, events: 2, tokens: 2100, status: 'ok' });
+    expect(runLine).toMatchObject({ level: 'info', day: DAY, cards: 2, events: 2, tokens: 2100, status: 'done' });
     expect(runLine?.durationMs).toBeTypeOf('number');
     expect(Array.isArray(runLine?.calls)).toBe(true);
     expect(JSON.stringify(runLine)).not.toContain('文档我周三前给你');

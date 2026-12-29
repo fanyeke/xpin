@@ -140,7 +140,7 @@ describe('inbox API (docs/04 §4: generate, list, feedback)', () => {
     expect(body.day).toBe(DAY);
     expect(body.cards).toHaveLength(1);
     expect(body.cards[0]).toMatchObject({ id: `c-${DAY}-01`, template: 'event', title: '答应周三前给文档', feedback: null });
-    expect(body.run).toMatchObject({ day: DAY, status: 'ok', tokens: 300 });
+    expect(body.run).toMatchObject({ day: DAY, status: 'done', tokens: 300 });
 
     const listed = (await (await fetch(`${server.url}/v1/inbox/${DAY}`)).json()) as { cards: unknown[] };
     expect(listed.cards).toEqual(body.cards);
