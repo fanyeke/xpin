@@ -143,6 +143,41 @@ describe('inbox watcher: dropped file -> transcoded WAV -> index row (docs/04 §
     expect(logText).toContain('broken.wav');
   });
 
+  it('leaves an already stored file alone, so polling costs no work and no log noise', async () => {
+    drop('morning-talk.wav');
+    const calls: { src: string; dest: string }[] = [];
+    const watcherInstance = watcher(fakeTranscode(calls));
+    const logFile = join(dataDir, 'logs', `${localDay(NOW)}.log`);
+
+    await watcherInstance.scanOnce();
+    const linesAfterFirst = readFileSync(logFile, 'utf8').split('\n').filter(Boolean).length;
+    await watcherInstance.scanOnce();
+    await watcherInstance.scanOnce();
+
+    expect(calls).toHaveLength(1);
+    expect(readFileSync(logFile, 'utf8').split('\n').filter(Boolean)).toHaveLength(linesAfterFirst);
+  });
+
+  it('does not retry a file that failed to transcode on every poll', async () => {
+    drop('broken.wav', 'not decodable');
+    const calls: string[] = [];
+    const failing: Transcode = async ({ src }) => {
+      calls.push(src);
+      throw new Error('ffmpeg failed (exit 1): Invalid data found');
+    };
+    const watcherInstance = watcher(failing);
+
+    await watcherInstance.scanOnce();
+    await watcherInstance.scanOnce();
+    await watcherInstance.scanOnce();
+
+    expect(calls).toHaveLength(1);
+    const logLines = readFileSync(join(dataDir, 'logs', `${localDay(NOW)}.log`), 'utf8')
+      .split('\n')
+      .filter((line) => line.includes('inbox.failed'));
+    expect(logLines).toHaveLength(1);
+  });
+
   it('polls the inbox on its own timer and stops cleanly', async () => {
     const watcherInstance = watcher(fakeTranscode(), 5);
     drop('dropped-later.wav');
