@@ -1,11 +1,16 @@
 import type { DaySummary } from '../db.ts';
 import { groupByHour } from '../timeline/day-timeline.ts';
 import type { DayTimeline, Gap, Utterance } from '../types.ts';
+import { renderPage } from './shell.ts';
+import type { Theme } from './theme.ts';
 
 export type TimelinePageInput = {
   days: DaySummary[];
   timeline: DayTimeline | undefined;
   inboxPath: string;
+  theme: Theme;
+  /** Every pack in the manifest; the switcher in the shell shows one dot per pack. */
+  themes: Theme[];
 };
 
 const GAP_REASONS: Record<string, string> = {
@@ -55,47 +60,7 @@ function renderGap(gap: Gap): string {
 }
 
 const STYLES = `
-:root {
-  --paper: oklch(0.975 0.012 85);
-  --paper-raised: oklch(0.99 0.004 85);
-  --paper-sunken: oklch(0.945 0.016 85);
-  --ink: oklch(0.22 0.03 270);
-  --muted: oklch(0.52 0.03 270);
-  --line: oklch(0.87 0.02 85);
-  --accent: oklch(0.58 0.16 25);
-  --glow: oklch(0.65 0.14 320 / 0.45);
-  --serif: 'Noto Serif SC','Songti SC',serif;
-  --sans: 'PingFang SC','Noto Sans SC',system-ui,sans-serif;
-  --mono: 'JetBrains Mono','SF Mono',ui-monospace,monospace;
-  --radius-card: 20px;
-  --radius-sheet: 28px;
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--paper);
-  color: var(--ink);
-  font-family: var(--sans);
-  font-size: 0.9375rem;
-  line-height: 1.75;
-}
-.banner {
-  height: 190px;
-  padding: 0 24px;
-  display: flex;
-  align-items: flex-end;
-  background: radial-gradient(120% 160% at 20% 0%, var(--glow), transparent 70%), var(--paper-sunken);
-  border-bottom: 1px solid var(--line);
-}
-.banner-inner { padding-bottom: 20px; }
-h1 {
-  margin: 0;
-  font-family: var(--serif);
-  font-size: 1.5rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-}
-.banner-sub { margin: 4px 0 0; color: var(--muted); font-family: var(--mono); font-size: 0.74rem; }
+body { line-height: 1.75; }
 main { max-width: 860px; margin: 0 auto; padding: 0 24px 96px; }
 .days { display: flex; gap: 8px; flex-wrap: wrap; padding: 24px 0 8px; }
 .day {
@@ -129,7 +94,6 @@ main { max-width: 860px; margin: 0 auto; padding: 0 24px 96px; }
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: transform 0.12s ease;
 }
 .line:hover { transform: translateY(-1px); }
 .line.is-playing { box-shadow: 0 8px 24px oklch(0.3 0.05 262 / 0.18); }
@@ -255,39 +219,36 @@ function renderSummary(timeline: DayTimeline): string {
   return `${timeline.day} · 已录 ${formatDuration(stats.recordedMs)} · ${stats.utteranceCount} 句 · 缺口 ${formatDuration(stats.gapMs)}`;
 }
 
-/** Server rendered timeline page (docs/04 §8.1) using the xpin paper and ink tokens. */
+/** Server rendered timeline page (docs/04 §8.1) rendered through the shared page shell. */
 export function renderTimelinePage(input: TimelinePageInput): string {
-  const { timeline, days, inboxPath } = input;
-  const title = timeline === undefined ? '时间轴' : `时间轴 · ${timeline.day}`;
-  const subtitle = timeline === undefined ? '' : renderSummary(timeline);
+  const { timeline, days, inboxPath, theme, themes } = input;
+  const documentTitle = timeline === undefined ? '时间轴' : `时间轴 · ${timeline.day}`;
+  const subtitle = timeline === undefined ? undefined : renderSummary(timeline);
 
-  let body: string;
+  let content: string;
   if (timeline === undefined) {
-    body =
+    content =
       days.length === 0
         ? `<section class="empty"><h2>还没有收到音频</h2><p>把 wav、m4a、mp3 或 flac 文件放进 <code>${escapeHtml(inboxPath)}</code>，几秒后这里会出现带时间戳的文字。</p></section>`
         : `<section class="empty"><h2>这一天没有音频</h2><p>选上面其他日期，或者把音频放进 <code>${escapeHtml(inboxPath)}</code>。</p></section>`;
   } else {
-    body = renderSpine(timeline);
+    content = renderSpine(timeline);
   }
 
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>${STYLES}</style>
-</head>
-<body>
-<header class="banner"><div class="banner-inner"><h1>时间轴</h1>${subtitle === '' ? '' : `<p class="banner-sub">${escapeHtml(subtitle)}</p>`}</div></header>
-<main>
-${renderDays(days, timeline?.day)}
-${body}
-</main>
-<audio id="player" preload="metadata"></audio>
-<script>${SCRIPT}</script>
-</body>
-</html>
-`;
+  const day = timeline?.day;
+  return renderPage({
+    title: '时间轴',
+    documentTitle,
+    ...(subtitle === undefined ? {} : { subtitle }),
+    theme,
+    themes,
+    activeNav: 'timeline',
+    ...(day === undefined ? {} : { inboxHref: `/inbox/${encodeURIComponent(day)}` }),
+    selfPath: day === undefined ? '/' : `/?day=${encodeURIComponent(day)}`,
+    styles: STYLES,
+    body: `${renderDays(days, day)}
+${content}
+<audio id="player" preload="metadata"></audio>`,
+    script: SCRIPT,
+  });
 }

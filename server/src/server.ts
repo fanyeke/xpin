@@ -14,7 +14,7 @@ import { buildDayTimeline } from './timeline/day-timeline.ts';
 import type { CardFeedback, RunRecord, SegmentRecord } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { renderInboxPage, type InboxFilter } from './web/inbox-page.ts';
-import { DEFAULT_DESIGN_DIR, loadThemes, pickTheme } from './web/theme.ts';
+import { DEFAULT_DESIGN_DIR, designDirFromEnv, FALLBACK_MANIFEST, readThemeManifest, selectTheme, themeFromCookieHeader, themeFromQuery, type Theme, type ThemeManifest } from './web/theme.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
 export type ServerDeps = {
@@ -272,7 +272,22 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   };
 
   const inboxPath = join(deps.dataDir, 'inbox');
-  const designDir = deps.designDir ?? DEFAULT_DESIGN_DIR;
+  const designDir = deps.designDir ?? designDirFromEnv() ?? DEFAULT_DESIGN_DIR;
+  /**
+   * The packs are read once at startup, not per request. A manifest that cannot be trusted falls
+   * back to the built-in default pack and is reported here, so a broken pack is visible in the log.
+   */
+  const manifest = ((): ThemeManifest => {
+    try {
+      return readThemeManifest(designDir);
+    } catch (error) {
+      deps.log.error('themes.manifest_failed', {
+        designDir,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return FALLBACK_MANIFEST;
+    }
+  })();
   /** Days with a generate in flight (docs/04 §7.8): a second request waits for the first instead of racing it. */
   const generating = new Set<string>();
 
@@ -307,6 +322,10 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
     pipeline(createReadStream(target), res).catch(() => res.destroy());
   };
+
+  /** The pack a request asks for: cookie first, then `?theme=`, then the manifest default. */
+  const themeFor = (req: IncomingMessage, url: URL): Theme =>
+    selectTheme(manifest, { cookie: themeFromCookieHeader(req.headers.cookie), query: themeFromQuery(url) });
 
   /** Runs queued by the async endpoint; `close()` waits for them so nothing writes to a closed db. */
   const pendingRuns = new Set<Promise<void>>();
@@ -432,7 +451,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         day === undefined || segments.length === 0
           ? undefined
           : buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) });
-      const html = renderTimelinePage({ days, timeline, inboxPath });
+      const html = renderTimelinePage({
+        days,
+        timeline,
+        inboxPath,
+        theme: themeFor(req, url),
+        themes: manifest.themes,
+      });
       const payload = Buffer.from(html, 'utf8');
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
@@ -468,12 +493,12 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
         return;
       }
-      const manifest = loadThemes(designDir);
       const html = renderInboxPage({
         day,
         cards: deps.db.listDayCards(day),
         days: deps.db.listDays(),
-        theme: pickTheme(manifest, url.searchParams.get('theme') ?? undefined),
+        theme: themeFor(req, url),
+        themes: manifest.themes,
         filter: url.searchParams.get('filter') === 'feedback' ? ('feedback' as InboxFilter) : 'all',
         runs: deps.db.listDayRuns(day),
       });
