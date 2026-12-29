@@ -60,10 +60,29 @@ function collectTokens(entry: unknown): Atom[] {
 }
 
 /**
+ * A provider can hand over one atom longer than a playable line (a SenseVoice VAD stretch with no
+ * pause inside it). Split it on the character budget and share its time by character count, so the
+ * line rules stay the same whichever provider produced the text.
+ */
+function chunkLongAtom(atom: Atom): Atom[] {
+  if (atom.text.length <= MAX_CHARS) return [atom];
+  const span = atom.to - atom.from;
+  const parts: Atom[] = [];
+  for (let start = 0; start < atom.text.length; start += MAX_CHARS) {
+    const end = Math.min(start + MAX_CHARS, atom.text.length);
+    const from = atom.from + Math.round((span * start) / atom.text.length);
+    const to = end >= atom.text.length ? atom.to : atom.from + Math.round((span * end) / atom.text.length);
+    parts.push({ text: atom.text.slice(start, end), from, to });
+  }
+  return parts;
+}
+
+/**
  * Folds timestamped atoms into playable lines (docs/04 §6.3): offsets stay relative to the segment
  * and absolute time is applied downstream, so every provider gets the same line rules.
  */
 export function foldAtoms(atoms: Atom[]): Sentence[] {
+  const pieces = atoms.flatMap(chunkLongAtom);
   const sentences: Sentence[] = [];
   let current: { text: string; from: number; to: number } | null = null;
 
@@ -76,7 +95,7 @@ export function foldAtoms(atoms: Atom[]): Sentence[] {
     current = null;
   };
 
-  for (const atom of atoms) {
+  for (const atom of pieces) {
     if (current !== null && atom.from - current.to > MAX_MERGE_GAP_MS) flush();
     if (current === null) current = { text: '', from: atom.from, to: atom.to };
     // whisper tokens carry their own spacing; only two bare Latin words would otherwise run together.

@@ -98,6 +98,23 @@ describe('SenseVoice provider (docs/04 §6.2b, no word timestamps so VAD boundar
     ]);
   });
 
+  it('splits a VAD stretch with no pause inside it into playable lines', async () => {
+    // A 15 s VAD segment with no punctuation: one atom of 100 characters covering 15 000 ms.
+    const long = '今天上午十点我在时间轴上测试中文转写'.repeat(5).slice(0, 100).padEnd(100, '好');
+    expect(long).toHaveLength(100);
+    const run: CommandRunner = async () => ({
+      stdout: JSON.stringify({ lines: [{ startMs: 0, endMs: 15_000, text: long }] }),
+      stderr: '',
+    });
+    const provider = createSenseVoiceProvider({ ...options, run });
+
+    const utterances = await provider.transcribe(WAV, CTX);
+
+    expect(utterances.map((u) => u.text)).toEqual([long.slice(0, 60), long.slice(60)]);
+    expect(utterances.map((u) => u.offsetMs)).toEqual([0, 9_000]);
+    expect(utterances[1]!.end).toBe(new Date(STARTED_AT.getTime() + 15_000).toISOString());
+  });
+
   it('asks the helper for the configured model, VAD and language', () => {
     expect(
       buildSenseVoiceArgs({
