@@ -1,6 +1,6 @@
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { dirname, join } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { AlreadyGeneratedError, DayEmptyError, type CardPipeline } from './agent/pipeline.ts';
@@ -11,6 +11,8 @@ import type { Logger } from './log.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
 import type { CardFeedback, SegmentRecord } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
+import { renderInboxPage, type InboxFilter } from './web/inbox-page.ts';
+import { DEFAULT_DESIGN_DIR, loadThemes, pickTheme } from './web/theme.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
 export type ServerDeps = {
@@ -23,6 +25,8 @@ export type ServerDeps = {
   onSegmentStored?: (record: SegmentRecord) => void;
   /** Card pipeline; without it the generate endpoint answers 503 instead of pretending. */
   cards?: CardPipeline;
+  /** Where design/themes lives; defaults to the design directory beside this service. */
+  designDir?: string;
 };
 
 export type StartOptions = { host?: string; port?: number };
@@ -263,8 +267,41 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   };
 
   const inboxPath = join(deps.dataDir, 'inbox');
+  const designDir = deps.designDir ?? DEFAULT_DESIGN_DIR;
   /** Days with a generate in flight (docs/04 §7.8): a second request waits for the first instead of racing it. */
   const generating = new Set<string>();
+
+  /** GET /themes/<path> — the design packs are static assets the inbox page loads cover art from. */
+  const handleThemeAsset = (req: IncomingMessage, res: ServerResponse, relPath: string): void => {
+    const root = join(designDir, 'themes');
+    const target = normalize(join(root, relPath));
+    // Only files under design/themes; a `..` segment or an absolute path is a probe, not a request.
+    if (!target.startsWith(`${root}${sep}`)) {
+      sendJson(res, 404, { error: 'not_found' });
+      return;
+    }
+    let size: number;
+    try {
+      size = statSync(target).size;
+    } catch {
+      sendJson(res, 404, { error: 'not_found' });
+      return;
+    }
+    const contentType =
+      target.endsWith('.webp')
+        ? 'image/webp'
+        : target.endsWith('.png')
+          ? 'image/png'
+          : target.endsWith('.json')
+            ? 'application/json; charset=utf-8'
+            : 'application/octet-stream';
+    res.writeHead(200, { 'content-type': contentType, 'content-length': size, 'cache-control': 'no-store' });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    pipeline(createReadStream(target), res).catch(() => res.destroy());
+  };
 
   /** POST /v1/inbox/{day}/generate — runs the whole card pipeline and answers with the cards (docs/04 §4). */
   const handleGenerate = async (req: IncomingMessage, res: ServerResponse, day: string, force: boolean): Promise<void> => {
@@ -338,6 +375,44 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 2) {
       sendJson(res, 200, { days: deps.db.listDays() });
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'themes' && parts.length >= 2) {
+      const relPath = parts
+        .slice(1)
+        .map((part) => decodePart(part))
+        .join('/');
+      if (relPath === '' || relPath.includes('\0')) {
+        sendJson(res, 404, { error: 'not_found' });
+        return;
+      }
+      handleThemeAsset(req, res, relPath);
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'inbox' && parts.length === 2) {
+      const day = decodePart(parts[1]!) ?? '';
+      if (!DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const manifest = loadThemes(designDir);
+      const html = renderInboxPage({
+        day,
+        cards: deps.db.listDayCards(day),
+        days: deps.db.listDays(),
+        theme: pickTheme(manifest, url.searchParams.get('theme') ?? undefined),
+        filter: url.searchParams.get('filter') === 'feedback' ? ('feedback' as InboxFilter) : 'all',
+      });
+      const payload = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': payload.length,
+        'cache-control': 'no-store',
+      });
+      if (method === 'HEAD') res.end();
+      else res.end(payload);
       return;
     }
 

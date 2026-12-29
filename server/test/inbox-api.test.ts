@@ -84,7 +84,7 @@ function scriptedLlm(replies: string[]): LlmClient {
   };
 }
 
-async function boot(llm: LlmClient | undefined): Promise<void> {
+async function boot(llm: LlmClient | undefined, designDir?: string): Promise<void> {
   const log = createLogger({ dir: join(dataDir, 'logs'), now: () => NOW });
   const cards = llm === undefined ? undefined : createCardPipeline({ db, llm, log, now: () => NOW });
   server = await startServer({
@@ -98,8 +98,11 @@ async function boot(llm: LlmClient | undefined): Promise<void> {
     },
     now: () => NOW,
     ...(cards === undefined ? {} : { cards }),
+    ...(designDir === undefined ? {} : { designDir }),
   });
 }
+
+const DESIGN_DIR = join(import.meta.dirname, '..', '..', 'design');
 
 beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'xpin-inbox-api-'));
@@ -259,6 +262,70 @@ describe('inbox API (docs/04 §4: generate, list, feedback)', () => {
         body: JSON.stringify({ feedback }),
       });
       expect(response.status).toBe(200);
+    }
+  });
+});
+
+describe('inbox page and theme assets (docs/04 §8.2)', () => {
+  it('serves the inbox page with the day cards, listen button and feedback links', async () => {
+    await boot(scriptedLlm([EXTRACT, CARDS]), DESIGN_DIR);
+    await generate(DAY);
+
+    const response = await fetch(`${server.url}/inbox/${DAY}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/html');
+    const html = await response.text();
+    expect(html).toContain('答应周三前给文档');
+    expect(html).toContain('class="play"');
+    expect(html).toContain('data-segment="seg-1"');
+    expect(html).toContain('data-feedback="useful"');
+    expect(html).toContain('/themes/hoshizora/cover.webp');
+  });
+
+  it('serves the empty inbox page with a generate button for a day without cards', async () => {
+    await boot(scriptedLlm([EXTRACT, CARDS]), DESIGN_DIR);
+    const html = await (await fetch(`${server.url}/inbox/${DAY}`)).text();
+    expect(html).toContain('这一天还没有卡片');
+    expect(html).toContain('data-generate');
+  });
+
+  it('shows only the rated cards when the filter asks for them', async () => {
+    await boot(scriptedLlm([EXTRACT, CARDS]), DESIGN_DIR);
+    await generate(DAY);
+    await fetch(`${server.url}/v1/cards/c-${DAY}-01/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ feedback: 'useful' }),
+    });
+
+    const html = await (await fetch(`${server.url}/inbox/${DAY}?filter=feedback`)).text();
+    expect(html).toContain('已记下');
+    expect(html).toContain('已反馈 1');
+  });
+
+  it('rejects a day that is not a date', async () => {
+    await boot(scriptedLlm([EXTRACT, CARDS]), DESIGN_DIR);
+    const response = await fetch(`${server.url}/inbox/today`);
+    expect(response.status).toBe(400);
+  });
+
+  it('serves the theme cover from the design directory', async () => {
+    await boot(scriptedLlm([EXTRACT, CARDS]), DESIGN_DIR);
+    const response = await fetch(`${server.url}/themes/hoshizora/cover.webp`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+
+    const manifest = await fetch(`${server.url}/themes/themes.json`);
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get('content-type')).toContain('application/json');
+  });
+
+  it('refuses a theme path that climbs out of the themes directory', async () => {
+    await boot(scriptedLlm([EXTRACT, CARDS]), DESIGN_DIR);
+    for (const path of ['/themes/../AGENTS.md', '/themes/%2e%2e/AGENTS.md', '/themes/hoshizora/../../.env.local']) {
+      const response = await fetch(`${server.url}${path}`, { method: 'GET' });
+      expect(response.status).not.toBe(200);
     }
   });
 });
