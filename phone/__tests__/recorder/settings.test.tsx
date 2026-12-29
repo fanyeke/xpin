@@ -6,7 +6,7 @@ import {
   waitFor,
 } from '@testing-library/react-native';
 import {RecorderApp} from '../../src/recorder/RecorderApp';
-import {makeFakeBridge} from './fakeBridge';
+import {makeFakeBridge} from '../../test-utils/fakeBridge';
 
 describe('设置页', () => {
   test('回填服务器地址、token 与设备 ID，保存后调用原生保存', async () => {

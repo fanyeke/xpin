@@ -1,7 +1,7 @@
 import React from 'react';
 import {render, screen} from '@testing-library/react-native';
 import {RecorderApp} from '../../src/recorder/RecorderApp';
-import {makeFakeBridge, statusOf} from './fakeBridge';
+import {makeFakeBridge, statusOf} from '../../test-utils/fakeBridge';
 
 describe('状态首页', () => {
   test('录音中显示状态、今日已录时长、待上传与已上传段数和电量', async () => {

@@ -7,7 +7,7 @@ import {
   within,
 } from '@testing-library/react-native';
 import {RecorderApp} from '../../src/recorder/RecorderApp';
-import {makeFakeBridge, perms} from './fakeBridge';
+import {makeFakeBridge, perms} from '../../test-utils/fakeBridge';
 
 describe('权限流程', () => {
   afterEach(() => {

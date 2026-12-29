@@ -1,10 +1,10 @@
-import type {RecorderBridge} from '../../src/recorder/native';
+import type {RecorderBridge} from '../src/recorder/native';
 import type {
   PermissionStatus,
   RecorderSettings,
   RecorderStatus,
-} from '../../src/recorder/types';
-import {INITIAL_STATUS} from '../../src/recorder/types';
+} from '../src/recorder/types';
+import {INITIAL_STATUS} from '../src/recorder/types';
 
 export function statusOf(over: Partial<RecorderStatus> = {}): RecorderStatus {
   return {...INITIAL_STATUS, ...over};

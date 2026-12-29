@@ -7,7 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react-native';
 import {RecorderApp} from '../../src/recorder/RecorderApp';
-import {makeFakeBridge, perms, statusOf} from './fakeBridge';
+import {makeFakeBridge, perms, statusOf} from '../../test-utils/fakeBridge';
 
 describe('控制按钮', () => {
   afterEach(() => {

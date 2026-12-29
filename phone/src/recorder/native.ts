@@ -1,43 +1,26 @@
+import {NativeEventEmitter} from 'react-native';
+import NativeXpinRecording from './spec/NativeXpinRecording';
+import type {
+  NativePermissionsPayload,
+  NativeSettingsPayload,
+  NativeStatusPayload,
+  Spec,
+} from './spec/NativeXpinRecording';
 import {INITIAL_STATUS} from './types';
-import type {RecorderSettings, RecorderStatus, PermissionStatus} from './types';
+import type {
+  PauseReason,
+  PermissionStatus,
+  RecorderSettings,
+  RecorderState,
+  RecorderStatus,
+} from './types';
 
-export type NativeStatusPayload = {
-  state: string;
-  pauseReason: string;
-  todayRecordedMs: number;
-  pendingUploads: number;
-  uploadedCount: number;
-  batteryPct: number;
-};
+export type {NativeStatusPayload, NativePermissionsPayload, NativeSettingsPayload, Spec};
 
-export type NativePermissionsPayload = {
-  microphone: boolean;
-  notifications: boolean;
-  batteryOptimizationIgnored: boolean;
-  sdkInt: number;
-};
+export const STATUS_EVENT = 'XpinRecorderStatus';
 
-export type NativeSettingsPayload = {
-  serverUrl: string;
-  token: string;
-  deviceId: string;
-};
-
-export type NativeRecorderSpec = {
-  getStatus(): Promise<NativeStatusPayload>;
-  getPermissions(): Promise<NativePermissionsPayload>;
-  requestMicPermission(): Promise<boolean>;
-  requestNotificationPermission(): Promise<boolean>;
-  openBatteryOptimizationSettings(): Promise<boolean>;
-  getSettings(): Promise<NativeSettingsPayload>;
-  saveSettings(serverUrl: string, token: string): Promise<void>;
-  start(): Promise<void>;
-  pause(): Promise<void>;
-  resume(): Promise<void>;
-  stop(): Promise<void>;
-  addListener(eventName: string): void;
-  removeListeners(count: number): void;
-};
+const RECORDER_STATES: RecorderState[] = ['idle', 'recording', 'paused', 'stopped'];
+const PAUSE_REASONS: PauseReason[] = ['call', 'focus-loss', 'pause'];
 
 export interface RecorderBridge {
   getStatus(): Promise<RecorderStatus>;
@@ -55,10 +38,52 @@ export interface RecorderBridge {
 }
 
 export function mapStatusPayload(payload: NativeStatusPayload): RecorderStatus {
-  return INITIAL_STATUS;
+  const state = RECORDER_STATES.includes(payload.state as RecorderState)
+    ? (payload.state as RecorderState)
+    : 'idle';
+  const rawPauseReason = PAUSE_REASONS.includes(payload.pauseReason as PauseReason)
+    ? (payload.pauseReason as PauseReason)
+    : null;
+  const batteryPct =
+    typeof payload.batteryPct === 'number' &&
+    payload.batteryPct >= 0 &&
+    payload.batteryPct <= 100
+      ? payload.batteryPct
+      : null;
+  return {
+    state,
+    pauseReason: state === 'paused' ? rawPauseReason : null,
+    todayRecordedMs:
+      Number.isFinite(payload.todayRecordedMs) && payload.todayRecordedMs > 0
+        ? payload.todayRecordedMs
+        : 0,
+    pendingUploads: Math.max(0, Math.floor(payload.pendingUploads || 0)),
+    uploadedCount: Math.max(0, Math.floor(payload.uploadedCount || 0)),
+    batteryPct,
+  };
 }
 
-export function createBridge(spec: NativeRecorderSpec | null): RecorderBridge {
+function mapPermissions(payload: NativePermissionsPayload): PermissionStatus {
+  return {
+    microphone: payload.microphone === true,
+    notifications: payload.notifications === true,
+    batteryOptimizationIgnored: payload.batteryOptimizationIgnored === true,
+    sdkInt: Number.isFinite(payload.sdkInt) ? payload.sdkInt : 0,
+  };
+}
+
+function mapSettings(payload: NativeSettingsPayload): RecorderSettings {
+  return {
+    serverUrl: payload.serverUrl ?? '',
+    token: payload.token ?? '',
+    deviceId: payload.deviceId ?? '',
+  };
+}
+
+function unavailableBridge(): RecorderBridge {
+  const unavailable = async (): Promise<never> => {
+    throw new Error('原生录音模块不可用');
+  };
   return {
     getStatus: async () => INITIAL_STATUS,
     getPermissions: async () => ({
@@ -68,15 +93,41 @@ export function createBridge(spec: NativeRecorderSpec | null): RecorderBridge {
       sdkInt: 0,
     }),
     getSettings: async () => ({serverUrl: '', token: '', deviceId: ''}),
-    saveSettings: async () => {},
+    saveSettings: unavailable,
     requestMicPermission: async () => false,
     requestNotificationPermission: async () => false,
     openBatteryOptimizationSettings: async () => false,
-    start: async () => {},
-    pause: async () => {},
-    resume: async () => {},
-    stop: async () => {},
+    start: unavailable,
+    pause: unavailable,
+    resume: unavailable,
+    stop: unavailable,
     onStatus: () => () => {},
+  };
+}
+
+export function createBridge(spec: Spec | null): RecorderBridge {
+  if (!spec) {
+    return unavailableBridge();
+  }
+  const emitter = new NativeEventEmitter(spec as never);
+  return {
+    getStatus: async () => mapStatusPayload(await spec.getStatus()),
+    getPermissions: async () => mapPermissions(await spec.getPermissions()),
+    getSettings: async () => mapSettings(await spec.getSettings()),
+    saveSettings: (serverUrl, token) => spec.saveSettings(serverUrl, token),
+    requestMicPermission: () => spec.requestMicPermission(),
+    requestNotificationPermission: () => spec.requestNotificationPermission(),
+    openBatteryOptimizationSettings: () => spec.openBatteryOptimizationSettings(),
+    start: () => spec.start(),
+    pause: () => spec.pause(),
+    resume: () => spec.resume(),
+    stop: () => spec.stop(),
+    onStatus: listener => {
+      const subscription = emitter.addListener(STATUS_EVENT, (...args) => {
+        listener(mapStatusPayload(args[0] as unknown as NativeStatusPayload));
+      });
+      return () => subscription.remove();
+    },
   };
 }
 
@@ -84,7 +135,7 @@ let cachedBridge: RecorderBridge | null = null;
 
 export function getNativeBridge(): RecorderBridge {
   if (!cachedBridge) {
-    cachedBridge = createBridge(null);
+    cachedBridge = createBridge(NativeXpinRecording ?? null);
   }
   return cachedBridge;
 }
