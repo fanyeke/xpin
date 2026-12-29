@@ -3,6 +3,25 @@ import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { Gap, SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
 
+export type DayAdminSummary = {
+  day: string;
+  segmentCount: number;
+  transcribed: number;
+  failed: number;
+  recordedMs: number;
+  /** Cards the review Agent wrote for the day; 'unknown' when a stored review cannot be read. */
+  cardCount: number | 'unknown';
+};
+
+export type ReviewInput = {
+  day: string;
+  generatedAt: string;
+  model: string;
+  tokens: number;
+  /** Cards array (docs/04 §3 Review.cards); anything unreadable later counts as unknown, never 0. */
+  cards: unknown;
+};
+
 export type DaySummary = {
   day: string;
   segmentCount: number;
@@ -25,6 +44,9 @@ export type XpinDb = {
   /** Records a gap the phone reported; the same start time replaces an earlier row (docs/04 §5.4). */
   saveGap(day: string, gap: Gap): void;
   listDayGaps(day: string): Gap[];
+  /** Writes the day's review row (the Agent fills it in v0.1.4; the admin page only reads it). */
+  saveReview(review: ReviewInput): void;
+  listAdminDays(): DayAdminSummary[];
   listDays(): DaySummary[];
   close(): void;
 };
@@ -194,6 +216,20 @@ export function openDb(file: string): XpinDb {
     'INSERT OR REPLACE INTO gaps (day, start, "end", reason) VALUES (?, ?, ?, ?)',
   );
   const dayGapsStmt = db.prepare('SELECT * FROM gaps WHERE day = ? ORDER BY start, reason');
+  const saveReviewStmt = db.prepare(
+    'INSERT OR REPLACE INTO reviews (day, generated_at, model, tokens, cards) VALUES (?, ?, ?, ?, ?)',
+  );
+  const adminDaysStmt = db.prepare(
+    `SELECT s.day AS day,
+            COUNT(*) AS segment_count,
+            SUM(CASE WHEN s.state = 'transcribed' THEN 1 ELSE 0 END) AS transcribed_count,
+            SUM(CASE WHEN s.state = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+            SUM(s.duration_ms) AS recorded_ms
+       FROM segments s
+      GROUP BY s.day
+      ORDER BY s.day DESC`,
+  );
+  const reviewsStmt = db.prepare('SELECT day, cards FROM reviews');
   const daysStmt = db.prepare(
     `SELECT s.day AS day,
             COUNT(DISTINCT s.id) AS segment_count,
@@ -275,6 +311,33 @@ export function openDb(file: string): XpinDb {
         start: str(row, 'start'),
         end: str(row, 'end'),
         reason: str(row, 'reason'),
+      }));
+    },
+
+    saveReview(review) {
+      saveReviewStmt.run(review.day, review.generatedAt, review.model, review.tokens, JSON.stringify(review.cards ?? null));
+    },
+
+    listAdminDays() {
+      const cardCounts = new Map<string, number | 'unknown'>();
+      for (const row of reviewsStmt.all() as Row[]) {
+        let cards: unknown;
+        try {
+          cards = JSON.parse(String(row.cards)) as unknown;
+        } catch {
+          cardCounts.set(str(row, 'day'), 'unknown');
+          continue;
+        }
+        cardCounts.set(str(row, 'day'), Array.isArray(cards) ? cards.length : 'unknown');
+      }
+
+      return (adminDaysStmt.all() as Row[]).map((row) => ({
+        day: str(row, 'day'),
+        segmentCount: num(row, 'segment_count'),
+        transcribed: num(row, 'transcribed_count'),
+        failed: num(row, 'failed_count'),
+        recordedMs: num(row, 'recorded_ms'),
+        cardCount: cardCounts.get(str(row, 'day')) ?? 0,
       }));
     },
 

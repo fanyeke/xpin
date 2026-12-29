@@ -12,7 +12,9 @@ import type { PairingService } from './pairing.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
 import type { SegmentRecord } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
+import { dayAudioBytes } from './storage.ts';
 import { serverVersion } from './version.ts';
+import { renderAdminPage } from './web/admin-page.ts';
 import { renderPairPage } from './web/pair-page.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
@@ -380,6 +382,16 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
 
     if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'audio' && parts.length === 3) {
       handleAudio(req, res, decodeURIComponent(parts[2]!));
+      return;
+    }
+
+    // --- v0.1.3: admin (docs/04 §8.5 基础) ---
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 1 && parts[0] === 'admin') {
+      const days = deps.db.listAdminDays().map((summary) => ({
+        ...summary,
+        bytes: dayAudioBytes(deps.dataDir, summary.day),
+      }));
+      sendHtml(res, method, renderAdminPage({ days }));
       return;
     }
 
