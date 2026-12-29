@@ -132,6 +132,7 @@ export function Deck({
           theme={theme}
           feedback={feedbackOf(top.id)}
           playing={playingId === top.id}
+          fill
           onPlay={evidence => {
             onPlay(top, evidence);
           }}

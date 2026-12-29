@@ -7,7 +7,8 @@ import type {ThemeManifest} from './themeVars';
 
 /** Reports the rendered height so the card can size itself instead of scrolling inside the deck. */
 const HEIGHT_SCRIPT =
-  '(function(){var h=document.documentElement.scrollHeight;' +
+  '(function(){var d=document.documentElement,b=document.body;' +
+  'var h=Math.ceil(Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0));' +
   'if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(String(h));}})();true;';
 
 const MIN_HEIGHT = 60;

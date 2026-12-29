@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Emulator smoke test for the v0.1.5 phone inbox. Not run by CI.
 #
-# Covers: yesterday's inbox on the home screen, six cards in the deck, a real left swipe writing
-# not_useful, undo clearing the feedback over DELETE, the list view greying answered cards, cover
-# art and card theme variables following a theme switch, and the evidence slice request.
+# Covers: yesterday's inbox on the home screen, six cards in the deck with the card body actually
+# drawn (WebView node + ink inside its bounds), a real left swipe writing not_useful, undo
+# clearing the feedback over DELETE, the list view greying answered cards, cover art and card
+# theme variables following a theme switch, and the evidence slice request.
 #
 # Environment overrides: XPIN_MOCK_PORT (8790), XPIN_MOCK_TOKEN (token the mock hands out),
 # XPIN_SMOKE_KEEP_EMULATOR (1 keeps the AVD).
@@ -37,6 +38,7 @@ METRO_LOG="/tmp/xpin-metro-inbox.log"
 UI_XML="/tmp/xpin-ui-inbox.xml"
 HOME_SHOT="/tmp/xpin-inbox-home.png"
 DECK_SHOT="/tmp/xpin-inbox-deck.png"
+DECK_FIXED_SHOT="/tmp/xpin-inbox-deck-fixed.png"
 LIST_SHOT="/tmp/xpin-inbox-list.png"
 THEME_SHOT="/tmp/xpin-inbox-theme.png"
 SERVER_URL="http://10.0.2.2:${PORT}"
@@ -135,6 +137,92 @@ PY
 # that have to act inside a short window.
 ui_xml_has() {
   python3 -c 'import sys; sys.exit(0 if sys.argv[1] in open("/tmp/xpin-ui-inbox.xml", encoding="utf-8").read() else 1)' "$1"
+}
+
+# ui_webview_nodes: how many WebView nodes the dump on disk carries. The card body is the only
+# WebView on screen, so 0 of them means the Agent's text never reached the view.
+ui_webview_nodes() {
+  python3 - <<'PY'
+import re
+xml = open('/tmp/xpin-ui-inbox.xml', encoding='utf-8').read()
+nodes = re.findall(r'<node [^>]*>', xml)
+print(sum(1 for tag in nodes if 'class="android.webkit.WebView"' in tag))
+PY
+}
+
+# ui_webview_bounds: "x1 y1 x2 y2" of the first WebView node; fails when the dump has none.
+ui_webview_bounds() {
+  python3 - <<'PY'
+import re, sys
+xml = open('/tmp/xpin-ui-inbox.xml', encoding='utf-8').read()
+for tag in re.findall(r'<node [^>]*>', xml):
+    if 'class="android.webkit.WebView"' not in tag:
+        continue
+    match = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    if match is None:
+        continue
+    print(' '.join(match.groups()))
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# ink_ratio <png> <x1> <y1> <x2> <y2>: share of sampled pixels in that rectangle that are clearly
+# darker than the paper background, i.e. text the card actually drew.
+ink_ratio() {
+  python3 - "$@" <<'PY'
+import sys
+from PIL import Image
+path = sys.argv[1]
+left, top, right, bottom = map(int, sys.argv[2:6])
+crop = Image.open(path).convert('RGB').crop((left, top, right, bottom))
+pixels = crop.load()
+width, height = crop.size
+dark = total = 0
+for y in range(0, height, 2):
+    for x in range(0, width, 2):
+        r, g, b = pixels[x, y]
+        total += 1
+        if (r * 299 + g * 587 + b * 114) / 1000 < 150:
+            dark += 1
+print(round(dark / max(total, 1), 4))
+PY
+}
+
+# assert_card_body <label>: the top card must really draw its body (a WebView with a real height
+# whose rectangle carries ink). A card whose body collapsed to 0 has no node, no height and paper
+# where the text should be.
+assert_card_body() {
+  local label="$1"
+  if ! ui_dump; then
+    bad "$label: uiautomator dump 失败，读不到卡片正文"
+    return
+  fi
+  local nodes bounds height ink
+  nodes=$(ui_webview_nodes)
+  if [ "$nodes" -lt 1 ]; then
+    bad "$label: WebView 节点数 = ${nodes}（应为 ≥ 1），卡片正文没有渲染"
+    return
+  fi
+  ok "$label: WebView 节点数 = ${nodes}（≥ 1）"
+  if ! bounds=$(ui_webview_bounds); then
+    bad "$label: WebView 节点没有 bounds"
+    return
+  fi
+  adb exec-out screencap -p > "$DECK_FIXED_SHOT"
+  height=$(echo "$bounds" | awk '{print $4 - $2}')
+  if [ "$height" -ge 200 ]; then
+    ok "$label: 正文 WebView 高 ${height}px（撑开，不是 0 高）"
+  else
+    bad "$label: 正文 WebView 只有 ${height}px 高，正文被压没了"
+  fi
+  ink=$(ink_ratio "$DECK_FIXED_SHOT" $bounds)
+  if awk "BEGIN { exit !($ink >= 0.005) }"; then
+    ok "$label: 正文框里的墨迹占比 ${ink}（≥ 0.005），截图里能看到字"
+  else
+    bad "$label: 正文框里的墨迹占比只有 ${ink}，卡片正文一片空白"
+  fi
+  echo "screenshot=$DECK_FIXED_SHOT"
 }
 
 ui_tap_edittext() {
@@ -335,10 +423,11 @@ adb exec-out screencap -p > "$HOME_SHOT"
 echo "screenshot=$HOME_SHOT"
 
 ensure_device
-log "7/10 deck: six cards, left swipe, undo inside its five second window"
+log "7/10 deck: six cards, card body, left swipe, undo inside its five second window"
 ui_tap 打开收件箱
 sleep 3
 ui_has_text "还剩 6 张" && ok "堆叠显示还剩 6 张" || bad "收件箱页没有显示 6 张"
+assert_card_body "卡片模式"
 size=$(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+).*/\1 \2/')
 width=$(echo "$size" | awk '{print $1}')
 height=$(echo "$size" | awk '{print $2}')
