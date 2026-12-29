@@ -1,0 +1,5 @@
+# Server-local build and runtime products. The root .gitignore already covers
+# node_modules/ and data/; this file keeps the Python side of the ASR providers out of the repo.
+.venv/
+__pycache__/
+*.pyc
