@@ -171,10 +171,9 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     });
   });
 
-  it('protects /v1/status and the inbox routes the card line will add', async () => {
+  it('protects /v1/status and lets the router answer /v1/inbox after the guard', async () => {
     await boot();
     expect((await fetch(`${server.url}/v1/status?day=${DAY}`)).status).toBe(401);
-    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).toBe(401);
 
     const headers = { authorization: `Bearer ${pairing.token()}` };
     expect((await fetch(`${server.url}/v1/status?day=${DAY}`, { headers })).status).toBe(200);
@@ -195,6 +194,8 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     expect((await fetch(`${server.url}/`)).status).toBe(401);
     expect((await fetch(`${server.url}/v1/days`)).status).toBe(401);
     expect((await fetch(`${server.url}/v1/audio/whatever`)).status).toBe(401);
+    // The inbox routes follow the default rule: open on loopback, token on the LAN.
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).toBe(401);
 
     const headers = { authorization: `Bearer ${pairing.token()}` };
     expect((await fetch(`${server.url}/`, { headers })).status).toBe(200);
