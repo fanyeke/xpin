@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import type { HealthEvent, HealthGap, HealthType } from './health.ts';
 import type {
   AsrJudgement,
   Gap,
@@ -45,6 +47,20 @@ export type DaySummary = {
   recordedMs: number;
 };
 
+/** One phone health event as the admin page reads it back (docs/dev/health.md). */
+export type HealthEventRecord = {
+  id: string;
+  ts: number;
+  /** Local calendar day of `ts`, so a day's delete takes its health events with it. */
+  day: string;
+  deviceId: string;
+  type: HealthType;
+  ok: boolean;
+  /** 'unknown' when a stored checks payload cannot be read: never shown as "no failing check". */
+  checks: Record<string, boolean> | 'unknown';
+  gap?: HealthGap;
+};
+
 export type XpinDb = {
   /** Returns false when the segment id is already indexed (idempotent ingest). */
   insertSegment(record: SegmentRecord): boolean;
@@ -62,6 +78,10 @@ export type XpinDb = {
   /** Records a gap the phone reported; the same start time replaces an earlier row (docs/04 §5.4). */
   saveGap(day: string, gap: Gap): void;
   listDayGaps(day: string): Gap[];
+  /** Appends one phone health event and returns its row id (docs/dev/health.md). */
+  saveHealthEvent(event: HealthEvent & { day: string }): string;
+  /** Health events, newest first; the admin page asks for the latest 50. */
+  listHealthEvents(limit?: number): HealthEventRecord[];
   /** Writes the day's review row (the Agent fills it in v0.1.4; the admin page only reads it). */
   saveReview(review: ReviewInput): void;
   listAdminDays(): DayAdminSummary[];
@@ -192,6 +212,19 @@ CREATE TABLE IF NOT EXISTS days (
   day TEXT PRIMARY KEY,
   starred INTEGER NOT NULL DEFAULT 0
 );
+
+-- Health events the phone reports: self-check, kill, boot and gap (docs/dev/health.md).
+CREATE TABLE IF NOT EXISTS health_events (
+  id TEXT PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  checks_json TEXT NOT NULL,
+  gap_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_health_events_ts ON health_events(ts, id);
 `;
 
 type Row = Record<string, unknown>;
@@ -213,6 +246,7 @@ const DAY_TABLES = [
   'feedback',
   'runs',
   'days',
+  'health_events',
 ] as const;
 
 const str = (row: Row, column: string): string => String(row[column]);
@@ -254,6 +288,52 @@ function toUtterance(row: Row): Utterance {
     offsetMs: num(row, 'offset_ms'),
     asrProvider: str(row, 'asr_provider'),
   };
+}
+
+/** A stored checks payload that cannot be read stays unknown instead of looking like "all green". */
+function parseStoredChecks(json: string): Record<string, boolean> | 'unknown' {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json) as unknown;
+  } catch {
+    return 'unknown';
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'unknown';
+  const checks: Record<string, boolean> = {};
+  for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof value !== 'boolean') return 'unknown';
+    checks[name] = value;
+  }
+  return checks;
+}
+
+function parseStoredGap(json: string | null): HealthGap | undefined {
+  if (json === null) return undefined;
+  try {
+    const parsed = JSON.parse(json) as Partial<HealthGap> | null;
+    if (parsed === null || typeof parsed !== 'object') return undefined;
+    if (typeof parsed.startedAtMs !== 'number' || typeof parsed.endedAtMs !== 'number' || typeof parsed.reason !== 'string') {
+      return undefined;
+    }
+    return { startedAtMs: parsed.startedAtMs, endedAtMs: parsed.endedAtMs, reason: parsed.reason };
+  } catch {
+    return undefined;
+  }
+}
+
+function toHealthEvent(row: Row): HealthEventRecord {
+  const record: HealthEventRecord = {
+    id: str(row, 'id'),
+    ts: num(row, 'ts'),
+    day: str(row, 'day'),
+    deviceId: str(row, 'device_id'),
+    type: str(row, 'type') as HealthType,
+    ok: num(row, 'ok') === 1,
+    checks: parseStoredChecks(str(row, 'checks_json')),
+  };
+  const gap = parseStoredGap(row.gap_json === null || row.gap_json === undefined ? null : String(row.gap_json));
+  if (gap !== undefined) record.gap = gap;
+  return record;
 }
 
 const SEGMENT_COLUMNS = `id, day, started_at, duration_ms, format, sample_rate, trigger, device_id, source_name,
@@ -302,6 +382,10 @@ export function openDb(file: string): XpinDb {
     'INSERT OR REPLACE INTO gaps (day, start, "end", reason) VALUES (?, ?, ?, ?)',
   );
   const dayGapsStmt = db.prepare('SELECT * FROM gaps WHERE day = ? ORDER BY start, reason');
+  const insertHealthEventStmt = db.prepare(
+    'INSERT INTO health_events (id, ts, day, device_id, type, ok, checks_json, gap_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  const healthEventsStmt = db.prepare('SELECT * FROM health_events ORDER BY ts DESC, rowid DESC LIMIT ?');
   const saveReviewStmt = db.prepare(
     'INSERT OR REPLACE INTO reviews (day, generated_at, model, tokens, cards) VALUES (?, ?, ?, ?, ?)',
   );
@@ -346,7 +430,11 @@ export function openDb(file: string): XpinDb {
   );
   const starStmt = db.prepare('SELECT starred FROM days WHERE day = ?');
   const starredDaysStmt = db.prepare('SELECT day FROM days WHERE starred = 1 ORDER BY day');
-  const markPurgedStmt = db.prepare("UPDATE segments SET state = 'purged' WHERE day = ? AND state <> 'purged'");
+  // A segment being transcribed keeps its row: marking it purged would make the provider's result
+  // land on a row that points at audio the clean just deleted (docs/dev/retention.md).
+  const markPurgedStmt = db.prepare(
+    "UPDATE segments SET state = 'purged' WHERE day = ? AND state NOT IN ('purged', 'transcribing')",
+  );
   // Optional: the cards table belongs to the card line, so a database without it (or one that
   // shapes it differently) must not stop the server from opening.
   let cardsByDayStmt: StatementSync | undefined;
@@ -437,6 +525,25 @@ export function openDb(file: string): XpinDb {
         end: str(row, 'end'),
         reason: str(row, 'reason'),
       }));
+    },
+
+    saveHealthEvent(event) {
+      const id = randomUUID();
+      insertHealthEventStmt.run(
+        id,
+        event.ts,
+        event.day,
+        event.deviceId,
+        event.type,
+        event.ok ? 1 : 0,
+        JSON.stringify(event.checks),
+        event.gap === undefined ? null : JSON.stringify(event.gap),
+      );
+      return id;
+    },
+
+    listHealthEvents(limit = 50) {
+      return (healthEventsStmt.all(limit) as Row[]).map(toHealthEvent);
     },
 
     saveReview(review) {

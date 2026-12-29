@@ -9,8 +9,9 @@ import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './a
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { deleteDay, type DayDeleteDeps } from './day-delete.ts';
+import { failingChecks, hasReportedGap, HealthBodyError, parseHealthEvent, type HealthEvent } from './health.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
-import type { Logger } from './log.ts';
+import { localDay, type Logger } from './log.ts';
 import type { PairingService } from './pairing.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
 import type { Judgement, SegmentRecord, TranscriptLine } from './types.ts';
@@ -140,6 +141,8 @@ export function needsToken(method: string, parts: string[], auth: ServerAuth): b
   if (method === 'PUT' && section === 'v1/segments') return true;
   if (method === 'POST' && section === 'v1/segments') return true;
   if (section === 'v1/status') return true;
+  // The phone's health report is a phone endpoint: it always carries the token, like /v1/status.
+  if (method === 'POST' && section === 'v1/health') return true;
   if (section === 'v1/inbox') return true;
   if (method === 'DELETE' && section === 'v1/days') return true;
   if (section === 'v1/pair' || parts[0] === 'pair') return false;
@@ -472,7 +475,15 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
               runAt: deps.retention.policy.runAt,
               preview: deps.retention.preview(),
             };
-      sendHtml(res, method, renderAdminPage({ days, ...(retention === undefined ? {} : { retention }) }));
+      sendHtml(
+        res,
+        method,
+        renderAdminPage({
+          days,
+          healthEvents: deps.db.listHealthEvents(50),
+          ...(retention === undefined ? {} : { retention }),
+        }),
+      );
       return;
     }
 
@@ -692,6 +703,45 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         transcribed: segments.filter((segment) => segment.state === 'transcribed').length,
         segmentIds: segments.map((segment) => segment.id),
       });
+      return;
+    }
+
+    // --- health events the phone reports (docs/dev/health.md) ---
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'health' && parts.length === 2) {
+      let raw: unknown;
+      try {
+        raw = await readJsonBody(req, 16_384);
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
+      let event: HealthEvent;
+      try {
+        event = parseHealthEvent(raw);
+      } catch (error) {
+        if (!(error instanceof HealthBodyError)) throw error;
+        sendJson(res, 400, { error: 'invalid_body', detail: error.detail });
+        return;
+      }
+      const day = localDay(new Date(event.ts));
+      deps.db.saveHealthEvent({ ...event, day });
+      // A kill or a boot hole explains a stretch of silence: it belongs in the gaps the timeline shows.
+      if (hasReportedGap(event)) {
+        deps.db.saveGap(localDay(new Date(event.gap.startedAtMs)), {
+          start: new Date(event.gap.startedAtMs).toISOString(),
+          end: new Date(event.gap.endedAtMs).toISOString(),
+          reason: event.gap.reason,
+        });
+      }
+      deps.log.info('health.received', {
+        day,
+        deviceId: event.deviceId,
+        type: event.type,
+        ok: event.ok,
+        failing: failingChecks(event.checks),
+      });
+      sendJson(res, 200, { ok: true, stored: 1 });
       return;
     }
     // --- end v0.1.3 routes ---
