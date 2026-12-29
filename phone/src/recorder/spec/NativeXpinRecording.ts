@@ -32,6 +32,7 @@ export type NativeSettingsPayload = {
   vadEnabled: boolean;
   cleanupAfterHours: number;
   paired: boolean;
+  theme: string;
 };
 
 export type NativePairPayload = {
@@ -52,6 +53,15 @@ export interface Spec extends TurboModule {
   unpair(): Promise<void>;
   testConnection(serverUrl: string): Promise<NativePairPayload>;
   setVadEnabled(enabled: boolean): Promise<void>;
+  setTheme(theme: string): Promise<void>;
+  playEvidence(
+    serverUrl: string,
+    token: string,
+    segmentId: string,
+    offsetMs: number,
+    durationMs: number,
+  ): Promise<void>;
+  stopAudio(): Promise<void>;
   start(): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;

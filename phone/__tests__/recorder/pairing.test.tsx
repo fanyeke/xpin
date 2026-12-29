@@ -14,6 +14,7 @@ describe('配对页', () => {
         vadEnabled: true,
         cleanupAfterHours: 24,
         paired: false,
+        theme: '',
       },
     });
 
@@ -100,6 +101,7 @@ describe('配对页', () => {
         vadEnabled: true,
         cleanupAfterHours: 24,
         paired: true,
+        theme: '',
       },
     });
 

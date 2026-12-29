@@ -18,6 +18,7 @@ describe('设置页', () => {
         vadEnabled: true,
         cleanupAfterHours: 24,
         paired: true,
+        theme: '',
       },
     });
 
@@ -52,6 +53,7 @@ describe('设置页', () => {
         vadEnabled: true,
         cleanupAfterHours: 24,
         paired: false,
+        theme: '',
       },
     });
 

@@ -78,6 +78,13 @@ class RecorderSettings(
     if (hours > 0) store.putString(KEY_CLEANUP_HOURS, hours.toString())
   }
 
+  /** Theme pack id chosen on the settings screen; empty means "use the pack list default". */
+  fun theme(): String = store.getString(KEY_THEME).orEmpty()
+
+  fun setTheme(themeId: String) {
+    store.putString(KEY_THEME, themeId.trim())
+  }
+
   fun nextBootSeq(): Long {
     val next = (store.getString(KEY_BOOT_SEQ)?.toLongOrNull() ?: 0L) + 1L
     store.putString(KEY_BOOT_SEQ, next.toString())
@@ -91,6 +98,7 @@ class RecorderSettings(
     const val KEY_BOOT_SEQ = "boot_seq"
     const val KEY_VAD_ENABLED = "vad_enabled"
     const val KEY_CLEANUP_HOURS = "cleanup_after_hours"
+    const val KEY_THEME = "theme"
     const val ENCRYPTED_PREFIX = "enc:"
     const val DEFAULT_CLEANUP_HOURS = 24
   }

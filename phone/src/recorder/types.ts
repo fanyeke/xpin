@@ -35,6 +35,8 @@ export type RecorderSettings = {
   vadEnabled: boolean;
   cleanupAfterHours: number;
   paired: boolean;
+  /** Theme pack id picked on the settings screen; empty means the pack list default. */
+  theme: string;
 };
 
 export type PairOutcome = {

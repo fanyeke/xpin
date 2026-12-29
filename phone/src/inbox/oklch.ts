@@ -81,7 +81,7 @@ export function mixHex(from: string, to: string, weight: number): string | null 
     const match = /^#([0-9a-f]{6})$/i.exec(hex);
     if (match === null) return null;
     const int = parseInt(match[1]!, 16);
-    return [(int >> 16) & 0xff, (int >> 8) & 0xff, int & 0xff];
+    return [Math.floor(int / 65_536), Math.floor(int / 256) % 256, int % 256];
   };
   const a = parse(from);
   const b = parse(to);

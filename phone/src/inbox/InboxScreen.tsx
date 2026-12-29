@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useReducer, useState} from 'react';
 import {Pressable, StyleSheet, Text, View} from 'react-native';
 import {Notice, PillButton} from '../recorder/components';
 import {colors, fonts, radii, spacing} from '../recorder/theme';
@@ -122,7 +122,7 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
     (card: Card, dir: SwipeDirection) => {
       dispatch({type: 'swipe', id: card.id, dir});
       setError(null);
-      void sendFeedback(card.id, SWIPE_FEEDBACK[dir], true);
+      sendFeedback(card.id, SWIPE_FEEDBACK[dir], true);
     },
     [sendFeedback],
   );
@@ -139,7 +139,7 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
     if (state.undo === null) return;
     const {cardId} = state.undo;
     dispatch({type: 'undo'});
-    void sendFeedback(cardId, null, false);
+    sendFeedback(cardId, null, false);
   }, [state.undo, sendFeedback]);
 
   const play = useCallback(

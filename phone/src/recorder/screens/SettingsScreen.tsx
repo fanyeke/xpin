@@ -1,7 +1,8 @@
 import React, {useState} from 'react';
-import {StyleSheet, Switch, Text, TextInput, View} from 'react-native';
+import {Pressable, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import {Card, Notice, PillButton, Screen} from '../components';
-import {colors, spacing} from '../theme';
+import {colors, fonts, radii, spacing} from '../theme';
+import type {ThemeManifest} from '../../inbox/themeVars';
 import type {RecorderSettings} from '../types';
 
 type Props = {
@@ -14,6 +15,10 @@ type Props = {
   onUnpair: () => Promise<void>;
   onToggleVad: (enabled: boolean) => Promise<void>;
   onOpenPairing: () => void;
+  /** Theme packs from `{server}/themes/themes.json`; empty until the computer answers. */
+  themes: ThemeManifest[];
+  themeId: string;
+  onSelectTheme: (themeId: string) => void;
   onBack: () => void;
 };
 
@@ -27,6 +32,9 @@ export function SettingsScreen({
   onUnpair,
   onToggleVad,
   onOpenPairing,
+  themes,
+  themeId,
+  onSelectTheme,
   onBack,
 }: Props) {
   const [saved, setSaved] = useState(false);
@@ -92,6 +100,33 @@ export function SettingsScreen({
           {`已上传的 WAV 在电脑确认后保留 ${settings?.cleanupAfterHours ?? 24} 小时`}
         </Text>
       </Card>
+      <Card>
+        <Text style={styles.label}>主题</Text>
+        {themes.length === 0 ? (
+          <Text testID="settings-themes-empty" style={styles.hint}>
+            连上电脑后可以选主题包
+          </Text>
+        ) : (
+          <View style={styles.themeRow}>
+            {themes.map(theme => {
+              const on = theme.id === themeId;
+              return (
+                <Pressable
+                  key={theme.id}
+                  testID={`theme-${theme.id}`}
+                  accessibilityRole="button"
+                  accessibilityState={{selected: on}}
+                  onPress={() => {
+                    onSelectTheme(theme.id);
+                  }}
+                  style={[styles.themePill, on && styles.themePillOn]}>
+                  <Text style={[styles.themeName, on && styles.themeNameOn]}>{theme.name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+      </Card>
       {saved ? <Notice>已保存</Notice> : null}
       {error ? <Notice>保存失败：{error}</Notice> : null}
       <PillButton
@@ -150,5 +185,31 @@ const styles = StyleSheet.create({
   deviceId: {
     color: colors.inkPrimary,
     fontSize: 13,
+  },
+  themeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  themePill: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.paper,
+  },
+  themePillOn: {
+    borderColor: colors.accentPrimary,
+    backgroundColor: colors.paperSunken,
+  },
+  themeName: {
+    color: colors.inkPrimary,
+    fontFamily: fonts.serif,
+    fontSize: 13,
+  },
+  themeNameOn: {
+    fontWeight: '600',
+    color: colors.accentPrimary,
   },
 });

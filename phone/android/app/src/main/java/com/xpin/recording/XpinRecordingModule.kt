@@ -18,6 +18,7 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -32,6 +33,7 @@ class XpinRecordingModule(
   companion object {
     const val NAME = "XpinRecording"
     const val STATUS_EVENT = "XpinRecorderStatus"
+    const val AUDIO_EVENT = "XpinAudioState"
     private const val REQUEST_CODE_PERMISSIONS = 4401
     private const val TAG = "XpinRecorder"
   }
@@ -41,6 +43,9 @@ class XpinRecordingModule(
   private val mainHandler = Handler(Looper.getMainLooper())
   private val ioExecutor = Executors.newSingleThreadExecutor()
   private var pendingPermissionPromise: Promise? = null
+  private var playingSegmentId: String = ""
+
+  private val audioPlayer = AudioPlayer { state -> emitAudioState(state) }
 
   private val statusListener: (RecorderStatus) -> Unit = { status ->
     emitStatus(status)
@@ -66,6 +71,7 @@ class XpinRecordingModule(
 
   override fun invalidate() {
     RecorderRuntime.removeListener(statusListener)
+    audioPlayer.stop()
     ioExecutor.shutdownNow()
     super.invalidate()
   }
@@ -127,6 +133,7 @@ class XpinRecordingModule(
       putBoolean("vadEnabled", settings.vadEnabled())
       putInt("cleanupAfterHours", settings.cleanupAfterHours())
       putBoolean("paired", settings.isPaired())
+      putString("theme", settings.theme())
     }
     promise.resolve(map)
   }
@@ -188,6 +195,67 @@ class XpinRecordingModule(
       sendServiceAction(RecorderService.ACTION_CONFIG_CHANGED)
     }
     promise.resolve(null)
+  }
+
+  override fun setTheme(theme: String, promise: Promise) {
+    settings.setTheme(theme)
+    promise.resolve(null)
+  }
+
+  /**
+   * Downloads the evidence slice of `GET /v1/audio/{segmentId}` (Range + bearer token) and plays
+   * the local copy; the slice length comes from the evidence window, not from the whole segment.
+   */
+  override fun playEvidence(
+    serverUrl: String,
+    token: String,
+    segmentId: String,
+    offsetMs: Double,
+    durationMs: Double,
+    promise: Promise,
+  ) {
+    val dest = File(reactContext.cacheDir, "xpin-audio/${safeName(segmentId)}.wav")
+    ioExecutor.execute {
+      val client = AudioSliceClient({ serverUrl }, { token })
+      when (client.fetch(segmentId, offsetMs.toLong(), durationMs.toLong(), dest)) {
+        AudioSliceOutcome.OK -> mainHandler.post {
+          playingSegmentId = segmentId
+          audioPlayer.play(dest)
+          promise.resolve(null)
+        }
+        AudioSliceOutcome.UNAUTHORIZED -> promise.reject("E_UNAUTHORIZED", "需要重新配对")
+        AudioSliceOutcome.MISSING -> promise.reject("E_MISSING", "电脑端没有这段音频")
+        AudioSliceOutcome.NOT_CONFIGURED -> promise.reject("E_NOT_CONFIGURED", "还没配置电脑地址")
+        AudioSliceOutcome.FAILED -> promise.reject("E_AUDIO", "这段音频拉不下来")
+      }
+    }
+  }
+
+  override fun stopAudio(promise: Promise) {
+    mainHandler.post {
+      audioPlayer.stop()
+      playingSegmentId = ""
+      promise.resolve(null)
+    }
+  }
+
+  private fun safeName(segmentId: String): String =
+    segmentId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64)
+
+  private fun emitAudioState(state: AudioPlaybackState) {
+    mainHandler.post {
+      if (!reactContext.hasActiveReactInstance()) return@post
+      val payload = Arguments.createMap().apply {
+        putString("state", state.wire)
+        putString("segmentId", playingSegmentId)
+        putString("message", if (state == AudioPlaybackState.ERROR) "这段音频播不出来" else "")
+      }
+      try {
+        reactContext.emitDeviceEvent(AUDIO_EVENT, payload)
+      } catch (e: Exception) {
+        Log.w(TAG, "emit audio event failed", e)
+      }
+    }
   }
 
   private fun pairPayload(ok: Boolean, serverVersion: String, message: String) =

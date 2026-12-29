@@ -1,4 +1,5 @@
 import {NativeEventEmitter} from 'react-native';
+import type {AudioBridge, AudioState} from '../inbox/player';
 import NativeXpinRecording from './spec/NativeXpinRecording';
 import type {
   NativeGapPayload,
@@ -23,12 +24,13 @@ import type {
 export type {NativeStatusPayload, NativePermissionsPayload, NativeSettingsPayload, Spec};
 
 export const STATUS_EVENT = 'XpinRecorderStatus';
+export const AUDIO_EVENT = 'XpinAudioState';
 
 const RECORDER_STATES: RecorderState[] = ['idle', 'recording', 'paused', 'stopped'];
 const PAUSE_REASONS: PauseReason[] = ['call', 'focus-loss', 'pause'];
 const GAP_REASONS: GapReason[] = ['pause', 'call', 'focus-loss', 'app-killed', 'silent'];
 
-export interface RecorderBridge {
+export interface RecorderBridge extends AudioBridge {
   getStatus(): Promise<RecorderStatus>;
   getPermissions(): Promise<PermissionStatus>;
   getSettings(): Promise<RecorderSettings>;
@@ -37,6 +39,7 @@ export interface RecorderBridge {
   unpair(): Promise<void>;
   testConnection(serverUrl: string): Promise<PairOutcome>;
   setVadEnabled(enabled: boolean): Promise<void>;
+  setTheme(theme: string): Promise<void>;
   requestMicPermission(): Promise<boolean>;
   requestNotificationPermission(): Promise<boolean>;
   openBatteryOptimizationSettings(): Promise<boolean>;
@@ -94,6 +97,19 @@ export function mapStatusPayload(payload: NativeStatusPayload): RecorderStatus {
   };
 }
 
+const AUDIO_STATES: AudioState['state'][] = ['idle', 'playing', 'stopped', 'error'];
+
+function mapAudioState(payload: Record<string, unknown>): AudioState {
+  const state = AUDIO_STATES.includes(payload?.state as AudioState['state'])
+    ? (payload.state as AudioState['state'])
+    : 'idle';
+  return {
+    state,
+    segmentId: typeof payload?.segmentId === 'string' ? payload.segmentId : undefined,
+    message: typeof payload?.message === 'string' && payload.message !== '' ? payload.message : undefined,
+  };
+}
+
 function mapPermissions(payload: NativePermissionsPayload): PermissionStatus {
   return {
     microphone: payload.microphone === true,
@@ -114,6 +130,7 @@ function mapSettings(payload: NativeSettingsPayload): RecorderSettings {
         ? payload.cleanupAfterHours
         : 24,
     paired: payload.paired === true,
+    theme: payload.theme ?? '',
   };
 }
 
@@ -144,12 +161,17 @@ function unavailableBridge(): RecorderBridge {
       vadEnabled: true,
       cleanupAfterHours: 24,
       paired: false,
+      theme: '',
     }),
     saveSettings: unavailable,
     pair: unavailable,
     unpair: unavailable,
     testConnection: unavailable,
     setVadEnabled: unavailable,
+    setTheme: unavailable,
+    playEvidence: unavailable,
+    stopAudio: unavailable,
+    onAudioState: () => () => {},
     requestMicPermission: async () => false,
     requestNotificationPermission: async () => false,
     openBatteryOptimizationSettings: async () => false,
@@ -175,6 +197,16 @@ export function createBridge(spec: Spec | null): RecorderBridge {
     unpair: () => spec.unpair(),
     testConnection: async serverUrl => mapPairOutcome(await spec.testConnection(serverUrl)),
     setVadEnabled: enabled => spec.setVadEnabled(enabled),
+    setTheme: theme => spec.setTheme(theme),
+    playEvidence: (serverUrl, token, segmentId, offsetMs, durationMs) =>
+      spec.playEvidence(serverUrl, token, segmentId, offsetMs, durationMs),
+    stopAudio: () => spec.stopAudio(),
+    onAudioState: listener => {
+      const subscription = emitter.addListener(AUDIO_EVENT, (...args) => {
+        listener(mapAudioState(args[0] as unknown as Record<string, unknown>));
+      });
+      return () => subscription.remove();
+    },
     requestMicPermission: () => spec.requestMicPermission(),
     requestNotificationPermission: () => spec.requestNotificationPermission(),
     openBatteryOptimizationSettings: () => spec.openBatteryOptimizationSettings(),

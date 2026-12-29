@@ -179,7 +179,7 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
           label="生成昨天的卡片"
           variant="primary"
           onPress={() => {
-            void generate();
+            generate();
           }}
         />
       ) : null}
