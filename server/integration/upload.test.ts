@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp, type App } from '../src/app.ts';
 import { readWavInfo } from '../src/audio.ts';
-import type { Config } from '../src/config.ts';
+import { loadConfig, type Config } from '../src/config.ts';
 
 // 2.0 s of say -v Tingting speech converted to 16 kHz mono, recorded 2026-12-30: "上传第二段音频".
 const FIXTURE = new URL('./fixtures/say-zh-2s.wav', import.meta.url).pathname;
@@ -59,15 +59,20 @@ async function timeline(): Promise<Timeline> {
 
 beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'xpin-upload-it-'));
+  // Real config parsing with an ephemeral port: these cases transcribe with whisper only.
   const config: Config = {
-    dataDir,
-    host: '127.0.0.1',
+    ...loadConfig(
+      {
+        XPIN_DATA_DIR: dataDir,
+        XPIN_WHISPER_BIN: process.env.XPIN_WHISPER_BIN,
+        XPIN_WHISPER_MODEL: MODEL,
+        XPIN_FFMPEG_BIN: process.env.XPIN_FFMPEG_BIN,
+        XPIN_POLL_MS: '100',
+        ASR_PROVIDER: 'whisper',
+      },
+      process.cwd(),
+    ),
     port: 0,
-    whisperBin: process.env.XPIN_WHISPER_BIN ?? 'whisper-cli',
-    whisperModel: MODEL,
-    ffmpegBin: process.env.XPIN_FFMPEG_BIN ?? 'ffmpeg',
-    lang: 'zh',
-    pollIntervalMs: 100,
   };
   app = createApp({ config });
   await app.start();

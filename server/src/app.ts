@@ -1,8 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AsrProvider } from './asr/provider.ts';
-import { createWhisperRunner } from './asr/whisper-cli.ts';
-import { createWhisperProvider } from './asr/whisper-provider.ts';
+import { buildProviders } from './asr/providers.ts';
 import { transcodeToWav } from './audio.ts';
 import type { Config } from './config.ts';
 import { openDb, type XpinDb } from './db.ts';
@@ -41,20 +40,15 @@ export function createApp(options: AppOptions): App {
   const transcode: Transcode =
     options.transcode ??
     (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
-  const providers: AsrProvider[] =
-    options.providers ??
-    [
-      createWhisperProvider(
-        createWhisperRunner({
-          whisperBin: config.whisperBin,
-          modelPath: config.whisperModel,
-          lang: config.lang,
-          dataDir: config.dataDir,
-        }),
-      ),
-    ];
+  const providers: AsrProvider[] = options.providers ?? buildProviders(config);
 
-  const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, providers, log });
+  const pipeline: Pipeline = createPipeline({
+    db,
+    dataDir: config.dataDir,
+    providers,
+    timeoutMs: config.asrTimeoutMs,
+    log,
+  });
   let watcher: InboxWatcher | undefined;
   let server: HttpServer | undefined;
   let queueTimer: NodeJS.Timeout | undefined;

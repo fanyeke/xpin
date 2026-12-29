@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp, type App } from '../src/app.ts';
-import type { Config } from '../src/config.ts';
+import { loadConfig, type Config } from '../src/config.ts';
 import type { Transcode } from '../src/ingest.ts';
 import type { WhisperRunner } from '../src/asr/whisper-cli.ts';
 import { createWhisperProvider } from '../src/asr/whisper-provider.ts';
@@ -29,14 +29,11 @@ afterEach(async () => {
 
 function config(): Config {
   return {
-    dataDir,
-    host: '127.0.0.1',
+    ...loadConfig(
+      { XPIN_DATA_DIR: dataDir, XPIN_WHISPER_MODEL: '/models/ggml-large-v3-turbo.bin', XPIN_POLL_MS: '10' },
+      process.cwd(),
+    ),
     port: 0,
-    whisperBin: 'whisper-cli',
-    whisperModel: '/models/ggml-large-v3-turbo.bin',
-    ffmpegBin: 'ffmpeg',
-    lang: 'zh',
-    pollIntervalMs: 10,
   };
 }
 
