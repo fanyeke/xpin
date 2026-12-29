@@ -241,6 +241,17 @@ describe('card shape (docs/04 §3 Card)', () => {
     expect(result.cards[0]!.classes).toEqual(['meeting-grid', 'tl']);
   });
 
+  it('truncates a runaway title at a code point instead of cutting a surrogate pair in half', () => {
+    const title = `${'一'.repeat(18)}😀二二三`;
+    const result = parseGenerationCards({ cards: [{ ...base, title }] }, context());
+
+    const truncated = result.cards[0]!.title;
+    expect(truncated).toBe(`${'一'.repeat(18)}😀…`);
+    // No lone surrogate: every character of the result is a whole code point.
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(truncated)).toBe(false);
+    expect([...truncated]).toHaveLength(MAX_TITLE_CHARS);
+  });
+
   it('truncates a runaway title and caps the cards per day', () => {
     const long = parseGenerationCards({ cards: [{ ...base, title: '标'.repeat(80) }] }, context());
     expect(long.cards[0]!.title.length).toBeLessThanOrEqual(MAX_TITLE_CHARS);
