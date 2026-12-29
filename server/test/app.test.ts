@@ -124,7 +124,7 @@ describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline,
     expect((await fetch(`${app.url}/v1/audio/${app.db.listDaySegments(DAY)[0]!.id}`)).status).toBe(410);
   });
 
-  it('keeps the index consistent when the same drop happens twice', async () => {
+  it('keeps the index consistent when the same file is scanned again', async () => {
     app = createApp({ config: config(), transcode: fakeTranscode, providers: [createWhisperProvider(fakeWhisper)], now: () => NOW });
     await app.start();
 
@@ -133,11 +133,22 @@ describe('app wiring (docs/04 v0.1.0 completion: drop a file, read the timeline,
     utimesSync(inboxFile, RECORDED_AT, RECORDED_AT);
     await waitFor(() => app!.db.listDayUtterances(DAY).length === 8);
 
+    // A new mtime changes the watcher's per-file signature, so it really ingests the same content
+    // again; re-writing with the same signature only proves the in-memory skip. The second file
+    // sorts after talk.wav and is handled by the same scan pass, which is what we wait on, so no
+    // fixed sleep decides the outcome.
+    const touched = new Date(RECORDED_AT.getTime() + 2000);
     writeFileSync(inboxFile, 'raw audio');
-    utimesSync(inboxFile, RECORDED_AT, RECORDED_AT);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    utimesSync(inboxFile, touched, touched);
+    const later = join(dataDir, 'inbox', 'zz-later.wav');
+    writeFileSync(later, 'other raw audio');
+    utimesSync(later, RECORDED_AT, RECORDED_AT);
+    await waitFor(() => app!.db.listDaySegments(DAY).length === 2);
 
-    expect(app.db.listDaySegments(DAY)).toHaveLength(1);
-    expect(app.db.listDayUtterances(DAY)).toHaveLength(8);
+    const segments = app.db.listDaySegments(DAY);
+    const talk = segments.find((segment) => segment.sourceName === 'talk.wav');
+    expect(talk, 'the re-scanned drop kept its row').toBeDefined();
+    expect(segments.filter((segment) => segment.sourceName === 'talk.wav')).toHaveLength(1);
+    expect(app.db.listDayUtterances(DAY).filter((u) => u.segmentId === talk!.id)).toHaveLength(8);
   });
 });

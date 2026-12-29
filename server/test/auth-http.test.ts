@@ -196,9 +196,13 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     expect((await fetch(`${server.url}/v1/audio/whatever`)).status).toBe(401);
 
     const headers = { authorization: `Bearer ${pairing.token()}` };
-    expect((await fetch(`${server.url}/`, { headers })).status).toBe(200);
-    // Pairing stays reachable so a phone can join without already holding a token.
-    expect((await fetch(`${server.url}/pair`)).status).toBe(200);
+    const page = await fetch(`${server.url}/`, { headers });
+    expect(page.status).toBe(200);
+
+    // Pairing stays reachable without a token so a phone can join: it answers the page, not a 401.
+    const pair = await fetch(`${server.url}/pair`);
+    expect(pair.status).toBe(200);
+    expect(await pair.text()).toContain('data-code=');
   });
 
   it('lets XPIN_SKIP_AUTH skip the token for local tests and CI', async () => {
