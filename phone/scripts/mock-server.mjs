@@ -6,6 +6,15 @@
 //   GET  /v1/status?day=YYYY-MM-DD -> 200 {day, received, transcribed, segmentIds} (needs the token)
 //   PUT  /v1/segments/<id>     -> 200 {ok, segmentId, bytes} (needs the token), body saved to disk
 //
+// v0.1.5 inbox contract (phone smoke-inbox.sh):
+//   GET  /v1/inbox/<day>            -> 200 {day, cards[6]} (needs the token)
+//   POST /v1/cards/<id>/feedback    -> 200 {card}, body {feedback: useful|not_useful|dont_show_again|null}
+//   POST /v1/inbox/<day>/generate   -> 202 {runId} by default, 200 {cards} with XPIN_MOCK_GENERATE_SYNC=1
+//   GET  /v1/runs/<id>              -> {runId, status: running|ok, cards?} (done 3 s after the POST)
+//   GET  /v1/audio/<id>             -> 2 s 16 kHz mono WAV, honours `Range: bytes=`
+//   GET  /themes/themes.json, /themes/<id>/cover.webp -> the design packs from the repository
+//   GET  /__feedback                -> the feedback sequence the phone sent (test helper)
+//
 // Any request without `Authorization: Bearer <token>` is answered 401 and logged, so the smoke
 // script can prove the phone does not upload while unpaired.
 //
@@ -15,13 +24,16 @@
 //   XPIN_MOCK_PAIR_CODE   initial pairing code (default: random 6 digits)
 //   XPIN_MOCK_PERMISSIVE  set to 1 to accept any bearer token (v0.1.1 smoke.sh behaviour)
 import {createServer} from 'node:http';
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {mkdirSync, readFileSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, join, normalize, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {randomInt} from 'node:crypto';
 
 const port = Number(process.env.XPIN_MOCK_PORT ?? 8790);
 const outDir = process.env.XPIN_MOCK_DIR ?? '/tmp/xpin-mock';
 const permissive = process.env.XPIN_MOCK_PERMISSIVE === '1';
+const generateSync = process.env.XPIN_MOCK_GENERATE_SYNC === '1';
+const designThemesDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../design/themes');
 const token = process.env.XPIN_MOCK_TOKEN ?? `mock-token-${randomInt(1e9)}`;
 const PAIR_CODE_TTL_MS = 5 * 60 * 1000;
 
@@ -42,6 +54,12 @@ const loggedHeaders = [
 
 /** segmentId -> local day it was recorded on (`x-xpin-started-at` date part). */
 const segmentsByDay = new Map();
+/** Every feedback the phone sent, in order, so the smoke script can assert the sequence. */
+const feedbackLog = [];
+/** runId -> {startedAtMs, day}; the run turns `ok` three seconds later. */
+const runs = new Map();
+let nextRunId = 1;
+const RUN_MS = 3000;
 let pairCode = process.env.XPIN_MOCK_PAIR_CODE ?? String(randomInt(100000, 1000000));
 let pairCodeIssuedAtMs = Date.now();
 
@@ -68,6 +86,127 @@ function redact(name, value) {
   }
   return value;
 }
+
+function isoWithOffset(date) {
+  const pad = value => String(value).padStart(2, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `.${String(date.getMilliseconds()).padStart(3, '0')}` +
+    `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+  );
+}
+
+/** `YYYY-MM-DDTHH:MM:SS<local offset>` for a day and a wall-clock time. */
+function isoAt(day, time, milliseconds = 0) {
+  const [hours, minutes, seconds] = time.split(':').map(Number);
+  const local = new Date(`${day}T${time}`);
+  return isoWithOffset(new Date(local.getTime() + milliseconds)).replace(
+    /T\d{2}:\d{2}:\d{2}\.\d{3}/,
+    `T${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(milliseconds).padStart(3, '0')}`,
+  );
+}
+
+/** Six cards, one per template; the body markup is the one the agent prompt asks for. */
+function buildCards(day) {
+  const createdAt = isoAt(day, '07:02:00');
+  const base = {day, feedback: null, createdAt, eventIds: [], runId: 1};
+  const evidence = (from, to, segmentId, offsetMs) => [
+    {start: isoAt(day, from), end: isoAt(day, to), segmentId, offsetMs},
+  ];
+  return [
+    {
+      ...base,
+      id: `c-${day}-01`,
+      template: 'day',
+      title: '上午写文档，下午卡在一个 bug',
+      html:
+        '<h4>上午写文档，下午卡在一个 bug</h4><ol class="tl">' +
+        '<li><time>09:40</time><span><b>开始录音</b>，上午安静，写了两个小时文档</span></li>' +
+        '<li><time>14:02</time><span>和同事过接口文档，答应周三前给</span></li>' +
+        '<li><time>16:10</time><span>改 bug 40 分钟，一个人说了三次“算了”</span></li></ol>',
+      evidence: evidence('09:40:00', '09:40:23', 'seg-01', 0),
+    },
+    {
+      ...base,
+      id: `c-${day}-02`,
+      template: 'pattern',
+      title: '连续三天 16 点后效率下降',
+      html:
+        '<h4>连续三天 16 点后效率下降</h4><div class="bars">' +
+        '<span style="height:80%"></span><span style="height:72%"></span><span style="height:85%"></span>' +
+        '<span style="height:66%"></span><span class="hot" style="height:22%"></span>' +
+        '<span class="hot" style="height:28%"></span></div><small>12-23 到 12-29，16 到 18 点的产出</small>',
+      evidence: evidence('16:10:00', '16:50:00', 'seg-02', 0),
+    },
+    {
+      ...base,
+      id: `c-${day}-03`,
+      template: 'question',
+      title: '这个 bug，明天要不要找人一起看？',
+      html:
+        '<p class="q">这个 bug，明天要不要找人一起看？</p><p class="ctx">卡了 40 分钟，自己说了三次“算了”。不给结论，给个问题。</p>' +
+        '<div class="chips"><span>想了想，是</span><span>不是</span><span>先放着</span></div>',
+      evidence: evidence('16:50:00', '16:50:20', 'seg-03', 2000),
+    },
+    {
+      ...base,
+      id: `c-${day}-04`,
+      template: 'event',
+      title: '和同事过接口文档',
+      html:
+        '<h4>和同事过接口文档</h4><blockquote>“文档我周三前给你，领星那边轮询你来对。”</blockquote>' +
+        '<p class="ctx">对方问了分页参数，你答 pageNo 从 1 开始。</p>',
+      evidence: evidence('14:02:00', '14:02:48', 'seg-04', 0),
+    },
+    {
+      ...base,
+      id: `c-${day}-05`,
+      template: 'quote',
+      title: '算了，明天再说。',
+      html: '<blockquote class="big">“算了，明天再说。”</blockquote><p class="ctx">一个人改 bug 的时候</p>',
+      evidence: evidence('16:50:00', '16:50:12', 'seg-05', 0),
+    },
+    {
+      ...base,
+      id: `c-${day}-06`,
+      template: 'suggestion',
+      title: '周三的文档，现在定个开始时间？',
+      html: '<h4>周三的文档，现在定个开始时间？</h4><p>口头答应了，还没进日历。</p><button class="mini">加到日历</button>',
+      evidence: evidence('14:03:00', '14:03:11', 'seg-04', 60000),
+    },
+  ];
+}
+
+/** 2 s of 16 kHz mono PCM16 silence with a correct RIFF header (64044 bytes). */
+function buildWav() {
+  const samples = 16_000 * 2;
+  const dataBytes = samples * 2;
+  const buffer = Buffer.alloc(44 + dataBytes);
+  buffer.write('RIFF', 0, 'ascii');
+  buffer.writeUInt32LE(36 + dataBytes, 4);
+  buffer.write('WAVE', 8, 'ascii');
+  buffer.write('fmt ', 12, 'ascii');
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(16_000, 24);
+  buffer.writeUInt32LE(32_000, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36, 'ascii');
+  buffer.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < samples; i += 1) {
+    // A quiet 440 Hz tone so a real device has something audible to play.
+    buffer.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * i) / 16_000) * 2000), 44 + i * 2);
+  }
+  return buffer;
+}
+
+const wav = buildWav();
 
 const server = createServer((req, res) => {
   const chunks = [];
@@ -119,6 +258,147 @@ const server = createServer((req, res) => {
         transcribed: 0,
         segmentIds,
       });
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/inbox/')) {
+      if (!authorized(req)) {
+        console.log(JSON.stringify({result: 'INBOX 401'}));
+        send(res, 401, {error: 'unauthorized'});
+        return;
+      }
+      const day = decodeURIComponent(url.pathname.slice('/v1/inbox/'.length));
+      const cards = buildCards(day);
+      console.log(JSON.stringify({result: 'INBOX 200', day, cards: cards.length}));
+      send(res, 200, {day, cards});
+      return;
+    }
+
+    if (req.method === 'POST' && /^\/v1\/inbox\/[^/]+\/generate$/.test(url.pathname)) {
+      if (!authorized(req)) {
+        send(res, 401, {error: 'unauthorized'});
+        return;
+      }
+      const day = decodeURIComponent(url.pathname.split('/')[3] ?? '');
+      const cards = buildCards(day);
+      if (generateSync) {
+        console.log(JSON.stringify({result: 'GENERATE 200 sync', day, cards: cards.length}));
+        send(res, 200, {day, cards, events: 4, dropped: [], degraded: [], degradedReasons: []});
+        return;
+      }
+      const runId = nextRunId++;
+      runs.set(runId, {day, startedAtMs: Date.now(), cards});
+      console.log(JSON.stringify({result: 'GENERATE 202 async', day, runId, readyInMs: RUN_MS}));
+      send(res, 202, {runId, day, status: 'running'});
+      return;
+    }
+
+    if (req.method === 'GET' && /^\/v1\/runs\/[^/]+$/.test(url.pathname)) {
+      const runId = Number(url.pathname.split('/')[3]);
+      const run = runs.get(runId);
+      if (run === undefined) {
+        send(res, 404, {error: 'unknown_run'});
+        return;
+      }
+      const done = Date.now() - run.startedAtMs >= RUN_MS;
+      console.log(JSON.stringify({result: 'RUN 200', runId, status: done ? 'ok' : 'running'}));
+      send(
+        res,
+        200,
+        done
+          ? {runId, status: 'ok', stage: 'done', cards: run.cards}
+          : {runId, status: 'running', stage: '电脑端正在读这一天的转写'},
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && /^\/v1\/cards\/[^/]+\/feedback$/.test(url.pathname)) {
+      if (!authorized(req)) {
+        send(res, 401, {error: 'unauthorized'});
+        return;
+      }
+      const cardId = decodeURIComponent(url.pathname.split('/')[3] ?? '');
+      let feedback = null;
+      try {
+        feedback = JSON.parse(body.toString('utf8')).feedback ?? null;
+      } catch {
+        feedback = null;
+      }
+      const allowed = ['useful', 'not_useful', 'dont_show_again', null];
+      if (!allowed.includes(feedback)) {
+        console.log(JSON.stringify({result: 'FEEDBACK 400', cardId, feedback}));
+        send(res, 400, {error: 'invalid_feedback'});
+        return;
+      }
+      feedbackLog.push({cardId, feedback, at: Date.now()});
+      console.log(JSON.stringify({result: 'FEEDBACK 200', cardId, feedback}));
+      send(res, 200, {card: {id: cardId, feedback}});
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/__feedback') {
+      send(res, 200, {feedback: feedbackLog});
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/audio/')) {
+      if (!authorized(req)) {
+        console.log(JSON.stringify({result: 'AUDIO 401'}));
+        send(res, 401, {error: 'unauthorized'});
+        return;
+      }
+      const segmentId = decodeURIComponent(url.pathname.slice('/v1/audio/'.length));
+      const range = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ''));
+      if (range === null) {
+        console.log(JSON.stringify({result: 'AUDIO 200', segmentId, bytes: wav.length}));
+        res.writeHead(200, {
+          'content-type': 'audio/wav',
+          'accept-ranges': 'bytes',
+          'content-length': wav.length,
+        });
+        res.end(wav);
+        return;
+      }
+      const start = Number(range[1]);
+      const end = Math.min(range[2] === '' ? wav.length - 1 : Number(range[2]), wav.length - 1);
+      if (start > end || start >= wav.length) {
+        res.writeHead(416, {'content-range': `bytes */${wav.length}`});
+        res.end();
+        return;
+      }
+      const slice = wav.subarray(start, end + 1);
+      console.log(JSON.stringify({result: 'AUDIO 206', segmentId, start, end, bytes: slice.length}));
+      res.writeHead(206, {
+        'content-type': 'audio/wav',
+        'accept-ranges': 'bytes',
+        'content-length': slice.length,
+        'content-range': `bytes ${start}-${end}/${wav.length}`,
+      });
+      res.end(slice);
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/themes/')) {
+      const rel = decodeURIComponent(url.pathname.slice('/themes/'.length));
+      const target = normalize(join(designThemesDir, rel));
+      if (!target.startsWith(`${designThemesDir}${'/'}`)) {
+        send(res, 404, {error: 'not_found'});
+        return;
+      }
+      try {
+        const payload = readFileSync(target);
+        const type = target.endsWith('.webp')
+          ? 'image/webp'
+          : target.endsWith('.json')
+            ? 'application/json; charset=utf-8'
+            : 'application/octet-stream';
+        console.log(JSON.stringify({result: 'THEME 200', file: rel, bytes: payload.length}));
+        res.writeHead(200, {'content-type': type, 'content-length': payload.length});
+        res.end(payload);
+      } catch {
+        console.log(JSON.stringify({result: 'THEME 404', file: rel}));
+        send(res, 404, {error: 'not_found'});
+      }
       return;
     }
 

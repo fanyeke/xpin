@@ -2,6 +2,9 @@ import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import {Card, Notice, PillButton, Screen} from '../components';
 import {controlEnabled} from '../controls';
+import {InboxEntry} from '../../inbox/InboxEntry';
+import type {InboxClient} from '../../inbox/api';
+import type {ThemeManifest} from '../../inbox/themeVars';
 import {formatDuration, gapReasonLabel, statusLabel} from '../format';
 import {colors, fonts, radii, spacing} from '../theme';
 import type {PermissionStatus, RecorderSettings, RecorderStatus} from '../types';
@@ -11,6 +14,12 @@ type Props = {
   permissions: PermissionStatus | null;
   settings: RecorderSettings | null;
   error: string | null;
+  /** Cover art of the current theme pack, `null` when no pack is loaded yet. */
+  coverUri: string | null;
+  /** Yesterday's inbox the home entry previews; `null` when no computer address is set. */
+  inboxClient: InboxClient | null;
+  yesterday: string;
+  theme: ThemeManifest | null;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -18,6 +27,8 @@ type Props = {
   onOpenPermissions: () => void;
   onOpenSettings: () => void;
   onOpenPairing: () => void;
+  onOpenInbox: () => void;
+  onNeedsPairing: () => void;
 };
 
 export function HomeScreen({
@@ -25,6 +36,10 @@ export function HomeScreen({
   permissions,
   settings,
   error,
+  coverUri,
+  inboxClient,
+  yesterday,
+  theme,
   onStart,
   onPause,
   onResume,
@@ -32,6 +47,8 @@ export function HomeScreen({
   onOpenPermissions,
   onOpenSettings,
   onOpenPairing,
+  onOpenInbox,
+  onNeedsPairing,
 }: Props) {
   const enabled = controlEnabled(status, permissions?.microphone === true);
   const dotStyle =
@@ -43,7 +60,7 @@ export function HomeScreen({
   const gaps = status.recentGaps.slice(0, 5);
 
   return (
-    <Screen title="录音" caption="前台服务常驻通知，分段自动上传">
+    <Screen title="录音" caption="前台服务常驻通知，分段自动上传" coverUri={coverUri}>
       <Card>
         <View style={styles.ticketRow}>
           <View style={styles.ticketRail} />
@@ -62,6 +79,14 @@ export function HomeScreen({
           </Text>
         </View>
       </Card>
+
+      <InboxEntry
+        client={inboxClient}
+        day={yesterday}
+        theme={theme}
+        onOpen={onOpenInbox}
+        onUnauthorized={onNeedsPairing}
+      />
 
       {status.needsPairing ? (
         <Notice>

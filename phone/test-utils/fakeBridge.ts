@@ -1,3 +1,4 @@
+import type {AudioState} from '../src/inbox/player';
 import type {RecorderBridge} from '../src/recorder/native';
 import type {
   PermissionStatus,
@@ -41,6 +42,7 @@ export function makeFakeBridge(
     vadEnabled: true,
     cleanupAfterHours: 24,
     paired: false,
+    theme: '',
   };
   const listeners = new Set<(status: RecorderStatus) => void>();
 
@@ -68,6 +70,12 @@ export function makeFakeBridge(
     setVadEnabled: jest.fn(async (enabled: boolean) => {
       settings = {...settings, vadEnabled: enabled};
     }),
+    setTheme: jest.fn(async (theme: string) => {
+      settings = {...settings, theme};
+    }),
+    playEvidence: jest.fn(async () => {}),
+    stopAudio: jest.fn(async () => {}),
+    onAudioState: jest.fn((_listener: (state: AudioState) => void) => () => {}),
     requestMicPermission: jest.fn(async () => {
       permissions = {...permissions, microphone: true};
       return true;

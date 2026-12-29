@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -52,13 +53,26 @@ type ScreenProps = {
   title: string;
   caption?: string;
   onBack?: () => void;
+  /** Cover art of the current theme pack (`{server}/themes/<id>/cover.webp`). */
+  coverUri?: string | null;
+  /** `false` hands the whole sheet to the children instead of wrapping them in a ScrollView. */
+  scroll?: boolean;
   children: React.ReactNode;
 };
 
-export function Screen({title, caption, onBack, children}: ScreenProps) {
+export function Screen({title, caption, onBack, coverUri, scroll = true, children}: ScreenProps) {
   return (
     <View style={styles.root}>
       <View style={styles.cover}>
+        {coverUri ? (
+          <Image
+            testID="cover-image"
+            source={{uri: coverUri}}
+            style={styles.coverImage}
+            resizeMode="cover"
+          />
+        ) : null}
+        {coverUri ? <View style={styles.coverScrim} /> : null}
         <View style={styles.glow} />
         <Text style={styles.coverTitle}>xpin</Text>
         <Text style={styles.coverCaption}>生活上下文记录</Text>
@@ -74,7 +88,11 @@ export function Screen({title, caption, onBack, children}: ScreenProps) {
         ) : null}
         <Text style={styles.sheetTitle}>{title}</Text>
         {caption ? <Text style={styles.sheetCaption}>{caption}</Text> : null}
-        <ScrollView contentContainerStyle={styles.sheetContent}>{children}</ScrollView>
+        {scroll ? (
+          <ScrollView contentContainerStyle={styles.sheetContent}>{children}</ScrollView>
+        ) : (
+          <View style={[styles.sheetContent, styles.sheetFill]}>{children}</View>
+        )}
       </View>
     </View>
   );
@@ -101,6 +119,22 @@ const styles = StyleSheet.create({
     paddingTop: 56,
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.lg,
+  },
+  coverImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  coverScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.inkPrimary,
+    opacity: 0.28,
   },
   glow: {
     position: 'absolute',
@@ -154,6 +188,10 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.lg * 2,
     paddingTop: spacing.md,
     gap: spacing.md,
+  },
+  sheetFill: {
+    flex: 1,
+    paddingBottom: spacing.md,
   },
   pill: {
     minHeight: 52,

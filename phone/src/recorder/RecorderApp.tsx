@@ -1,5 +1,10 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {Alert} from 'react-native';
+import {createInboxClient, yesterdayKey} from '../inbox/api';
+import type {InboxClient} from '../inbox/api';
+import {InboxScreen} from '../inbox/InboxScreen';
+import {createNativePlayer, unavailablePlayer} from '../inbox/player';
+import type {ThemeIndex, ThemeManifest} from '../inbox/themeVars';
 import {getNativeBridge} from './native';
 import type {RecorderBridge} from './native';
 import {HomeScreen} from './screens/HomeScreen';
@@ -14,13 +19,21 @@ import type {
   RecorderStatus,
 } from './types';
 
-type Screen = 'home' | 'permissions' | 'settings' | 'pairing';
+type Screen = 'home' | 'permissions' | 'settings' | 'pairing' | 'inbox';
 
 const PAIRING_CODE = /^[0-9]{6}$/;
 
-export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
+type Props = {
+  bridge?: RecorderBridge;
+  /** Tests inject a fake inbox client; the app builds the real one from the pairing settings. */
+  inboxClientFactory?: (serverUrl: string, token: string) => InboxClient;
+};
+
+export function RecorderApp({bridge, inboxClientFactory}: Props) {
   const activeBridge = useMemo(() => bridge ?? getNativeBridge(), [bridge]);
   const [screen, setScreen] = useState<Screen>('home');
+  const [themes, setThemes] = useState<ThemeIndex | null>(null);
+  const [themeId, setThemeId] = useState('');
   const [status, setStatus] = useState<RecorderStatus>(INITIAL_STATUS);
   const [permissions, setPermissions] = useState<PermissionStatus | null>(null);
   const [settings, setSettings] = useState<RecorderSettings | null>(null);
@@ -30,6 +43,34 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
   const [pairingOutcome, setPairingOutcome] = useState<PairOutcome | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const inboxClient = useMemo(() => {
+    if (!settings || settings.serverUrl.trim() === '') return null;
+    if (inboxClientFactory !== undefined) {
+      return inboxClientFactory(settings.serverUrl, settings.token);
+    }
+    return createInboxClient({serverUrl: settings.serverUrl, token: settings.token});
+  }, [inboxClientFactory, settings]);
+
+  const player = useMemo(
+    () =>
+      createNativePlayer(
+        activeBridge,
+        settings?.serverUrl ?? '',
+        settings?.token ?? '',
+      ),
+    [activeBridge, settings?.serverUrl, settings?.token],
+  );
+
+  const theme = useMemo<ThemeManifest | null>(() => {
+    if (themes === null) return null;
+    return themes.themes.find(entry => entry.id === themeId) ?? themes.themes[0] ?? null;
+  }, [themes, themeId]);
+
+  const coverUri = useMemo(() => {
+    if (inboxClient === null || theme === null) return null;
+    return inboxClient.coverUrl(theme);
+  }, [inboxClient, theme]);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -57,6 +98,52 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
       setSettings(null);
     }
   }, [activeBridge]);
+
+  useEffect(() => {
+    if (inboxClient === null) {
+      setThemes(null);
+      return;
+    }
+    let cancelled = false;
+    inboxClient
+      .fetchThemes()
+      .then(index => {
+        if (!cancelled) setThemes(index);
+      })
+      .catch(() => {
+        // The pack list is a nicety: without it the cards fall back to the built-in tokens.
+        if (!cancelled) setThemes(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inboxClient]);
+
+  useEffect(() => {
+    if (themes === null) return;
+    const stored = settings?.theme ?? '';
+    const usable = (id: string): boolean => themes.themes.some(entry => entry.id === id);
+    if (usable(themeId)) return;
+    setThemeId(usable(stored) ? stored : themes.default);
+  }, [themes, settings?.theme, themeId]);
+
+  const handleSelectTheme = useCallback(
+    async (next: string) => {
+      setThemeId(next);
+      try {
+        await activeBridge.setTheme(next);
+      } catch (e) {
+        setError(`切换主题失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [activeBridge],
+  );
+
+  const handleNeedsPairing = useCallback(() => {
+    setError('电脑端拒绝了 token，需要重新配对');
+    setStatus(previous => ({...previous, needsPairing: true}));
+    setScreen('home');
+  }, []);
 
   useEffect(() => {
     refreshStatus();
@@ -225,6 +312,19 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
     );
   }
 
+  if (screen === 'inbox') {
+    return (
+      <InboxScreen
+        client={inboxClient}
+        day={yesterdayKey(new Date())}
+        theme={theme}
+        player={settings === null ? unavailablePlayer() : player}
+        onBack={() => setScreen('home')}
+        onUnauthorized={handleNeedsPairing}
+      />
+    );
+  }
+
   if (screen === 'permissions') {
     return (
       <PermissionsScreen
@@ -251,6 +351,9 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
         onSave={handleSaveSettings}
         onUnpair={handleUnpair}
         onToggleVad={handleVadToggle}
+        themes={themes?.themes ?? []}
+        themeId={themeId}
+        onSelectTheme={handleSelectTheme}
         onOpenPairing={() => {
           setPairingOutcome(null);
           setScreen('pairing');
@@ -266,10 +369,16 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
       permissions={permissions}
       settings={settings}
       error={error}
+      coverUri={coverUri}
+      inboxClient={inboxClient}
+      yesterday={yesterdayKey(new Date())}
+      theme={theme}
       onStart={handleStart}
       onPause={handlePause}
       onResume={handleResume}
       onStop={handleStop}
+      onOpenInbox={() => setScreen('inbox')}
+      onNeedsPairing={handleNeedsPairing}
       onOpenPermissions={() => setScreen('permissions')}
       onOpenSettings={() => setScreen('settings')}
       onOpenPairing={() => setScreen('pairing')}
