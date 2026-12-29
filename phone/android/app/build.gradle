@@ -60,6 +60,12 @@ react {
 def enableProguardInReleaseBuilds = false
 
 /**
+ * Segment length is configurable at build time so the emulator smoke test can use a short
+ * segment without changing production defaults. Override with -PxpinSegmentDurationMs=20000.
+ */
+def xpinSegmentDurationMs = (findProperty("xpinSegmentDurationMs") ?: "300000").toString()
+
+/**
  * The preferred build flavor of JavaScriptCore (JSC)
  *
  * For example, to use the international variant, you can use:
@@ -78,12 +84,16 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.xpin"
+    buildFeatures {
+        buildConfig true
+    }
     defaultConfig {
         applicationId "com.xpin"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        buildConfigField "long", "SEGMENT_DURATION_MS", "${xpinSegmentDurationMs}L"
     }
     signingConfigs {
         debug {
@@ -116,4 +126,9 @@ dependencies {
     } else {
         implementation jscFlavor
     }
+
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

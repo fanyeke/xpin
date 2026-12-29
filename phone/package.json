@@ -11,9 +11,9 @@
     "test": "jest"
   },
   "dependencies": {
+    "@react-native/new-app-screen": "0.89.1",
     "react": "19.3.0",
     "react-native": "0.89.1",
-    "@react-native/new-app-screen": "0.89.1",
     "react-native-safe-area-context": "^5.5.2"
   },
   "devDependencies": {
@@ -27,6 +27,7 @@
     "@react-native/jest-preset": "0.89.1",
     "@react-native/metro-config": "0.89.1",
     "@react-native/typescript-config": "0.89.1",
+    "@testing-library/react-native": "^14.2.0",
     "@types/jest": "^29.5.13",
     "@types/react": "^19.2.0",
     "@types/react-test-renderer": "^19.1.0",
@@ -38,5 +39,13 @@
   },
   "engines": {
     "node": ">= 22.11.0"
+  },
+  "codegenConfig": {
+    "name": "XpinSpecs",
+    "type": "modules",
+    "jsSrcsDir": "src/recorder/spec",
+    "android": {
+      "javaPackageName": "com.xpin.recording"
+    }
   }
 }

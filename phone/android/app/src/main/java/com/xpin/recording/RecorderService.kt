@@ -1,0 +1,584 @@
+package com.xpin.recording
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import com.xpin.BuildConfig
+import com.xpin.R
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Foreground `microphone` service: captures PCM16 mono 16 kHz through [RecorderEngine], writes WAV
+ * segments to disk, uploads them over HTTP and keeps the status notification in sync.
+ */
+class RecorderService : Service() {
+
+  companion object {
+    private const val TAG = "XpinRecorder"
+    private const val SEGMENTS_DIR = "segments"
+    private const val CHANNEL_ID = "xpin_recorder"
+    private const val NOTIFICATION_ID = 3301
+    private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
+
+    const val ACTION_START = "com.xpin.recording.action.START"
+    const val ACTION_PAUSE = "com.xpin.recording.action.PAUSE"
+    const val ACTION_RESUME = "com.xpin.recording.action.RESUME"
+    const val ACTION_STOP = "com.xpin.recording.action.STOP"
+    const val ACTION_CONFIG_CHANGED = "com.xpin.recording.action.CONFIG_CHANGED"
+  }
+
+  private lateinit var settings: RecorderSettings
+  private lateinit var store: SegmentStore
+  private lateinit var stats: RecorderStats
+  private lateinit var config: RecorderConfig
+  private lateinit var queue: UploadQueue
+  private lateinit var audioManager: AudioManager
+  private lateinit var notificationManager: NotificationManager
+
+  private var engine: RecorderEngine? = null
+  private var currentWriter: WavWriter? = null
+  private var isForeground = false
+  private var capturing = false
+  private var captureThread: Thread? = null
+  private var tickerRunning = false
+  private var wakeLock: PowerManager.WakeLock? = null
+  private var audioFocusRequest: AudioFocusRequest? = null
+
+  @Volatile
+  private var activeRecord: AudioRecord? = null
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val uploadExecutor = Executors.newSingleThreadExecutor()
+  private val uploadLock = Any()
+  private var uploadQueued = false
+  private var uploadRequested = false
+
+  private val sink = object : SegmentSink {
+    override fun onSegmentStarted(info: SegmentInfo) {
+      try {
+        currentWriter = WavWriter(
+          store.tempFile(info.segmentId),
+          config.sampleRateHz,
+          config.channels,
+          config.bitsPerSample,
+        )
+      } catch (e: Exception) {
+        Log.e(TAG, "cannot open segment ${info.segmentId}", e)
+        currentWriter = null
+      }
+    }
+
+    override fun onAudio(bytes: ByteArray, offset: Int, length: Int) {
+      try {
+        currentWriter?.write(bytes, offset, length)
+      } catch (e: Exception) {
+        Log.e(TAG, "write audio failed", e)
+      }
+    }
+
+    override fun onSegmentClosed(info: SegmentInfo) {
+      val writer = currentWriter
+      currentWriter = null
+      var closedOk = false
+      if (writer != null) {
+        try {
+          writer.close()
+          closedOk = true
+        } catch (e: Exception) {
+          Log.e(TAG, "close wav failed for ${info.segmentId}", e)
+        }
+      }
+      val hasAudio = writer != null && writer.bytesWritten > 0L
+      if (closedOk && hasAudio) {
+        try {
+          store.finalizeSegment(info, settings.deviceId())
+          stats.addRecordedMs(System.currentTimeMillis(), info.durationMs)
+        } catch (e: Exception) {
+          Log.e(TAG, "finalize segment ${info.segmentId} failed", e)
+        }
+        scheduleUpload()
+      } else {
+        store.tempFile(info.segmentId).delete()
+      }
+      mainHandler.post { refreshForegroundUi() }
+    }
+  }
+
+  private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+    mainHandler.post { handleAudioFocusChange(focusChange) }
+  }
+
+  private val ticker = object : Runnable {
+    override fun run() {
+      if (!isForeground) {
+        tickerRunning = false
+        return
+      }
+      refreshForegroundUi()
+      val state = engine?.state
+      if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) {
+        mainHandler.postDelayed(this, 1_000L)
+      } else {
+        tickerRunning = false
+      }
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    RecorderRuntime.init(this)
+    val kv: KeyValueStore = SharedPrefsKeyValueStore(this)
+    settings = RecorderSettings(kv, BuildConfig.SEGMENT_DURATION_MS)
+    store = SegmentStore(File(filesDir, SEGMENTS_DIR))
+    stats = RecorderStats(kv)
+    config = RecorderConfig(segmentDurationMs = settings.defaultSegmentDurationMs)
+    val client = OkHttpClient.Builder()
+      .connectTimeout(10, TimeUnit.SECONDS)
+      .writeTimeout(30, TimeUnit.SECONDS)
+      .readTimeout(30, TimeUnit.SECONDS)
+      .build()
+    val uploader = SegmentUploader(
+      serverUrlProvider = { settings.serverUrl() },
+      tokenProvider = { settings.token() },
+      client = client,
+    )
+    queue = UploadQueue(store, uploader, UploadPolicy(), ThreadSleeper) {
+      mainHandler.post { refreshForegroundUi() }
+    }
+    audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    createNotificationChannel()
+    store.cleanupTempFiles()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_START -> handleStart()
+      ACTION_PAUSE -> handlePause()
+      ACTION_RESUME -> handleResume()
+      ACTION_STOP -> handleStop()
+      ACTION_CONFIG_CHANGED -> handleConfigChanged()
+      else -> finishIfNotForeground()
+    }
+    return START_NOT_STICKY
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onDestroy() {
+    stopTicker()
+    stopCapture()
+    try {
+      currentWriter?.close()
+    } catch (e: Exception) {
+      Log.w(TAG, "closing open writer on destroy failed", e)
+    }
+    currentWriter = null
+    abandonAudioFocus()
+    releaseWakeLock()
+    uploadExecutor.shutdownNow()
+    mainHandler.removeCallbacksAndMessages(null)
+    super.onDestroy()
+  }
+
+  private fun handleStart() {
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      Log.w(TAG, "RECORD_AUDIO not granted, refusing to start")
+      finishIfNotForeground()
+      return
+    }
+    val existing = engine
+    if (existing != null &&
+      (existing.state == RecorderState.RECORDING || existing.state == RecorderState.PAUSED)
+    ) {
+      refreshForegroundUi()
+      return
+    }
+    val newEngine = RecorderEngine(
+      config = config,
+      clock = SystemWallClock,
+      segmentIdGenerator = SegmentIdGenerator(settings.deviceId(), settings.nextBootSeq()),
+      sink = sink,
+    )
+    newEngine.start()
+    engine = newEngine
+    enterForeground()
+    acquireWakeLock()
+    requestAudioFocus()
+    startCapture()
+    startTicker()
+    scheduleUpload()
+    refreshForegroundUi()
+  }
+
+  private fun handlePause() {
+    val current = engine
+    if (current == null || current.state != RecorderState.RECORDING) {
+      finishIfNotForeground()
+      return
+    }
+    current.pause(InterruptionBefore.PAUSE)
+    stopCapture()
+    releaseWakeLock()
+    refreshForegroundUi()
+  }
+
+  private fun handleResume() {
+    val current = engine
+    if (current == null || current.state != RecorderState.PAUSED) {
+      finishIfNotForeground()
+      return
+    }
+    current.resume()
+    acquireWakeLock()
+    startCapture()
+    startTicker()
+    refreshForegroundUi()
+  }
+
+  private fun handleStop() {
+    val current = engine
+    if (current == null) {
+      finishIfNotForeground()
+      return
+    }
+    current.stop()
+    val finalStatus = currentStatus()
+    stopCapture()
+    abandonAudioFocus()
+    releaseWakeLock()
+    stopTicker()
+    if (isForeground) {
+      stopForeground(STOP_FOREGROUND_REMOVE)
+      isForeground = false
+    }
+    RecorderRuntime.publish(finalStatus)
+    engine = null
+    stopSelf()
+  }
+
+  private fun handleConfigChanged() {
+    if (!isForeground) {
+      finishIfNotForeground()
+      return
+    }
+    queue.forgetAbandoned()
+    scheduleUpload()
+  }
+
+  private fun finishIfNotForeground() {
+    if (!isForeground) {
+      stopSelf()
+    }
+  }
+
+  private fun enterForeground() {
+    val notification = buildNotification(currentStatus())
+    if (Build.VERSION.SDK_INT >= 29) {
+      startForeground(
+        NOTIFICATION_ID,
+        notification,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+      )
+    } else {
+      startForeground(NOTIFICATION_ID, notification)
+    }
+    isForeground = true
+  }
+
+  private fun handleAudioFocusChange(focusChange: Int) {
+    val current = engine ?: return
+    if (focusChange <= 0) {
+      if (current.onFocusLost()) {
+        stopCapture()
+        releaseWakeLock()
+        refreshForegroundUi()
+      }
+    } else if (current.onFocusGained()) {
+      acquireWakeLock()
+      startCapture()
+      startTicker()
+      refreshForegroundUi()
+    }
+  }
+
+  private fun requestAudioFocus(): Boolean {
+    return if (Build.VERSION.SDK_INT >= 26) {
+      val attributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+      val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(attributes)
+        .setAcceptsDelayedFocusGain(false)
+        .setOnAudioFocusChangeListener(focusListener, mainHandler)
+        .build()
+      audioFocusRequest = request
+      audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    } else {
+      @Suppress("DEPRECATION")
+      audioManager.requestAudioFocus(
+        focusListener,
+        AudioManager.STREAM_MUSIC,
+        AudioManager.AUDIOFOCUS_GAIN,
+      ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+  }
+
+  private fun abandonAudioFocus() {
+    if (Build.VERSION.SDK_INT >= 26) {
+      audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+      audioFocusRequest = null
+    } else {
+      @Suppress("DEPRECATION")
+      audioManager.abandonAudioFocus(focusListener)
+    }
+  }
+
+  private fun acquireWakeLock() {
+    if (wakeLock == null) {
+      val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+      wakeLock = powerManager
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xpin:recorder")
+        .apply { setReferenceCounted(false) }
+    }
+    wakeLock?.acquire()
+  }
+
+  private fun releaseWakeLock() {
+    wakeLock?.let { if (it.isHeld) it.release() }
+  }
+
+  private fun startCapture() {
+    if (capturing) return
+    capturing = true
+    val thread = Thread({ captureLoop() }, "xpin-capture")
+    captureThread = thread
+    thread.start()
+  }
+
+  private fun stopCapture() {
+    capturing = false
+    activeRecord?.let { record ->
+      try {
+        record.stop()
+      } catch (e: Exception) {
+        Log.w(TAG, "record.stop failed", e)
+      }
+    }
+    val thread = captureThread
+    captureThread = null
+    if (thread != null && thread !== Thread.currentThread()) {
+      try {
+        thread.join(1_500L)
+      } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+    }
+  }
+
+  private fun captureLoop() {
+    val minBuffer = AudioRecord.getMinBufferSize(
+      config.sampleRateHz,
+      AudioFormat.CHANNEL_IN_MONO,
+      AudioFormat.ENCODING_PCM_16BIT,
+    )
+    val bufferSize = maxOf(minBuffer * 2, config.bytesPerSecond.toInt() / 2)
+    val record = try {
+      AudioRecord(
+        MediaRecorder.AudioSource.MIC,
+        config.sampleRateHz,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        bufferSize,
+      )
+    } catch (e: Exception) {
+      Log.e(TAG, "AudioRecord creation failed", e)
+      capturing = false
+      return
+    }
+    if (record.state != AudioRecord.STATE_INITIALIZED) {
+      Log.e(TAG, "AudioRecord not initialized: state=${record.state}")
+      record.release()
+      capturing = false
+      return
+    }
+    activeRecord = record
+    val chunk = ByteArray(CAPTURE_CHUNK_BYTES)
+    try {
+      record.startRecording()
+      while (capturing) {
+        val read = record.read(chunk, 0, chunk.size)
+        if (read > 0) {
+          engine?.onAudioFrame(chunk, read)
+        } else if (read < 0) {
+          Log.e(TAG, "AudioRecord read error: $read")
+          break
+        }
+      }
+    } catch (e: Exception) {
+      Log.e(TAG, "capture loop failed", e)
+    } finally {
+      try {
+        record.stop()
+      } catch (e: Exception) {
+        // Already stopped from stopCapture().
+      }
+      record.release()
+      activeRecord = null
+    }
+  }
+
+  private fun startTicker() {
+    if (tickerRunning) return
+    tickerRunning = true
+    mainHandler.postDelayed(ticker, 1_000L)
+  }
+
+  private fun stopTicker() {
+    tickerRunning = false
+    mainHandler.removeCallbacks(ticker)
+  }
+
+  private fun scheduleUpload() {
+    synchronized(uploadLock) {
+      uploadRequested = true
+      if (uploadQueued) return
+      uploadQueued = true
+    }
+    uploadExecutor.execute { uploadLoop() }
+  }
+
+  private fun uploadLoop() {
+    while (true) {
+      synchronized(uploadLock) {
+        if (!uploadRequested) {
+          uploadQueued = false
+          return
+        }
+        uploadRequested = false
+      }
+      try {
+        queue.processPending()
+      } catch (e: Exception) {
+        Log.e(TAG, "upload loop failed", e)
+      }
+      mainHandler.post { refreshForegroundUi() }
+    }
+  }
+
+  private fun currentStatus(): RecorderStatus {
+    val current = engine
+    val now = System.currentTimeMillis()
+    val openMs = current?.currentSegmentDurationMs() ?: 0L
+    return RecorderStatus(
+      state = current?.state ?: RecorderState.IDLE,
+      pauseReason = current?.pauseReason,
+      todayRecordedMs = stats.todayRecordedMs(now) + openMs,
+      pendingUploads = store.pendingCount(),
+      uploadedCount = store.uploadedCount(),
+    )
+  }
+
+  private fun refreshForegroundUi() {
+    if (!isForeground) return
+    val status = currentStatus()
+    try {
+      notificationManager.notify(NOTIFICATION_ID, buildNotification(status))
+    } catch (e: Exception) {
+      Log.e(TAG, "notification update failed", e)
+    }
+    RecorderRuntime.publish(status)
+  }
+
+  private fun createNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= 26) {
+      val channel = NotificationChannel(
+        CHANNEL_ID,
+        "录音状态",
+        NotificationManager.IMPORTANCE_LOW,
+      ).apply {
+        description = "前台录音服务的常驻通知"
+        setShowBadge(false)
+        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+      }
+      notificationManager.createNotificationChannel(channel)
+    }
+  }
+
+  private fun notificationTitle(status: RecorderStatus): String = when (status.state) {
+    RecorderState.RECORDING -> "录音中"
+    RecorderState.PAUSED ->
+      if (status.pauseReason == InterruptionBefore.CALL) "来电暂停" else "已暂停"
+    RecorderState.STOPPED -> "已停止"
+    RecorderState.IDLE -> "未录音"
+  }
+
+  private fun buildNotification(status: RecorderStatus): Notification {
+    val builder = if (Build.VERSION.SDK_INT >= 26) {
+      Notification.Builder(this, CHANNEL_ID)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(this)
+    }
+    val stopIntent = PendingIntent.getService(
+      this,
+      2,
+      Intent(this, RecorderService::class.java).setAction(ACTION_STOP),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val contentIntent = PendingIntent.getActivity(
+      this,
+      1,
+      packageManager.getLaunchIntentForPackage(packageName) ?: Intent(),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    builder
+      .setSmallIcon(R.drawable.ic_notification)
+      .setContentTitle(notificationTitle(status))
+      .setContentText(
+        "已录 ${TimeFormats.formatDuration(status.todayRecordedMs)} · 待上传 ${status.pendingUploads} 段",
+      )
+      .setOngoing(true)
+      .setOnlyAlertOnce(true)
+      .setShowWhen(false)
+      .setCategory(Notification.CATEGORY_SERVICE)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setContentIntent(contentIntent)
+      .addAction(
+        Notification.Action.Builder(
+          Icon.createWithResource(this, R.drawable.ic_notification),
+          "停止",
+          stopIntent,
+        ).build(),
+      )
+    if (Build.VERSION.SDK_INT < 26) {
+      @Suppress("DEPRECATION")
+      builder.setPriority(Notification.PRIORITY_LOW)
+    }
+    return builder.build()
+  }
+}

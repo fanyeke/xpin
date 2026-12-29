@@ -1,0 +1,81 @@
+package com.xpin.recording
+
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import java.io.File
+import java.io.IOException
+import java.util.TimeZone
+
+enum class UploadOutcome {
+  SUCCESS,
+  RETRYABLE_FAILURE,
+  TERMINAL_FAILURE,
+  NOT_CONFIGURED,
+}
+
+data class UploadMeta(
+  val deviceId: String,
+  val segmentId: String,
+  val startedAtMs: Long,
+  val durationMs: Long,
+  val prevGapMs: Long?,
+  val interruptionBefore: InterruptionBefore,
+  val sampleRateHz: Int = 16_000,
+  val format: String = "wav",
+  val trigger: String = "continuous",
+)
+
+/**
+ * `PUT /v1/segments/{segmentId}` with the v0.1.1 metadata headers and the WAV file as body.
+ * 2xx and 409 mean delivered (idempotent retry); 401 is terminal; everything else retries.
+ */
+class SegmentUploader(
+  private val serverUrlProvider: () -> String,
+  private val tokenProvider: () -> String,
+  private val timeZone: TimeZone = TimeZone.getDefault(),
+  private val client: OkHttpClient = OkHttpClient(),
+) {
+  fun upload(wavFile: File, meta: UploadMeta): UploadOutcome {
+    val base = ServerUrl.normalize(serverUrlProvider())
+    if (base.isEmpty()) return UploadOutcome.NOT_CONFIGURED
+    val baseUrl = base.toHttpUrlOrNull() ?: return UploadOutcome.NOT_CONFIGURED
+    val url = baseUrl.newBuilder()
+      .addPathSegment("v1")
+      .addPathSegment("segments")
+      .addPathSegment(meta.segmentId)
+      .build()
+
+    val builder = Request.Builder()
+      .url(url)
+      .put(wavFile.asRequestBody(CONTENT_TYPE.toMediaType()))
+      .header("Authorization", "Bearer ${tokenProvider()}")
+      .header("X-Xpin-Device-Id", meta.deviceId)
+      .header("X-Xpin-Started-At", TimeFormats.iso8601(meta.startedAtMs, timeZone))
+      .header("X-Xpin-Duration-Ms", meta.durationMs.toString())
+      .header("X-Xpin-Format", meta.format)
+      .header("X-Xpin-Sample-Rate", meta.sampleRateHz.toString())
+      .header("X-Xpin-Trigger", meta.trigger)
+      .header("X-Xpin-Interruption-Before", meta.interruptionBefore.wire)
+    meta.prevGapMs?.let { builder.header("X-Xpin-Prev-Gap-Ms", it.toString()) }
+
+    return try {
+      client.newCall(builder.build()).execute().use { response ->
+        when {
+          response.isSuccessful -> UploadOutcome.SUCCESS
+          response.code == 409 -> UploadOutcome.SUCCESS
+          response.code == 401 -> UploadOutcome.TERMINAL_FAILURE
+          else -> UploadOutcome.RETRYABLE_FAILURE
+        }
+      }
+    } catch (e: IOException) {
+      UploadOutcome.RETRYABLE_FAILURE
+    }
+  }
+
+  private companion object {
+    const val CONTENT_TYPE = "audio/wav"
+  }
+}
