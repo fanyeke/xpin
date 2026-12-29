@@ -62,6 +62,8 @@ export type RetentionPlan = {
 };
 
 export type RetentionService = {
+  /** What a run right now would do, without touching anything. */
+  preview(): RetentionPlan;
   run(): RetentionResult;
 };
 
@@ -204,5 +206,5 @@ export function createRetention(deps: RetentionDeps): RetentionService {
     remove,
   };
 
-  return { run };
+  return { preview: (): RetentionPlan => plan(now()), run };
 }

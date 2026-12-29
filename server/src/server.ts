@@ -18,6 +18,7 @@ import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { dayAudioBytes } from './storage.ts';
 import { serverVersion } from './version.ts';
 import { renderAdminPage } from './web/admin-page.ts';
+import type { RetentionService } from './retention.ts';
 import { renderAsrPage } from './web/asr-page.ts';
 import { renderPairPage } from './web/pair-page.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
@@ -35,6 +36,11 @@ export type ServerDeps = {
    * no comparison: the dashboard still renders stored lines, only POST /admin/asr/compare is closed.
    */
   quality?: { left: AsrProvider; right: AsrProvider };
+  /**
+   * Retention policy (docs/04 §9.3). Absent in servers that were not given one: the admin page then
+   * shows no retention controls and the retention endpoints answer 503.
+   */
+  retention?: RetentionService;
   now?: () => Date;
   /** Called after an upload lands so the caller can wake the transcription queue. */
   onSegmentStored?: (record: SegmentRecord) => void;
@@ -449,6 +455,29 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       sendHtml(res, method, renderAdminPage({ days }));
       return;
     }
+
+    // --- v0.1.8: retention preview and manual run (docs/04 §9.3) ---
+    if (method === 'GET' && parts[0] === 'admin' && parts[1] === 'retention' && parts.length === 3 && parts[2] === 'preview') {
+      const retention = deps.retention;
+      if (retention === undefined) {
+        sendJson(res, 503, { error: 'retention_not_configured' });
+        return;
+      }
+      sendJson(res, 200, retention.preview());
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'retention' && parts.length === 3 && parts[2] === 'run') {
+      const retention = deps.retention;
+      if (retention === undefined) {
+        sendJson(res, 503, { error: 'retention_not_configured' });
+        return;
+      }
+      // Synchronous on purpose: the admin page reloads with the result in hand (docs/04 §9.3).
+      sendJson(res, 200, retention.run());
+      return;
+    }
+    // --- end v0.1.8 retention routes ---
 
     // --- v0.1.3: transcription quality dashboard (docs/04 §6.7) ---
     if ((method === 'GET' || method === 'HEAD') && parts.length === 2 && parts[0] === 'admin' && parts[1] === 'asr') {

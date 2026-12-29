@@ -23,6 +23,10 @@ const PURGE_OLDER = '2026-11-01';
 const EDGE = '2026-12-01';
 const FRESH = '2026-12-20';
 const STARRED = '2026-10-15';
+/** 366 days old: past the transcript window, so the whole day goes. */
+const ANCIENT = '2025-12-30';
+/** Exactly 365 days old: still inside the transcript window. */
+const TRANSCRIPT_EDGE = '2025-12-31';
 
 let dataDir: string;
 let db: XpinDb;
@@ -83,7 +87,6 @@ beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'xpin-retention-'));
   db = openDb(join(dataDir, 'db', 'xpin.sqlite'));
   log = createLogger({ dir: join(dataDir, 'logs'), now: () => NOW });
-  const pairing = createPairing({ configPath: join(dataDir, 'config.json'), now: () => NOW });
   retention = createRetention({
     dataDir,
     db,
@@ -93,18 +96,24 @@ beforeEach(async () => {
     runAt: '03:30',
     now: () => NOW,
   });
+  await boot({ withRetention: true });
+});
+
+async function boot(options: { withRetention: boolean }): Promise<void> {
+  const pairing = createPairing({ configPath: join(dataDir, 'config.json'), now: () => NOW });
   server = await startServer({
     dataDir,
     db,
     log,
     pairing,
     auth: { token: pairing.token(), skip: true, lan: false },
+    ...(options.withRetention ? { retention } : {}),
     transcode: async () => {
       throw new Error('retention never transcodes');
     },
     now: () => NOW,
   });
-});
+}
 
 afterEach(async () => {
   await server.close();
@@ -230,11 +239,6 @@ describe('audio retention (docs/04 §9.3)', () => {
 });
 
 describe('transcript retention (docs/04 §9.3)', () => {
-  /** 366 days old: past the transcript window, so the whole day goes. */
-  const ANCIENT = '2025-12-30';
-  /** Exactly 365 days old: still inside the transcript window. */
-  const TRANSCRIPT_EDGE = '2025-12-31';
-
   it('deletes whole days past the transcript window and only purges audio inside it', async () => {
     const bytesAncient = seedDay(ANCIENT);
     seedDay(TRANSCRIPT_EDGE);
@@ -284,5 +288,83 @@ describe('transcript retention (docs/04 §9.3)', () => {
     const deleted = logLines().find((line) => line.event === 'day.deleted');
     expect(deleted?.source).toBe('retention');
     expect(deleted?.day).toBe(ANCIENT);
+  });
+});
+
+describe('retention endpoints on the admin page side (docs/04 §8.4, §9.3)', () => {
+  it('previews what a run would do without touching a byte', async () => {
+    const bytesOld = seedDay(PURGE_OLD);
+    seedDay(ANCIENT);
+    seedDay(EDGE);
+    seedDay(STARRED, { starred: true });
+
+    const response = await fetch(`${server.url}/admin/retention/preview`);
+    const body = (await response.json()) as {
+      today: string;
+      audioDays: number;
+      transcriptDays: number;
+      audioPurge: { day: string; bytes: number; segments: number }[];
+      dayDelete: { day: string; segments: number; utterances: number }[];
+      starred: string[];
+      errors: string[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(body.today).toBe(TODAY);
+    expect(body.audioDays).toBe(AUDIO_DAYS);
+    expect(body.transcriptDays).toBe(TRANSCRIPT_DAYS);
+    expect(body.audioPurge).toEqual([{ day: PURGE_OLD, bytes: bytesOld, segments: 2 }]);
+    expect(body.dayDelete).toEqual([{ day: ANCIENT, bytes: expect.any(Number), segments: 2, utterances: 2, cards: 0 }]);
+    expect(body.starred).toEqual([STARRED]);
+    expect(body.errors).toEqual([]);
+
+    // A preview is a read: every segment is still transcribed and the audio is still there.
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(true);
+    expect(db.listDaySegments(PURGE_OLD).every((record) => record.state === 'transcribed')).toBe(true);
+    expect(db.listDaySegments(ANCIENT)).toHaveLength(2);
+  });
+
+  it('runs the clean synchronously at POST /admin/retention/run and reports what it did', async () => {
+    const bytesOld = seedDay(PURGE_OLD);
+    seedDay(ANCIENT);
+
+    const response = await fetch(`${server.url}/admin/retention/run`, { method: 'POST' });
+    const body = (await response.json()) as {
+      today: string;
+      purgedAudio: { day: string; bytes: number }[];
+      deletedDays: string[];
+      bytesFreed: number;
+      errors: string[];
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.today).toBe(TODAY);
+    expect(body.deletedDays).toEqual([ANCIENT]);
+    expect(body.purgedAudio.map((plan) => plan.day)).toEqual([PURGE_OLD]);
+    expect(body.purgedAudio[0]?.bytes).toBe(bytesOld);
+    expect(body.bytesFreed).toBeGreaterThan(bytesOld);
+    expect(body.errors).toEqual([]);
+
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(false);
+    expect(db.listDaySegments(PURGE_OLD).map((record) => record.state)).toEqual(['purged', 'purged']);
+    expect(db.listDaySegments(ANCIENT)).toEqual([]);
+
+    const after = (await fetch(`${server.url}/admin/retention/preview`).then((r) => r.json())) as {
+      audioPurge: unknown[];
+      dayDelete: unknown[];
+    };
+    expect(after.audioPurge).toEqual([]);
+    expect(after.dayDelete).toEqual([]);
+  });
+
+  it('answers 503 for both endpoints when the server was built without a retention service', async () => {
+    await server.close();
+    await boot({ withRetention: false });
+
+    expect((await fetch(`${server.url}/admin/retention/preview`)).status).toBe(503);
+    const run = await fetch(`${server.url}/admin/retention/run`, { method: 'POST' });
+    expect(run.status).toBe(503);
+    expect(await run.json()).toEqual({ error: 'retention_not_configured' });
   });
 });
