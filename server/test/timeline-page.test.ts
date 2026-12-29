@@ -111,6 +111,18 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
     expect(html).not.toContain('data-segment=');
   });
 
+  it('lets the browser fetch audio metadata up front, so the first click can seek and play', () => {
+    // Checked in a real browser: with preload="none" the element stays at readyState 0 and the
+    // loadedmetadata handler never fires, so clicking a line only marked it without playing.
+    const html = renderTimelinePage({
+      days,
+      timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]),
+      inboxPath: '/srv/xpin/data/inbox',
+    });
+
+    expect(html).toContain('<audio id="player" preload="metadata">');
+  });
+
   it('uses the paper and ink tokens from the design system', () => {
     const html = renderTimelinePage({
       days,
