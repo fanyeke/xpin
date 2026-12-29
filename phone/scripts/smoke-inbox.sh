@@ -14,7 +14,8 @@ export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 
-PORT="${XPIN_MOCK_PORT:-8790}"
+# Own ports: other checkouts on this Mac run their own smoke on 8790 / 8081 at the same time.
+PORT="${XPIN_MOCK_PORT:-8791}"
 # Own Metro port: another checkout on this Mac may already be serving 8081. The device still asks
 # for 8081, so adb reverse forwards it to ours.
 METRO_PORT="${XPIN_SMOKE_METRO_PORT:-8085}"
