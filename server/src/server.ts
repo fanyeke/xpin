@@ -458,8 +458,8 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
 
     if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'days' && parts[3] === 'timeline' && parts.length === 4) {
-      const day = decodeURIComponent(parts[2]!);
-      if (!DAY_PATTERN.test(day)) {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
         sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
         return;
       }
@@ -477,7 +477,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
 
     if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'audio' && parts.length === 3) {
-      handleAudio(req, res, decodeURIComponent(parts[2]!));
+      // A malformed escape is an id that cannot name a segment, not a server error (H9).
+      const segmentId = decodePart(parts[2]!);
+      if (segmentId === undefined) {
+        sendJson(res, 400, { error: 'invalid_segment_id' });
+        return;
+      }
+      handleAudio(req, res, segmentId);
       return;
     }
 
