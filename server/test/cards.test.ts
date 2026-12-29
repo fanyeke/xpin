@@ -37,9 +37,16 @@ function context(): {
   events: ReturnType<typeof parseEvents>['events'];
   alias: Map<string, string>;
   segments: Map<string, TimelineSegment>;
+  utterances: Map<string, { segmentId: string; offsetMs: number }>;
 } {
   const { events, alias } = parseEvents(RAW_EVENTS, { day: DAY, segments });
-  return { day: DAY, events, alias, segments };
+  return {
+    day: DAY,
+    events,
+    alias,
+    segments,
+    utterances: new Map([['seg-1-u1', { segmentId: 'inbox-talk-1111aaaa', offsetMs: 8000 }]]),
+  };
 }
 
 describe('template names (docs/04 §7.4: Agent may compose and name new templates)', () => {
@@ -174,6 +181,25 @@ describe('card shape (docs/04 §3 Card)', () => {
   it('accepts the day-qualified event id as well as the raw one', () => {
     const result = parseGenerationCards({ cards: [{ ...base, eventIds: ['ev-2026-12-29-1'] }] }, context());
     expect(result.cards[0]!.eventIds).toEqual(['ev-2026-12-29-1']);
+  });
+
+  it('resolves evidence that cites a sentence, or an utterance id in the segmentId field', () => {
+    // Observed on a real reply: the card stage never sees the timeline, so the model wrote an
+    // utterance id into segmentId. The sentence knows its own segment and offset.
+    const context_ = context();
+    const byUtterance = parseGenerationCards({ cards: [{ ...base, evidence: [{ utteranceId: 'seg-1-u1' }] }] }, context_);
+    expect(byUtterance.cards[0]!.evidence).toEqual([
+      {
+        start: '2026-12-29T06:02:08.000Z',
+        end: '2026-12-29T06:02:23.000Z',
+        segmentId: 'inbox-talk-1111aaaa',
+        offsetMs: 8000,
+      },
+    ]);
+
+    const bySegmentField = parseGenerationCards({ cards: [{ ...base, evidence: [{ segmentId: 'seg-1-u1', offsetMs: 0 }] }] }, context_);
+    expect(bySegmentField.cards[0]!.evidence[0]!.offsetMs).toBe(8000);
+    expect(bySegmentField.cards[0]!.evidence[0]!.segmentId).toBe('inbox-talk-1111aaaa');
   });
 
   it('clamps an evidence offset past the end of the segment, keeping a playable window', () => {

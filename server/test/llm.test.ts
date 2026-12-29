@@ -212,4 +212,14 @@ describe('extractJson (tolerating fenced and chatty replies)', () => {
   it('throws when the json is cut off', () => {
     expect(() => extractJson('{"a":1,')).toThrow(/json/i);
   });
+
+  it('repairs an inner double quote the model left unescaped', () => {
+    // Observed on a real reply: Chinese quoting slipped into ASCII quotes inside a json string.
+    const text = '{"events":[{"title":"外放朗读维基百科"汉字"条目","what":"一路朗读全文"}]}';
+    expect(extractJson(text)).toEqual({ events: [{ title: '外放朗读维基百科"汉字"条目', what: '一路朗读全文' }] });
+  });
+
+  it('still reads a clean reply that merely contains quotes in prose', () => {
+    expect(extractJson('{"title":"他说 \\"好\\" 然后走了"}')).toEqual({ title: '他说 "好" 然后走了' });
+  });
 });

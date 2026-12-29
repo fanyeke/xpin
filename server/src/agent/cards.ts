@@ -63,12 +63,17 @@ export type EventContext = {
   utteranceIds?: Set<string>;
 };
 
+/** Where an utterance sits on the timeline; lets a card cite a sentence instead of a segment. */
+export type UtteranceLocation = { segmentId: string; offsetMs: number };
+
 export type CardContext = {
   day: string;
   events: AgentEvent[];
   /** Raw event id the model used -> our day-qualified id. */
   alias: Map<string, string>;
   segments: Map<string, TimelineSegment>;
+  /** Utterance id -> its segment and offset, so citations by sentence still resolve to audio. */
+  utterances?: Map<string, UtteranceLocation>;
 };
 
 export type DroppedCard = { index: number; reason: string };
@@ -178,32 +183,52 @@ function asStringOrArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function parseEvidence(raw: unknown, segments: Map<string, TimelineSegment>): Evidence[] {
+function locateEvidence(
+  item: Record<string, unknown>,
+  segments: Map<string, TimelineSegment>,
+  utterances: Map<string, UtteranceLocation>,
+): { segment: TimelineSegment; offsetMs: number } | undefined {
+  const direct = segments.get(asText(item.segmentId));
+  if (direct !== undefined) {
+    return { segment: direct, offsetMs: clampOffset(asNumber(item.offsetMs) ?? 0, direct.durationMs) };
+  }
+  // The card stage only sees events, so a model that was handed utterance ids sometimes writes one
+  // into segmentId. A cited sentence knows its own segment and offset, so accept it as a citation.
+  const namedUtterance = asText(item.utteranceId);
+  const cited = utterances.get(namedUtterance === '' ? asText(item.segmentId) : namedUtterance);
+  if (cited === undefined) return undefined;
+  const segment = segments.get(cited.segmentId);
+  if (segment === undefined) return undefined;
+  return { segment, offsetMs: clampOffset(cited.offsetMs, segment.durationMs) };
+}
+
+function parseEvidence(
+  raw: unknown,
+  segments: Map<string, TimelineSegment>,
+  utterances: Map<string, UtteranceLocation>,
+): Evidence[] {
   const evidence: Evidence[] = [];
   const seen = new Set<string>();
 
   for (const entry of Array.isArray(raw) ? raw : []) {
     const item = asObject(entry);
     if (item === undefined) continue;
-    const segmentId = asText(item.segmentId);
-    const segment = segments.get(segmentId);
-    if (segment === undefined) continue;
-    const offset = asNumber(item.offsetMs);
-    if (offset === undefined) continue;
+    const located = locateEvidence(item, segments, utterances);
+    if (located === undefined) continue;
 
-    const offsetMs = clampOffset(offset, segment.durationMs);
-    const key = `${segmentId}@${offsetMs}`;
+    const offsetMs = located.offsetMs;
+    const key = `${located.segment.id}@${offsetMs}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const startMs = Date.parse(segment.startedAt) + offsetMs;
-    const endMs = startMs + readWindow(item, segment, offsetMs);
+    const startMs = Date.parse(located.segment.startedAt) + offsetMs;
+    const endMs = startMs + readWindow(item, located.segment, offsetMs);
     const quote = asText(item.quote);
 
     evidence.push({
       start: iso(startMs),
       end: iso(endMs),
-      segmentId,
+      segmentId: located.segment.id,
       offsetMs,
       ...(quote === '' ? {} : { quote: truncate(quote, MAX_QUOTE_CHARS) }),
     });
@@ -265,7 +290,7 @@ export function parseGenerationCards(raw: unknown, context: CardContext): { card
       continue;
     }
 
-    const evidence = parseEvidence(item.evidence, context.segments);
+    const evidence = parseEvidence(item.evidence, context.segments, context.utterances ?? new Map());
     if (evidence.length === 0) {
       fail('no_evidence');
       continue;

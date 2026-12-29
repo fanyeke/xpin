@@ -15,7 +15,7 @@ export type LlmConfig = {
   maxRetries: number;
 };
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_MAX_RETRIES = 3;
 const PARENT_LOOKUPS = 2;
 

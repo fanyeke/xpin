@@ -39,7 +39,7 @@ export type LlmClientOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_DELAY_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
@@ -220,9 +220,43 @@ function matchBracket(text: string, start: number): number {
   return -1;
 }
 
+/** A quote inside a string value only closes it when a structural character follows; else it is text. */
+function repairUnescapedQuotes(text: string): string {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]!;
+    if (inString && char === '\\') {
+      out += char + (text[i + 1] ?? '');
+      i += 1;
+      continue;
+    }
+    if (char !== '"') {
+      out += char;
+      continue;
+    }
+    if (!inString) {
+      inString = true;
+      out += char;
+      continue;
+    }
+    let next = i + 1;
+    while (next < text.length && /\s/.test(text[next]!)) next += 1;
+    const after = text[next];
+    if (after === undefined || after === ',' || after === '}' || after === ']' || after === ':') {
+      inString = false;
+      out += char;
+      continue;
+    }
+    out += '\\"';
+  }
+  return out;
+}
+
 /**
- * Reads the JSON the model meant, even when it wrapped it in ```json fences or a sentence of prose.
- * A reply with no readable JSON is an error: guessing would silently corrupt a day's cards.
+ * Reads the JSON the model meant, even when it wrapped it in ```json fences, added a sentence of
+ * prose, or left an inner double quote unescaped. A reply with no readable JSON is an error:
+ * guessing would silently corrupt a day's cards.
  */
 export function extractJson(text: string): unknown {
   const candidates: string[] = [];
@@ -237,6 +271,7 @@ export function extractJson(text: string): unknown {
     const end = matchBracket(trimmed, start);
     if (end !== -1) candidates.push(trimmed.slice(start, end + 1));
   }
+  candidates.push(...candidates.map(repairUnescapedQuotes));
 
   for (const candidate of candidates) {
     if (candidate === '') continue;

@@ -46,7 +46,8 @@ export const SUMMARY_SYSTEM = `你是 xpin 的小时摘要器。输入是一天�
 export const CARD_SYSTEM = `你是 xpin 的卡片写手。输入是今天抽出的事件（JSON），产出早上给本人看的复盘卡片。
 
 只基于给出的事件写：不编造，没有证据的话不写；不诊断情绪、压力或健康；不说教、不写套话。
-每张卡片必须带 eventIds（输入的某个事件 id）和 evidence（听哪段原音，segmentId 和 offsetMs 从事件里抄）。
+每张卡片必须带 eventIds（输入的某个事件 id）和 evidence（听哪段原音）。每条 evidence 的 segmentId 和
+offsetMs 直接抄对应事件 clips 里的值，不要自己编；没有 clips 的事件不要写成卡片。
 
 ${CARD_TEMPLATES}
 
@@ -117,9 +118,14 @@ export function buildHourlySummaryMessages(input: { day: string; hours: HourBuck
   ];
 }
 
+export type CardEventInput = AgentEvent & {
+  /** Real clips of the event: segment id and offset the card may copy into its evidence. */
+  clips?: Array<{ segmentId: string; offsetMs: number; quote?: string }>;
+};
+
 export function buildCardsMessages(input: {
   day: string;
-  events: AgentEvent[];
+  events: CardEventInput[];
   summaries: HourSummary[];
   memory: string;
 }): Array<{ role: 'system' | 'user'; content: string }> {

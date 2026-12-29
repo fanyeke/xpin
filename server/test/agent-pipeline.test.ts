@@ -211,6 +211,17 @@ describe('card pipeline (docs/04 §7.x.2 two calls: extract, then write cards)',
     expect(text).toContain('classes');
   });
 
+  it('hands the card stage the real clips each event can cite', async () => {
+    seedDay();
+    const { llm, calls } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);
+    await pipeline(llm).generate(DAY);
+
+    const cards = promptText(calls[1]!);
+    expect(cards).toContain('"clips"');
+    expect(cards).toContain('"segmentId": "seg-1"');
+    expect(cards).toContain('"offsetMs": 8000');
+  });
+
   it('writes the cards it parsed, sanitised, with evidence and event ids', async () => {
     seedDay();
     const { llm } = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }]);

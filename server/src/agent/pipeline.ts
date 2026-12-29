@@ -164,14 +164,26 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
         });
         if (extracted.events.length === 0) deps.log.warn('agent.no_events', { day, runId });
 
+        const utteranceById = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs, text: utterance.text }]));
+        const utteranceLocations = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs }]));
+        // The card stage never sees the timeline, so each event carries the clips it can cite.
+        const eventsForPrompt = extracted.events.map((event) => ({
+          ...event,
+          clips: event.evidenceUtteranceIds
+            .map((utteranceId) => utteranceById.get(utteranceId))
+            .filter((found): found is { segmentId: string; offsetMs: number; text: string } => found !== undefined)
+            .slice(0, 3)
+            .map((found) => ({ segmentId: found.segmentId, offsetMs: found.offsetMs, quote: found.text })),
+        }));
+
         const generated = parseGenerationCards(
           extractJson(
             await ask(
               'cards',
-              buildCardsMessages({ day, events: extracted.events, summaries, memory }),
+              buildCardsMessages({ day, events: eventsForPrompt, summaries, memory }),
             ),
           ),
-          { day, events: extracted.events, alias: extracted.alias, segments: segmentMap },
+          { day, events: extracted.events, alias: extracted.alias, segments: segmentMap, utterances: utteranceLocations },
         );
 
         const createdAt = now().toISOString();

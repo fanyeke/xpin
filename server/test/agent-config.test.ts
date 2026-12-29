@@ -64,7 +64,7 @@ describe('agent config (model gateway from the local env file)', () => {
       baseUrl: 'https://gateway.example/v1',
       apiKey: 'sk-test',
       model: 'group/cheap-models',
-      timeoutMs: 60_000,
+      timeoutMs: 180_000,
       maxRetries: 3,
     });
   });
