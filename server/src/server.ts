@@ -224,6 +224,17 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     ...(deps.now === undefined ? {} : { now: deps.now }),
   };
 
+  /** A page form body; an oversized body is a client error and the caller stops handling the request. */
+  const readForm = async (req: IncomingMessage, res: ServerResponse): Promise<URLSearchParams | undefined> => {
+    try {
+      return new URLSearchParams(await readBodyText(req));
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      sendJson(res, error.status, { error: error.message });
+      return undefined;
+    }
+  };
+
   const handleAudio = (req: IncomingMessage, res: ServerResponse, segmentId: string): void => {
     const segment = deps.db.getSegment(segmentId);
     if (segment === undefined) {
@@ -452,9 +463,67 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         ...summary,
         bytes: dayAudioBytes(deps.dataDir, summary.day),
       }));
-      sendHtml(res, method, renderAdminPage({ days }));
+      const retention =
+        deps.retention === undefined
+          ? undefined
+          : {
+              audioDays: deps.retention.policy.audioDays,
+              transcriptDays: deps.retention.policy.transcriptDays,
+              runAt: deps.retention.policy.runAt,
+              preview: deps.retention.preview(),
+            };
+      sendHtml(res, method, renderAdminPage({ days, ...(retention === undefined ? {} : { retention }) }));
       return;
     }
+
+    // --- v0.1.8: admin page star toggle and day delete (docs/04 §8.4) ---
+    if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'days' && parts.length === 4 && parts[3] === 'star') {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const form = await readForm(req, res);
+      if (form === undefined) return;
+      if (deps.db.listDaySegments(day).length === 0) {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      const starred = form.get('starred') === '1';
+      deps.db.setDayStarred(day, starred);
+      deps.log.info(starred ? 'day.starred' : 'day.unstarred', { day, source: 'admin' });
+      res.writeHead(303, { location: '/admin' });
+      res.end();
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'days' && parts.length === 4 && parts[3] === 'delete') {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const form = await readForm(req, res);
+      if (form === undefined) return;
+      // Second confirmation (docs/04 §8.4): the typed day has to match the row being deleted.
+      if ((form.get('confirmDay') ?? '').trim() !== day) {
+        sendJson(res, 400, { error: 'confirm_mismatch', day, detail: 'type the day into confirmDay to delete it' });
+        return;
+      }
+      const outcome = deleteDay(deleteDeps, day, { source: 'admin', force: form.get('force') === '1' });
+      if (outcome.status === 'not_found') {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      if (outcome.status === 'starred') {
+        sendJson(res, 409, { error: 'day_starred', day, detail: 'unstar the day first' });
+        return;
+      }
+      res.writeHead(303, { location: '/admin' });
+      res.end();
+      return;
+    }
+    // --- end v0.1.8 admin day routes ---
 
     // --- v0.1.8: retention preview and manual run (docs/04 §9.3) ---
     if (method === 'GET' && parts[0] === 'admin' && parts[1] === 'retention' && parts.length === 3 && parts[2] === 'preview') {
@@ -509,14 +578,8 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
 
     if (method === 'POST' && parts.length === 3 && parts[0] === 'admin' && parts[1] === 'asr' && parts[2] === 'judge') {
-      let form: URLSearchParams;
-      try {
-        form = new URLSearchParams(await readBodyText(req));
-      } catch (error) {
-        if (!(error instanceof HttpError)) throw error;
-        sendJson(res, error.status, { error: error.message });
-        return;
-      }
+      const form = await readForm(req, res);
+      if (form === undefined) return;
       const day = form.get('day') ?? '';
       const segmentId = form.get('segmentId') ?? '';
       const offsetMs = Number(form.get('offsetMs') ?? '');

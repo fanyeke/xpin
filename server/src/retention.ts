@@ -62,6 +62,8 @@ export type RetentionPlan = {
 };
 
 export type RetentionService = {
+  /** The windows and the run time this service was built with, for the admin page (docs/04 §8.4). */
+  policy: { audioDays: number; transcriptDays: number; runAt: string };
   /** What a run right now would do, without touching anything. */
   preview(): RetentionPlan;
   run(): RetentionResult;
@@ -241,6 +243,8 @@ export function createRetention(deps: RetentionDeps): RetentionService {
   }
 
   return {
+    policy: { audioDays: deps.audioDays, transcriptDays: deps.transcriptDays, runAt: deps.runAt },
+
     preview: (): RetentionPlan => plan(now()),
     run,
     tick,
