@@ -1,11 +1,18 @@
 import type {AudioState} from '../src/inbox/player';
 import type {RecorderBridge} from '../src/recorder/native';
 import type {
+  DeviceProfile,
+  KeepAliveStatus,
   PermissionStatus,
   RecorderSettings,
   RecorderStatus,
+  SelfCheckSnapshot,
 } from '../src/recorder/types';
-import {INITIAL_STATUS} from '../src/recorder/types';
+import {
+  INITIAL_DEVICE_PROFILE,
+  INITIAL_KEEP_ALIVE,
+  INITIAL_STATUS,
+} from '../src/recorder/types';
 
 export function statusOf(over: Partial<RecorderStatus> = {}): RecorderStatus {
   return {...INITIAL_STATUS, ...over};
@@ -21,6 +28,34 @@ export function perms(over: Partial<PermissionStatus> = {}): PermissionStatus {
   };
 }
 
+export function deviceOf(over: Partial<DeviceProfile> = {}): DeviceProfile {
+  return {...INITIAL_DEVICE_PROFILE, ...over};
+}
+
+export function selfCheckOf(
+  over: Partial<SelfCheckSnapshot> = {},
+): SelfCheckSnapshot {
+  return {
+    hasResult: true,
+    ts: new Date(2026, 11, 30, 7, 12, 0).getTime(),
+    ok: true,
+    passed: 5,
+    total: 5,
+    checks: [
+      {name: 'service', passed: true},
+      {name: 'notification', passed: true},
+      {name: 'battery_optimization', passed: true},
+      {name: 'recent_segment', passed: true},
+      {name: 'battery', passed: true},
+    ],
+    ...over,
+  };
+}
+
+export function keepAliveOf(over: Partial<KeepAliveStatus> = {}): KeepAliveStatus {
+  return {...INITIAL_KEEP_ALIVE, ...over};
+}
+
 export type FakeBridge = jest.Mocked<RecorderBridge> & {
   emitStatus(status: RecorderStatus): void;
   setPermissions(next: PermissionStatus): void;
@@ -31,10 +66,18 @@ export function makeFakeBridge(
     status?: RecorderStatus;
     permissions?: PermissionStatus;
     settings?: RecorderSettings;
+    device?: DeviceProfile;
+    keepAlive?: KeepAliveStatus;
+    guideProgress?: Record<string, string[]>;
   } = {},
 ): FakeBridge {
   let status = options.status ?? INITIAL_STATUS;
   let permissions = options.permissions ?? perms();
+  const device = options.device ?? deviceOf();
+  const keepAlive = options.keepAlive ?? INITIAL_KEEP_ALIVE;
+  const guideProgress = new Map<string, string[]>(
+    Object.entries(options.guideProgress ?? {}),
+  );
   let settings = options.settings ?? {
     serverUrl: '',
     token: '',
@@ -89,6 +132,24 @@ export function makeFakeBridge(
     pause: jest.fn(async () => {}),
     resume: jest.fn(async () => {}),
     stop: jest.fn(async () => {}),
+    getDeviceProfile: jest.fn(async () => device),
+    getGuideProgress: jest.fn(async (brandId: string) => [
+      ...(guideProgress.get(brandId) ?? []),
+    ]),
+    setGuideStepDone: jest.fn(
+      async (brandId: string, stepId: string, done: boolean) => {
+        const current = new Set(guideProgress.get(brandId) ?? []);
+        if (done) {
+          current.add(stepId);
+        } else {
+          current.delete(stepId);
+        }
+        guideProgress.set(brandId, [...current]);
+      },
+    ),
+    openGuideStepIntent: jest.fn(async (_brandId: string, _stepId: string) => true),
+    getKeepAliveStatus: jest.fn(async () => keepAlive),
+    runSelfCheckNow: jest.fn(async () => keepAlive),
     onStatus: jest.fn((listener: (status: RecorderStatus) => void) => {
       listeners.add(listener);
       return () => {

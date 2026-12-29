@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- POST /v1/health after a reboot, and the "tap start" prompt it triggers. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The battery step of the keep-alive guide asks for the Doze allowlist directly. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
       android:name=".MainApplication"
@@ -34,5 +38,14 @@
         android:exported="false"
         android:foregroundServiceType="microphone"
         android:stopWithTask="false" />
+      <!-- BOOT_COMPLETED only posts a notification: Android 14+ forbids starting the
+           microphone foreground service from a boot broadcast. -->
+      <receiver
+        android:name=".recording.BootReceiver"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.intent.action.BOOT_COMPLETED" />
+        </intent-filter>
+      </receiver>
     </application>
 </manifest>

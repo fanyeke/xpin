@@ -7,19 +7,23 @@ import {createNativePlayer, unavailablePlayer} from '../inbox/player';
 import type {ThemeIndex, ThemeManifest} from '../inbox/themeVars';
 import {getNativeBridge} from './native';
 import type {RecorderBridge} from './native';
+import {GuideScreen} from '../keepalive/screens/GuideScreen';
+import {guideFor} from '../keepalive/guide';
 import {HomeScreen} from './screens/HomeScreen';
 import {PairingScreen} from './screens/PairingScreen';
 import {PermissionsScreen} from './screens/PermissionsScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
-import {INITIAL_STATUS} from './types';
+import {INITIAL_KEEP_ALIVE, INITIAL_STATUS} from './types';
 import type {
+  DeviceProfile,
+  KeepAliveStatus,
   PairOutcome,
   PermissionStatus,
   RecorderSettings,
   RecorderStatus,
 } from './types';
 
-type Screen = 'home' | 'permissions' | 'settings' | 'pairing' | 'inbox';
+type Screen = 'home' | 'permissions' | 'settings' | 'pairing' | 'inbox' | 'keepalive';
 
 const PAIRING_CODE = /^[0-9]{6}$/;
 
@@ -43,6 +47,9 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
   const [pairingOutcome, setPairingOutcome] = useState<PairOutcome | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [device, setDevice] = useState<DeviceProfile | null>(null);
+  const [guideDone, setGuideDone] = useState<string[]>([]);
+  const [keepAlive, setKeepAlive] = useState<KeepAliveStatus>(INITIAL_KEEP_ALIVE);
 
   const inboxClient = useMemo(() => {
     if (!settings || settings.serverUrl.trim() === '') return null;
@@ -99,6 +106,27 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     }
   }, [activeBridge]);
 
+  const brand = useMemo(() => guideFor(device?.brandId ?? ''), [device]);
+
+  const refreshDevice = useCallback(async () => {
+    try {
+      const profile = await activeBridge.getDeviceProfile();
+      setDevice(profile);
+      const guide = guideFor(profile.brandId);
+      setGuideDone(guide ? await activeBridge.getGuideProgress(guide.id) : []);
+    } catch {
+      setDevice(null);
+    }
+  }, [activeBridge]);
+
+  const refreshKeepAlive = useCallback(async () => {
+    try {
+      setKeepAlive(await activeBridge.getKeepAliveStatus());
+    } catch {
+      // Keep the last snapshot; the next self-check refreshes it.
+    }
+  }, [activeBridge]);
+
   useEffect(() => {
     if (inboxClient === null) {
       setThemes(null);
@@ -149,11 +177,20 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     refreshStatus();
     refreshPermissions();
     refreshSettings();
+    refreshDevice();
+    refreshKeepAlive();
     const unsubscribe = activeBridge.onStatus(next => setStatus(next));
     return () => {
       unsubscribe();
     };
-  }, [activeBridge, refreshStatus, refreshPermissions, refreshSettings]);
+  }, [
+    activeBridge,
+    refreshStatus,
+    refreshPermissions,
+    refreshSettings,
+    refreshDevice,
+    refreshKeepAlive,
+  ]);
 
   const run = useCallback(
     async (label: string, action: () => Promise<void>) => {
@@ -243,6 +280,46 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     [activeBridge, refreshSettings],
   );
 
+  const handleToggleGuideStep = useCallback(
+    async (stepId: string, done: boolean) => {
+      if (!brand) {
+        return;
+      }
+      try {
+        await activeBridge.setGuideStepDone(brand.id, stepId, done);
+        setGuideDone(await activeBridge.getGuideProgress(brand.id));
+      } catch (e) {
+        setError(`记录保活步骤失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [activeBridge, brand],
+  );
+
+  const handleOpenGuideStep = useCallback(
+    async (stepId: string) => {
+      if (!brand) {
+        return;
+      }
+      try {
+        await activeBridge.openGuideStepIntent(brand.id, stepId);
+      } catch (e) {
+        setError(`打开设置失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    [activeBridge, brand],
+  );
+
+  const handleRunSelfCheck = useCallback(async () => {
+    setError(null);
+    try {
+      setKeepAlive(await activeBridge.runSelfCheckNow());
+    } catch (e) {
+      setError(`自查失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    await refreshStatus();
+    await refreshPermissions();
+  }, [activeBridge, refreshStatus, refreshPermissions]);
+
   const handleTestConnection = useCallback(async () => {
     setPairingOutcome(null);
     setPairingBusy(true);
@@ -293,6 +370,18 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     }
   }, [activeBridge, pairingCode, refreshSettings, refreshStatus, serverUrlDraft, tokenDraft]);
 
+  if (screen === 'keepalive') {
+    return (
+      <GuideScreen
+        device={device}
+        doneSteps={guideDone}
+        onToggleStep={handleToggleGuideStep}
+        onOpenStep={handleOpenGuideStep}
+        onBack={() => setScreen('home')}
+      />
+    );
+  }
+
   if (screen === 'pairing') {
     return (
       <PairingScreen
@@ -335,6 +424,7 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
         onRequestMic={handleRequestMic}
         onRequestNotification={handleRequestNotification}
         onOpenBatterySettings={handleOpenBatterySettings}
+        onOpenGuide={() => setScreen('keepalive')}
         onBack={() => setScreen('home')}
       />
     );
@@ -373,6 +463,9 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
       inboxClient={inboxClient}
       yesterday={yesterdayKey(new Date())}
       theme={theme}
+      keepAlive={keepAlive}
+      onRunSelfCheck={handleRunSelfCheck}
+      onOpenGuide={() => setScreen('keepalive')}
       onStart={handleStart}
       onPause={handlePause}
       onResume={handleResume}

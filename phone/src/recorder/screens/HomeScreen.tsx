@@ -1,5 +1,6 @@
 import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
+import {SelfCheckCard} from '../../keepalive/SelfCheckCard';
 import {Card, Notice, PillButton, Screen} from '../components';
 import {controlEnabled} from '../controls';
 import {InboxEntry} from '../../inbox/InboxEntry';
@@ -7,7 +8,12 @@ import type {InboxClient} from '../../inbox/api';
 import type {ThemeManifest} from '../../inbox/themeVars';
 import {formatDuration, gapReasonLabel, statusLabel} from '../format';
 import {colors, fonts, radii, spacing} from '../theme';
-import type {PermissionStatus, RecorderSettings, RecorderStatus} from '../types';
+import type {
+  KeepAliveStatus,
+  PermissionStatus,
+  RecorderSettings,
+  RecorderStatus,
+} from '../types';
 
 type Props = {
   status: RecorderStatus;
@@ -20,6 +26,8 @@ type Props = {
   inboxClient: InboxClient | null;
   yesterday: string;
   theme: ThemeManifest | null;
+  keepAlive: KeepAliveStatus;
+  onRunSelfCheck: () => void;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -29,6 +37,7 @@ type Props = {
   onOpenPairing: () => void;
   onOpenInbox: () => void;
   onNeedsPairing: () => void;
+  onOpenGuide: () => void;
 };
 
 export function HomeScreen({
@@ -40,6 +49,8 @@ export function HomeScreen({
   inboxClient,
   yesterday,
   theme,
+  keepAlive,
+  onRunSelfCheck,
   onStart,
   onPause,
   onResume,
@@ -49,6 +60,7 @@ export function HomeScreen({
   onOpenPairing,
   onOpenInbox,
   onNeedsPairing,
+  onOpenGuide,
 }: Props) {
   const enabled = controlEnabled(status, permissions?.microphone === true);
   const dotStyle =
@@ -115,6 +127,8 @@ export function HomeScreen({
         </Notice>
       ) : null}
 
+      <SelfCheckCard keepAlive={keepAlive} onRunSelfCheck={onRunSelfCheck} />
+
       {gaps.length > 0 ? (
         <Card>
           <Text style={styles.gapTitle}>最近的缺口</Text>
@@ -156,6 +170,12 @@ export function HomeScreen({
           onPress={onStop}
         />
       </View>
+
+      <PillButton
+        testID="nav-keepalive"
+        label="保活引导"
+        onPress={onOpenGuide}
+      />
 
       <View style={styles.navRow}>
         <PillButton

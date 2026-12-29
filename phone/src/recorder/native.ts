@@ -2,26 +2,43 @@ import {NativeEventEmitter} from 'react-native';
 import type {AudioBridge, AudioState} from '../inbox/player';
 import NativeXpinRecording from './spec/NativeXpinRecording';
 import type {
+  NativeCheckPayload,
+  NativeDeviceProfilePayload,
   NativeGapPayload,
+  NativeHealthEventPayload,
+  NativeKeepAlivePayload,
   NativePairPayload,
   NativePermissionsPayload,
+  NativeSelfCheckPayload,
   NativeSettingsPayload,
   NativeStatusPayload,
   Spec,
 } from './spec/NativeXpinRecording';
-import {INITIAL_STATUS} from './types';
+import {INITIAL_KEEP_ALIVE, INITIAL_STATUS} from './types';
 import type {
+  DeviceProfile,
   GapEvent,
   GapReason,
+  HealthEventType,
+  HealthEventView,
+  KeepAliveStatus,
   PairOutcome,
   PauseReason,
   PermissionStatus,
   RecorderSettings,
   RecorderState,
   RecorderStatus,
+  SelfCheckSnapshot,
 } from './types';
 
-export type {NativeStatusPayload, NativePermissionsPayload, NativeSettingsPayload, Spec};
+export type {
+  NativeStatusPayload,
+  NativePermissionsPayload,
+  NativeSettingsPayload,
+  NativeDeviceProfilePayload,
+  NativeKeepAlivePayload,
+  Spec,
+};
 
 export const STATUS_EVENT = 'XpinRecorderStatus';
 export const AUDIO_EVENT = 'XpinAudioState';
@@ -47,6 +64,12 @@ export interface RecorderBridge extends AudioBridge {
   pause(): Promise<void>;
   resume(): Promise<void>;
   stop(): Promise<void>;
+  getDeviceProfile(): Promise<DeviceProfile>;
+  getGuideProgress(brandId: string): Promise<string[]>;
+  setGuideStepDone(brandId: string, stepId: string, done: boolean): Promise<void>;
+  openGuideStepIntent(brandId: string, stepId: string): Promise<boolean>;
+  getKeepAliveStatus(): Promise<KeepAliveStatus>;
+  runSelfCheckNow(): Promise<KeepAliveStatus>;
   onStatus(listener: (status: RecorderStatus) => void): () => void;
 }
 
@@ -142,6 +165,72 @@ function mapPairOutcome(payload: NativePairPayload): PairOutcome {
   };
 }
 
+const HEALTH_EVENT_TYPES: HealthEventType[] = ['selfcheck', 'killed', 'booted', 'gap'];
+
+function mapDeviceProfile(payload: NativeDeviceProfilePayload): DeviceProfile {
+  return {
+    manufacturer: payload?.manufacturer ?? '',
+    brand: payload?.brand ?? '',
+    model: payload?.model ?? '',
+    sdkInt: Number.isFinite(payload?.sdkInt) ? payload.sdkInt : 0,
+    brandId: payload?.brandId ?? '',
+    brandName: payload?.brandName ?? '',
+    osNames: Array.isArray(payload?.osNames)
+      ? payload.osNames.filter(name => typeof name === 'string')
+      : [],
+  };
+}
+
+function mapChecks(payload: Array<NativeCheckPayload> | undefined) {
+  if (!Array.isArray(payload)) {
+    return [];
+  }
+  return payload
+    .filter(check => check && typeof check.name === 'string')
+    .map(check => ({name: check.name, passed: check.passed === true}));
+}
+
+function mapSelfCheck(payload: NativeSelfCheckPayload): SelfCheckSnapshot {
+  const checks = mapChecks(payload?.checks);
+  return {
+    hasResult: payload?.hasResult === true,
+    ts: Number.isFinite(payload?.ts) ? payload.ts : 0,
+    ok: payload?.ok === true,
+    passed: Number.isFinite(payload?.passed)
+      ? payload.passed
+      : checks.filter(check => check.passed).length,
+    total: Number.isFinite(payload?.total) ? payload.total : checks.length,
+    checks,
+  };
+}
+
+function mapHealthEvent(payload: NativeHealthEventPayload): HealthEventView | null {
+  if (!payload || typeof payload !== 'object') {
+    return null;
+  }
+  const type = HEALTH_EVENT_TYPES.includes(payload.type as HealthEventType)
+    ? (payload.type as HealthEventType)
+    : null;
+  if (!type || !Number.isFinite(payload.ts)) {
+    return null;
+  }
+  return {ts: payload.ts, type, ok: payload.ok === true};
+}
+
+function mapKeepAlive(payload: NativeKeepAlivePayload): KeepAliveStatus {
+  const events = Array.isArray(payload?.events)
+    ? payload.events
+        .map(mapHealthEvent)
+        .filter((event): event is HealthEventView => event !== null)
+        .slice(0, 5)
+    : [];
+  return {
+    selfCheck: mapSelfCheck(payload?.selfCheck ?? ({} as NativeSelfCheckPayload)),
+    events,
+    pendingReports: Math.max(0, Math.floor(payload?.pendingReports || 0)),
+  };
+}
+
 function unavailableBridge(): RecorderBridge {
   const unavailable = async (): Promise<never> => {
     throw new Error('原生录音模块不可用');
@@ -179,6 +268,20 @@ function unavailableBridge(): RecorderBridge {
     pause: unavailable,
     resume: unavailable,
     stop: unavailable,
+    getDeviceProfile: async () => ({
+      manufacturer: '',
+      brand: '',
+      model: '',
+      sdkInt: 0,
+      brandId: '',
+      brandName: '',
+      osNames: [],
+    }),
+    getGuideProgress: async () => [],
+    setGuideStepDone: unavailable,
+    openGuideStepIntent: async () => false,
+    getKeepAliveStatus: async () => INITIAL_KEEP_ALIVE,
+    runSelfCheckNow: async () => INITIAL_KEEP_ALIVE,
     onStatus: () => () => {},
   };
 }
@@ -214,6 +317,15 @@ export function createBridge(spec: Spec | null): RecorderBridge {
     pause: () => spec.pause(),
     resume: () => spec.resume(),
     stop: () => spec.stop(),
+    getDeviceProfile: async () => mapDeviceProfile(await spec.getDeviceProfile()),
+    getGuideProgress: async brandId => {
+      const done = await spec.getGuideProgress(brandId);
+      return Array.isArray(done) ? done.filter(step => typeof step === 'string') : [];
+    },
+    setGuideStepDone: (brandId, stepId, done) => spec.setGuideStepDone(brandId, stepId, done),
+    openGuideStepIntent: (brandId, stepId) => spec.openGuideStepIntent(brandId, stepId),
+    getKeepAliveStatus: async () => mapKeepAlive(await spec.getKeepAliveStatus()),
+    runSelfCheckNow: async () => mapKeepAlive(await spec.runSelfCheckNow()),
     onStatus: listener => {
       const subscription = emitter.addListener(STATUS_EVENT, (...args) => {
         listener(mapStatusPayload(args[0] as unknown as NativeStatusPayload));

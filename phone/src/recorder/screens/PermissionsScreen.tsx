@@ -10,6 +10,7 @@ type Props = {
   onRequestMic: () => void;
   onRequestNotification: () => void;
   onOpenBatterySettings: () => void;
+  onOpenGuide: () => void;
   onBack: () => void;
 };
 
@@ -109,6 +110,12 @@ export function PermissionsScreen(props: Props) {
         testID="permissions-refresh"
         label="刷新状态"
         onPress={props.onRefresh}
+      />
+      <PillButton
+        testID="permissions-to-guide"
+        label="下一步：按机型保活引导"
+        variant="primary"
+        onPress={props.onOpenGuide}
       />
     </Screen>
   );

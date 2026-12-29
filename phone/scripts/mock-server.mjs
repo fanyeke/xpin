@@ -5,6 +5,10 @@
 //   POST /v1/pair {code}       -> 200 {token, serverVersion} for a fresh 6 digit code, else 401
 //   GET  /v1/status?day=YYYY-MM-DD -> 200 {day, received, transcribed, segmentIds} (needs the token)
 //   PUT  /v1/segments/<id>     -> 200 {ok, segmentId, bytes} (needs the token), body saved to disk
+//   POST /v1/health            -> 200 {ok, stored} (needs the token), event kept for GET /__health
+//
+// Test helper (not part of the computer contract):
+//   GET  /__health             -> 200 {count, events} every health event received so far
 //
 // v0.1.5 inbox contract (phone smoke-inbox.sh):
 //   GET  /v1/inbox/<day>            -> 200 {day, cards[6]} (needs the token)
@@ -60,6 +64,8 @@ const feedbackLog = [];
 const runs = new Map();
 let nextRunId = 1;
 const RUN_MS = 3000;
+/** Every POST /v1/health body, in arrival order, readable through GET /__health. */
+const healthEvents = [];
 let pairCode = process.env.XPIN_MOCK_PAIR_CODE ?? String(randomInt(100000, 1000000));
 let pairCodeIssuedAtMs = Date.now();
 
@@ -399,6 +405,34 @@ const server = createServer((req, res) => {
         console.log(JSON.stringify({result: 'THEME 404', file: rel}));
         send(res, 404, {error: 'not_found'});
       }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/health') {
+      if (!authorized(req)) {
+        console.log(JSON.stringify({result: 'HEALTH 401'}));
+        send(res, 401, {error: 'unauthorized'});
+        return;
+      }
+      let event = null;
+      try {
+        event = JSON.parse(body.toString('utf8'));
+      } catch {
+        event = null;
+      }
+      if (!event || typeof event !== 'object') {
+        console.log(JSON.stringify({result: 'HEALTH 400'}));
+        send(res, 400, {error: 'body must be the health event json'});
+        return;
+      }
+      healthEvents.push(event);
+      console.log(JSON.stringify({result: 'HEALTH 200', type: event.type, ok: event.ok}));
+      send(res, 200, {ok: true, stored: healthEvents.length});
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/__health') {
+      send(res, 200, {count: healthEvents.length, events: healthEvents});
       return;
     }
 
