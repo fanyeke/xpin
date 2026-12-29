@@ -100,7 +100,7 @@ set -a; . ../.env.local; set +a
 npx vitest run integration/card-agent.test.ts   # 真模型的验收，需要 LLM_API_KEY
 ```
 
-- `test/sanitize.test.ts`：白名单矩阵（脚本、事件属性、外链、类名、样式、16 KB、四种解析失败、合法输入原样通过）。
+- `test/sanitize.test.ts`：白名单矩阵（脚本、事件属性、外链、类名、样式、16 KB、四种解析失败、合法输入原样通过）；mXSS 向量回归（`<math><mtext><table><mglyph><style><!--` 套嵌、`</script/>`、`</script x>`、`<!-->`、`<svg onload>` 闭合与未闭合、`<p/>…</p>` 自闭合后再闭合、`<scr<script>ipt>`、属性值／属性名里的换行）——都只允许降级或丢弃，不放过执行面。
 - `test/llm.test.ts`：请求形状、usage、429 退避与 Retry-After、5xx 耗尽、超时、密钥脱敏、JSON 提取（含未转义引号修复）。
 - `test/cards.test.ts`：模板名规则、证据解析（segment 与句子两种引法）、丢弃规则、salience/kind 归一。
 - `test/agent-pipeline.test.ts`：两段调用、六模板说明在 prompt 里、落库、run 与日志、409/force、小时摘要路径。

@@ -173,3 +173,91 @@ describe('card html allowlist (docs/04 §7.4a)', () => {
     expect([...CARD_HTML_CLASSES].sort()).toEqual(['bars', 'big', 'chips', 'ctx', 'hot', 'mini', 'q', 'tl']);
   });
 });
+
+describe('mXSS vectors (the browser re-parses what we let through)', () => {
+  /** Nothing in the output may be a tag a browser could execute or a handler it could call. */
+  const unsafe = /<script|<style|<svg|<math|<img|<iframe|\bon[a-z]+\s*=|javascript:/i;
+
+  const vectors: Array<{ name: string; html: string }> = [
+    { name: 'math/mtext/mglyph nesting around a comment and an img', html: '<math><mtext><table><mglyph><style><!--</style><img src onerror=alert(1)>' },
+    { name: 'self-closed script close tag', html: '<p>a</p></script/>' },
+    { name: 'script close tag with a stray attribute', html: '<p>a</p></script x>' },
+    { name: 'comment opened and closed in one token', html: '<p>a</p><!-->' },
+    { name: 'svg with an onload handler', html: '<p>a</p><svg onload=alert(1)><circle/></svg>' },
+    { name: 'svg that never closes', html: '<p>a</p><svg onload=alert(1)>' },
+    { name: 'self-closed p followed by a close tag', html: '<p/>x</p>' },
+    { name: 'self-closed div with a class followed by a close tag', html: '<div class="tl"/>a</div>' },
+    { name: 'script tag split by another script tag', html: '<scr<script>ipt>alert(1)</script>' },
+    { name: 'attribute value with a newline in it', html: '<div class="tl\nevil" style="height:80%\n">x</div>' },
+    { name: 'attribute split from its value by a newline', html: '<div class="tl"\nonclick="alert(1)">x</div>' },
+    { name: 'unquoted attribute value cut by a newline', html: '<div class=a\nonclick=alert(1)>x</div>' },
+  ];
+
+  for (const vector of vectors) {
+    it(`never lets "${vector.name}" through as markup`, () => {
+      const result = sanitizeCardHtml({ html: vector.html, title: '标题' });
+      expect(result.html).not.toMatch(unsafe);
+      expect(result.removed.length > 0 || result.degraded !== 'none').toBe(true);
+    });
+  }
+
+  it('degrades the mXSS nesting instead of guessing at the unclosed math element', () => {
+    const result = sanitizeCardHtml({ html: '<math><mtext><table><mglyph><style><!--</style><img src onerror=alert(1)>', title: '标题' });
+    expect(result.degraded).toBe('parse-error');
+    expect(result.html).toBe('<h4>标题</h4><p></p>');
+  });
+
+  it('degrades both malformed script close tags', () => {
+    for (const html of ['<p>a</p></script/>', '<p>a</p></script x>']) {
+      const result = sanitizeCardHtml({ html, title: '标题' });
+      expect(result.degraded, html).toBe('parse-error');
+      expect(result.html, html).toBe('<h4>标题</h4><p>a</p>');
+    }
+  });
+
+  it('degrades a comment that closes in the same token and escapes the leftover as text', () => {
+    const result = sanitizeCardHtml({ html: '<p>a</p><!-->', title: '标题' });
+    expect(result.degraded).toBe('parse-error');
+    // `<!-->` never opens a comment for us: the fragment stays in the text, escaped.
+    expect(result.html).toBe('<h4>标题</h4><p>a &lt;!--&gt;</p>');
+    expect(result.html).not.toContain('<!--');
+  });
+
+  it('removes a closed svg with its handler and degrades an svg that never closes', () => {
+    const closed = sanitizeCardHtml({ html: '<p>a</p><svg onload=alert(1)><circle/></svg>', title: '标题' });
+    expect(closed).toMatchObject({ html: '<p>a</p>', degraded: 'none' });
+    expect(closed.removed).toContain('svg');
+
+    const open = sanitizeCardHtml({ html: '<p>a</p><svg onload=alert(1)>', title: '标题' });
+    expect(open.degraded).toBe('parse-error');
+    expect(open.html).toBe('<h4>标题</h4><p>a</p>');
+  });
+
+  it('degrades a self-closed element that is closed again', () => {
+    expect(sanitizeCardHtml({ html: '<p/>x</p>', title: '标题' })).toMatchObject({ degraded: 'parse-error', html: '<h4>标题</h4><p>x</p>' });
+    expect(sanitizeCardHtml({ html: '<div class="tl"/>a</div>', title: '标题' })).toMatchObject({
+      degraded: 'parse-error',
+      html: '<h4>标题</h4><p>a</p>',
+    });
+  });
+
+  it('degrades a script tag split in two by another script tag', () => {
+    const result = sanitizeCardHtml({ html: '<scr<script>ipt>alert(1)</script>', title: '标题' });
+    expect(result.degraded).toBe('parse-error');
+    expect(result.html).toBe('<h4>标题</h4><p></p>');
+  });
+
+  it('reads a newline inside an attribute value as part of the value and drops what it hides', () => {
+    const value = sanitizeCardHtml({ html: '<div class="tl\nevil" style="height:80%\n">x</div>', title: '标题' });
+    expect(value).toMatchObject({ html: '<div class="tl" style="height:80%">x</div>', degraded: 'none' });
+    expect(value.removed.join(' ')).toContain('class:evil');
+
+    const split = sanitizeCardHtml({ html: '<div class="tl"\nonclick="alert(1)">x</div>', title: '标题' });
+    expect(split).toMatchObject({ html: '<div class="tl">x</div>', degraded: 'none' });
+    expect(split.removed.join(' ')).toContain('onclick');
+
+    const unquoted = sanitizeCardHtml({ html: '<div class=a\nonclick=alert(1)>x</div>', title: '标题' });
+    expect(unquoted.html).toBe('<div>x</div>');
+    expect(unquoted.removed.join(' ')).toContain('onclick');
+  });
+});
