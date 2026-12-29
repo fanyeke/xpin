@@ -130,6 +130,19 @@ describe('ASR provider configuration (docs/04 §6.2)', () => {
     expect(loadConfig({ XPIN_SKIP_AUTH: '0' }, '/srv/xpin').skipAuth).toBe(false);
   });
 
+  it('refuses to skip auth on a host the LAN can reach (H7)', () => {
+    // The escape hatch is for loopback tests and CI only; on 0.0.0.0 it would open every route.
+    expect(() => loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: '0.0.0.0' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
+    expect(() => loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: '192.168.1.20' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
+    expect(() => loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: '::' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
+
+    for (const host of ['127.0.0.1', 'localhost', '::1', 'LOCALHOST']) {
+      expect(loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: host }, '/srv/xpin').skipAuth, host).toBe(true);
+    }
+    // A LAN host is fine as long as the token check stays on.
+    expect(loadConfig({ XPIN_HOST: '0.0.0.0' }, '/srv/xpin')).toMatchObject({ host: '0.0.0.0', skipAuth: false });
+  });
+
   it('reads the OpenAI compatible cloud credentials when all three are present', () => {
     const config = loadConfig(
       {

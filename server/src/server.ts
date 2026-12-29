@@ -9,6 +9,7 @@ import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './a
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { deleteDay, type DayDeleteDeps } from './day-delete.ts';
+import { isLoopback } from './host.ts';
 import { failingChecks, hasReportedGap, HealthBodyError, parseHealthEvent, type HealthEvent } from './health.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import { localDay, type Logger } from './log.ts';
@@ -76,11 +77,8 @@ class HttpError extends Error {
   }
 }
 
-/** True for hosts only this machine can reach; those keep the local drop-a-file flow open. */
-export function isLoopback(host: string): boolean {
-  const bare = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return bare === '127.0.0.1' || bare === 'localhost' || bare === '::1';
-}
+/** Re-exported so existing callers (and tests) keep importing it from the server module. */
+export { isLoopback };
 
 /**
  * A write coming from another site. Any page open in the owner's browser can post to

@@ -54,7 +54,7 @@ export type AsrProvider = {
 | `ASR_CLOUD_BASE_URL` | — | 云 API 前缀，例如 `https://dashscope.aliyuncs.com/compatible-mode/v1`（结尾斜杠会被去掉） |
 | `ASR_CLOUD_API_KEY` | — | 云 API key |
 | `ASR_CLOUD_MODEL` | — | 云 API 模型名 |
-| `XPIN_SKIP_AUTH` | 关 | `1` 时跳过 Bearer 校验，只给本机测试与 CI 用 |
+| `XPIN_SKIP_AUTH` | 关 | `1` 时跳过 Bearer 校验，只给本机测试与 CI 用；`XPIN_HOST` 不是本机回环地址（`127.0.0.1` / `localhost` / `::1`）时直接启动报错，不会静默全开 |
 
 `ASR_CLOUD_*` 三项要么都给、要么都不给：只给一部分直接报错；`ASR_PROVIDER` 里写了 `api` 却没配三项也报错。其余变量见 [server.md](server.md)。
 
@@ -118,7 +118,7 @@ curl -X POST http://127.0.0.1:8787/v1/pair -H 'content-type: application/json' -
 
 4. 之后手机的请求都带 `Authorization: Bearer <token>`。**必须带 token 的接口**：`PUT /v1/segments/{id}`（含 `POST /v1/segments` 别名）、`GET /v1/status`、`/v1/inbox/*`（v0.1.4 的卡片路由，鉴权先到位）。不对或没带 → `401 {"error":"unauthorized"}`，请求体一个字节都不会落盘。
 5. 只监听本机（`127.0.0.1` / `localhost` / `::1`）时，页面和读取接口不鉴权，`data/inbox/` 拖文件的流程不需要 token（本机 `/admin`、`/admin/asr` 也不鉴权）。一旦 `XPIN_HOST` 是 `0.0.0.0` 这类局域网地址，除 `/pair` 与 `/v1/pair` 外**所有**接口都要 token，`/pair` 与 `/v1/pair` 保持开放，否则手机没法加入。
-6. 测试与 CI 用 `XPIN_SKIP_AUTH=1` 跳过校验；真实 token 的路径在 `test/auth-http.test.ts` 里覆盖（配对码、错码、过期、一次性、带 token 200、无 token 401）。
+6. 测试与 CI 用 `XPIN_SKIP_AUTH=1` 跳过校验；它只在本机回环地址上允许：`XPIN_SKIP_AUTH=1` 配上 `XPIN_HOST=0.0.0.0`（或任何非回环地址）在 `loadConfig` 里就报错退出，不会静默把全部接口打开。真实 token 的路径在 `test/auth-http.test.ts` 里覆盖（配对码、错码、过期、一次性、带 token 200、无 token 401）。
 
 ## 状态接口（5.5）
 
