@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay, type Logger } from '../src/log.ts';
 import { createPairing } from '../src/pairing.ts';
-import { createRetention, cutoffDay, type RetentionService } from '../src/retention.ts';
+import { createRetention, cutoffDay, parseRunAt, type RetentionService } from '../src/retention.ts';
 import { startServer, type HttpServer } from '../src/server.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
 import { makeWav, writeStoredWav } from './helpers.ts';
@@ -366,5 +366,95 @@ describe('retention endpoints on the admin page side (docs/04 §8.4, §9.3)', ()
     const run = await fetch(`${server.url}/admin/retention/run`, { method: 'POST' });
     expect(run.status).toBe(503);
     expect(await run.json()).toEqual({ error: 'retention_not_configured' });
+  });
+});
+
+describe('daily retention schedule (docs/04 §9.3)', () => {
+  let clock: Date;
+  const at = (month: number, dayOfMonth: number, hour: number, minute: number): Date =>
+    new Date(2026, month, dayOfMonth, hour, minute, 0);
+
+  function scheduled(runAt: string, checkIntervalMs?: number): RetentionService {
+    return createRetention({
+      dataDir,
+      db,
+      log,
+      audioDays: AUDIO_DAYS,
+      transcriptDays: TRANSCRIPT_DAYS,
+      runAt,
+      now: () => clock,
+      ...(checkIntervalMs === undefined ? {} : { checkIntervalMs }),
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('waits for the configured time and then runs once for that local day', () => {
+    clock = at(11, 31, 3, 29);
+    const service = scheduled('03:30');
+    seedDay(PURGE_OLD);
+
+    expect(service.tick()).toBeUndefined();
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(true);
+
+    clock = at(11, 31, 3, 30);
+    expect(service.tick()?.purgedAudio.map((plan) => plan.day)).toEqual([PURGE_OLD]);
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(false);
+
+    clock = at(11, 31, 3, 31);
+    expect(service.tick()).toBeUndefined();
+    expect(logLines().filter((line) => line.event === 'retention.started')).toHaveLength(1);
+    expect(logLines().find((line) => line.event === 'retention.scheduled')?.runAt).toBe('03:30');
+  });
+
+  it('catches up when the machine missed the run time, and runs again the next day', () => {
+    clock = at(11, 31, 9, 15);
+    const service = scheduled('03:30');
+    seedDay(PURGE_OLD);
+
+    expect(service.tick()?.purgedAudio.map((plan) => plan.day)).toEqual([PURGE_OLD]);
+    expect(service.tick()).toBeUndefined();
+
+    // A day later the schedule is due again, even though nothing is left to clean.
+    clock = new Date(2027, 0, 1, 3, 30, 0);
+    expect(service.tick()).toBeDefined();
+    expect(logLines().filter((line) => line.event === 'retention.started')).toHaveLength(2);
+  });
+
+  it('honours a run time other than 03:30', () => {
+    clock = at(11, 31, 21, 59);
+    const service = scheduled('22:00');
+    expect(service.tick()).toBeUndefined();
+
+    clock = at(11, 31, 22, 0);
+    expect(service.tick()).toBeDefined();
+  });
+
+  it('drives the tick from a timer and stops when asked', () => {
+    vi.useFakeTimers();
+    clock = at(11, 31, 3, 29);
+    const service = scheduled('03:30', 1_000);
+    seedDay(PURGE_OLD);
+
+    service.start();
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(true); // too early at 03:29
+
+    clock = at(11, 31, 3, 30);
+    vi.advanceTimersByTime(1_000);
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(false);
+
+    service.stop();
+    clock = new Date(2027, 0, 1, 3, 30, 0);
+    vi.advanceTimersByTime(5_000);
+    expect(logLines().filter((line) => line.event === 'retention.started')).toHaveLength(1);
+  });
+
+  it('refuses a run time that is not a clock time', () => {
+    expect(() => parseRunAt('3:30')).toThrow(/HH:MM/);
+    expect(() => parseRunAt('24:00')).toThrow(/HH:MM/);
+    expect(parseRunAt('03:30')).toBe(210);
+    expect(parseRunAt('22:00')).toBe(1320);
   });
 });

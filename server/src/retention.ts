@@ -65,7 +65,25 @@ export type RetentionService = {
   /** What a run right now would do, without touching anything. */
   preview(): RetentionPlan;
   run(): RetentionResult;
+  /**
+   * Runs the daily clean when the clock says it is due and today's run has not happened yet.
+   * Returns undefined when there is nothing to do now.
+   */
+  tick(): RetentionResult | undefined;
+  /** Polls the clock so a clean happens on time even when the machine slept through it. */
+  start(): void;
+  stop(): void;
 };
+
+const RUN_AT_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const DEFAULT_CHECK_MS = 60_000;
+
+/** `HH:MM` local time to minutes after midnight; a value that is not a clock time is a config bug. */
+export function parseRunAt(value: string): number {
+  const match = RUN_AT_PATTERN.exec(value.trim());
+  if (match === null) throw new Error(`retention run time must be HH:MM, got ${JSON.stringify(value)}`);
+  return Number(match[1]) * 60 + Number(match[2]);
+}
 
 /** The oldest day still inside the window: days before this one are older than `days` days. */
 export function cutoffDay(at: Date, days: number): string {
@@ -206,5 +224,46 @@ export function createRetention(deps: RetentionDeps): RetentionService {
     remove,
   };
 
-  return { preview: (): RetentionPlan => plan(now()), run };
+  const runAtMinutes = parseRunAt(deps.runAt);
+  const checkMs = deps.checkIntervalMs ?? DEFAULT_CHECK_MS;
+  let lastRunDay: string | undefined;
+  let timer: NodeJS.Timeout | undefined;
+
+  function tick(): RetentionResult | undefined {
+    const at = now();
+    const today = localDay(at);
+    if (lastRunDay === today) return undefined;
+    if (at.getHours() * 60 + at.getMinutes() < runAtMinutes) return undefined;
+    // Marked before the run: a clean that throws must not be retried every minute all day long.
+    lastRunDay = today;
+    deps.log.info('retention.scheduled', { today, runAt: deps.runAt });
+    return run();
+  }
+
+  return {
+    preview: (): RetentionPlan => plan(now()),
+    run,
+    tick,
+
+    start() {
+      if (timer !== undefined) return;
+      const check = (): void => {
+        try {
+          tick();
+        } catch (error) {
+          deps.log.error('retention.failed', { reason: message(error) });
+        }
+      };
+      // A machine that slept through the run time gets its clean on the first check after waking.
+      check();
+      timer = setInterval(check, checkMs);
+      timer.unref?.();
+    },
+
+    stop() {
+      if (timer === undefined) return;
+      clearInterval(timer);
+      timer = undefined;
+    },
+  };
 }
