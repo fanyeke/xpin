@@ -1,5 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createLlmClient, type LlmClient } from './agent/llm.ts';
+import type { LlmConfig } from './agent/config.ts';
+import { createCardPipeline, type CardPipeline } from './agent/pipeline.ts';
 import type { AsrProvider } from './asr/provider.ts';
 import { buildProvider, buildProviders } from './asr/providers.ts';
 import { LEFT_PROVIDER, RIGHT_PROVIDER } from './asr/quality.ts';
@@ -15,10 +18,16 @@ import { isLoopback, startServer, type HttpServer } from './server.ts';
 
 export type AppOptions = {
   config: Config;
-  /** Test seams: real ffmpeg, whisper-cli and sherpa-onnx are used when these are omitted. */
+  /** Test seams: real ffmpeg, ASR providers and model gateway are used when these are omitted. */
   transcode?: Transcode;
   providers?: AsrProvider[];
   now?: () => Date;
+  /** Model settings from the local env file; without them the card endpoints answer 503. */
+  llmConfig?: LlmConfig;
+  /** Injected model client (tests); wins over `llmConfig`. */
+  llm?: LlmClient;
+  /** Injected card pipeline (tests); wins over `llm` and `llmConfig`. */
+  cards?: CardPipeline;
 };
 
 export type App = {
@@ -43,6 +52,10 @@ export function createApp(options: AppOptions): App {
     options.transcode ??
     (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
   const providers: AsrProvider[] = options.providers ?? buildProviders(config);
+  const llm: LlmClient | undefined =
+    options.llm ?? (options.llmConfig === undefined ? undefined : createLlmClient(options.llmConfig));
+  const cards: CardPipeline | undefined =
+    options.cards ?? (llm === undefined ? undefined : createCardPipeline({ db, llm, log, ...(now === undefined ? {} : { now }) }));
 
   const pipeline: Pipeline = createPipeline({
     db,
@@ -110,6 +123,7 @@ export function createApp(options: AppOptions): App {
                 },
               }
             : {}),
+          ...(cards === undefined ? {} : { cards }),
           onSegmentStored: kick,
         },
         { host: config.host, port: config.port },

@@ -171,15 +171,18 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
     });
   });
 
-  it('protects /v1/status and the inbox routes the card line will add', async () => {
+  it('protects /v1/status and the inbox routes the card line adds', async () => {
     await boot();
     expect((await fetch(`${server.url}/v1/status?day=${DAY}`)).status).toBe(401);
     expect((await fetch(`${server.url}/v1/inbox/${DAY}`)).status).toBe(401);
+    expect((await fetch(`${server.url}/v1/inbox/${DAY}/generate`, { method: 'POST' })).status).toBe(401);
 
     const headers = { authorization: `Bearer ${pairing.token()}` };
     expect((await fetch(`${server.url}/v1/status?day=${DAY}`, { headers })).status).toBe(200);
-    // Not this version's route, but the guard still ran before the router said so.
-    expect((await fetch(`${server.url}/v1/inbox/${DAY}`, { headers })).status).toBe(404);
+    // v0.1.4 serves the card list; the guard still answers first and the token unlocks it.
+    const inbox = await fetch(`${server.url}/v1/inbox/${DAY}`, { headers });
+    expect(inbox.status).toBe(200);
+    expect(await inbox.json()).toEqual({ day: DAY, cards: [] });
   });
 
   it('keeps the local page and read API open when the server is on loopback only', async () => {

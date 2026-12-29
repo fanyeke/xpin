@@ -42,7 +42,7 @@ const utterance: Utterance = {
 };
 
 describe('sqlite index (docs/04 §5.4)', () => {
-  it('creates the tables the architecture note calls for plus the v0.1.3 comparison tables', () => {
+  it('creates the tables the architecture note calls for plus the inbox and comparison tables', () => {
     const file = join(dir, 'db', 'xpin.sqlite');
     openDb(file).close();
     // Inspect the file with a fresh connection so the assertion does not depend on the module's own API.
@@ -52,14 +52,17 @@ describe('sqlite index (docs/04 §5.4)', () => {
       .all()
       .map((row) => String(row.name));
     raw.close();
-    // Six from docs/04 §5.4 (segments..feedback) and two for the transcription quality dashboard (§6.7).
+    // Six from docs/04 §5.4 (segments..feedback), two for the v0.1.4 inbox (cards, runs) and two for
+    // the v0.1.3 transcription quality dashboard (§6.7).
     expect(tables).toEqual([
       'asr_judgements',
       'asr_transcripts',
+      'cards',
       'events',
       'feedback',
       'gaps',
       'reviews',
+      'runs',
       'segments',
       'utterances',
     ]);

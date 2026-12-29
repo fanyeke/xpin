@@ -1,9 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { dirname, join } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { AlreadyGeneratedError, DayEmptyError, type CardPipeline } from './agent/pipeline.ts';
 import type { AsrProvider } from './asr/provider.ts';
 import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './asr/quality.ts';
 import { adoptCanonicalWav } from './audio.ts';
@@ -12,13 +13,15 @@ import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './in
 import type { Logger } from './log.ts';
 import type { PairingService } from './pairing.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
-import type { Judgement, SegmentRecord, TranscriptLine } from './types.ts';
+import type { CardFeedback, Judgement, SegmentRecord, TranscriptLine } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { dayAudioBytes } from './storage.ts';
 import { serverVersion } from './version.ts';
 import { renderAdminPage } from './web/admin-page.ts';
 import { renderAsrPage } from './web/asr-page.ts';
+import { renderInboxPage, type InboxFilter } from './web/inbox-page.ts';
 import { renderPairPage } from './web/pair-page.ts';
+import { DEFAULT_DESIGN_DIR, loadThemes, pickTheme } from './web/theme.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
 export type ServerDeps = {
@@ -37,6 +40,10 @@ export type ServerDeps = {
   now?: () => Date;
   /** Called after an upload lands so the caller can wake the transcription queue. */
   onSegmentStored?: (record: SegmentRecord) => void;
+  /** Card pipeline; without it the generate endpoint answers 503 instead of pretending. */
+  cards?: CardPipeline;
+  /** Where design/themes lives; defaults to the design directory beside this service. */
+  designDir?: string;
 };
 
 export type ServerAuth = {
@@ -59,6 +66,8 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** Segment ids end up in file paths, so the shape is checked instead of repaired. */
 const SEGMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 16 * 1024;
+const FEEDBACK_VALUES = new Set<string>(['useful', 'not_useful', 'dont_show_again']);
 
 class HttpError extends Error {
   status: number;
@@ -106,17 +115,6 @@ async function readBodyText(req: IncomingMessage, limitBytes = 8_192): Promise<s
     chunks.push(buffer);
   }
   return Buffer.concat(chunks).toString('utf8');
-}
-
-/** Reads a small JSON body; anything larger or unparseable is a client error, never a silent {} */
-async function readJsonBody(req: IncomingMessage, limitBytes = 8_192): Promise<unknown> {
-  const text = await readBodyText(req, limitBytes);
-  if (text.trim() === '') throw new HttpError(400, 'invalid_body');
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new HttpError(400, 'invalid_json');
-  }
 }
 
 const JUDGEMENTS: readonly Judgement[] = ['left', 'right', 'both-wrong'];
@@ -181,6 +179,23 @@ function decodePart(part: string): string | undefined {
     return decodeURIComponent(part);
   } catch {
     return undefined;
+  }
+}
+
+/** Reads a small JSON body (feedback); anything unreadable is a 400, never a silent default. */
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    size += buffer.length;
+    if (size > MAX_JSON_BODY_BYTES) throw new HttpError(413, 'body_too_large');
+    chunks.push(buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new HttpError(400, 'invalid_body');
   }
 }
 
@@ -341,6 +356,85 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   /** Filled in once the listener is up, so the pairing page can print the address it answers on. */
   let boundUrl = '';
   let loopbackOnly = true;
+  const designDir = deps.designDir ?? DEFAULT_DESIGN_DIR;
+  /** Days with a generate in flight (docs/04 §7.8): a second request waits for the first instead of racing it. */
+  const generating = new Set<string>();
+
+  /** GET /themes/<path> — the design packs are static assets the inbox page loads cover art from. */
+  const handleThemeAsset = (req: IncomingMessage, res: ServerResponse, relPath: string): void => {
+    const root = join(designDir, 'themes');
+    const target = normalize(join(root, relPath));
+    // Only files under design/themes; a `..` segment or an absolute path is a probe, not a request.
+    if (!target.startsWith(`${root}${sep}`)) {
+      sendJson(res, 404, { error: 'not_found' });
+      return;
+    }
+    let size: number;
+    try {
+      size = statSync(target).size;
+    } catch {
+      sendJson(res, 404, { error: 'not_found' });
+      return;
+    }
+    const contentType =
+      target.endsWith('.webp')
+        ? 'image/webp'
+        : target.endsWith('.png')
+          ? 'image/png'
+          : target.endsWith('.json')
+            ? 'application/json; charset=utf-8'
+            : 'application/octet-stream';
+    res.writeHead(200, { 'content-type': contentType, 'content-length': size, 'cache-control': 'no-store' });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    pipeline(createReadStream(target), res).catch(() => res.destroy());
+  };
+
+  /** POST /v1/inbox/{day}/generate — runs the whole card pipeline and answers with the cards (docs/04 §4). */
+  const handleGenerate = async (req: IncomingMessage, res: ServerResponse, day: string, force: boolean): Promise<void> => {
+    if (!DAY_PATTERN.test(day)) {
+      sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+      return;
+    }
+    if (deps.cards === undefined) {
+      sendJson(res, 503, { error: 'agent_not_configured' });
+      return;
+    }
+    if (generating.has(day)) {
+      sendJson(res, 409, { error: 'generating', day });
+      return;
+    }
+
+    generating.add(day);
+    try {
+      const result = await deps.cards.generate(day, { force });
+      deps.log.info('inbox.generated', { day, cards: result.cards.length, runId: result.run.id, force });
+      sendJson(res, 200, {
+        day,
+        cards: result.cards,
+        run: result.run,
+        events: result.events.length,
+        dropped: result.dropped,
+        degraded: result.degraded,
+      });
+    } catch (error) {
+      if (error instanceof AlreadyGeneratedError) {
+        sendJson(res, 409, { error: 'already_generated', day });
+        return;
+      }
+      if (error instanceof DayEmptyError) {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      deps.log.error('inbox.generate_failed', { day, reason: detail });
+      sendJson(res, 502, { error: 'agent_failed', detail });
+    } finally {
+      generating.delete(day);
+    }
+  };
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://xpin.local');
@@ -373,6 +467,44 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 2) {
       sendJson(res, 200, { days: deps.db.listDays() });
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'themes' && parts.length >= 2) {
+      const relPath = parts
+        .slice(1)
+        .map((part) => decodePart(part))
+        .join('/');
+      if (relPath === '' || relPath.includes('\0')) {
+        sendJson(res, 404, { error: 'not_found' });
+        return;
+      }
+      handleThemeAsset(req, res, relPath);
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'inbox' && parts.length === 2) {
+      const day = decodePart(parts[1]!) ?? '';
+      if (!DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const manifest = loadThemes(designDir);
+      const html = renderInboxPage({
+        day,
+        cards: deps.db.listDayCards(day),
+        days: deps.db.listDays(),
+        theme: pickTheme(manifest, url.searchParams.get('theme') ?? undefined),
+        filter: url.searchParams.get('filter') === 'feedback' ? ('feedback' as InboxFilter) : 'all',
+      });
+      const payload = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': payload.length,
+        'cache-control': 'no-store',
+      });
+      if (method === 'HEAD') res.end();
+      else res.end(payload);
       return;
     }
 
@@ -573,6 +705,50 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       // Compatibility alias for the first phone build, removed in v0.1.2 (docs/dev/server.md).
       const id = req.headers['x-xpin-segment-id'];
       await handleUpload(req, res, Array.isArray(id) ? id[0] : id, 'X-Xpin-Segment-Id');
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'inbox' && parts[3] === 'generate' && parts.length === 4) {
+      const force = url.searchParams.get('force');
+      await handleGenerate(req, res, decodePart(parts[2]!) ?? '', force === '1' || force === 'true');
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'inbox' && parts.length === 3) {
+      const day = decodePart(parts[2]!) ?? '';
+      if (!DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const cards = deps.db.listDayCards(day);
+      sendJson(res, 200, { day, cards });
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'cards' && parts[3] === 'feedback' && parts.length === 4) {
+      const cardId = decodePart(parts[2]!) ?? '';
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: error.message });
+          return;
+        }
+        throw error;
+      }
+      const feedback = (body as { feedback?: unknown } | null)?.feedback;
+      if (typeof feedback !== 'string' || !FEEDBACK_VALUES.has(feedback)) {
+        sendJson(res, 400, { error: 'invalid_feedback', detail: 'feedback must be useful|not_useful|dont_show_again' });
+        return;
+      }
+      const card = deps.db.setCardFeedback(cardId, feedback as CardFeedback);
+      if (card === undefined) {
+        sendJson(res, 404, { error: 'unknown_card' });
+        return;
+      }
+      deps.log.info('card.feedback', { cardId, day: card.day, template: card.template, feedback });
+      sendJson(res, 200, { card });
       return;
     }
 
