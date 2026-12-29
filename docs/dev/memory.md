@@ -102,7 +102,7 @@ v0.1.6 让反馈真的生效：卡片打分写进 `feedback` 表，最近 7 天�
 - `status`：`queued`（已入队）→ `running`（后台已接手）→ `done` / `failed`。异步请求里的失败发生在后台，只能从 `GET /v1/runs/{id}` 的 `status` + `error` 读到。
 - `error` 除了模型/网络失败的原因文本，还有两个固定码：`day_deleted`（生成期间这一天被删掉了，卡片不写回，免得收件箱读到已删音频的派生文本）、`no_events`（抽取阶段一条事件都没抽到，不再调卡片阶段，当天旧卡片原样保留）。
 - `stage`：`queued` / `summary` / `extract` / `cards` / `memory` / `done`。每次模型调用前先写库，所以轮询能看到当前阶段；失败时保留出错时的阶段（例如 `cards`）。
-- `calls`：本次 run 每次模型调用的 `stage / model / attempts / durationMs / usage`，`usage` 是提供商报的 tokens（没报就是 `null`，未知不是 0）。
+- `calls`：本次 run 每次模型调用的 `stage / model / attempts / durationMs / usage`，`usage` 是提供商报的 tokens（没报就是 `null`，未知不是 0）；只报 `total_tokens` 的响应保留总数（计入 `tokens`），但 prompt/completion 分不开，所以 `cost` 记 `null`、这条 `calls[].usage` 也记 `null`。
 - `durationMs`：`finished - started`；还在跑时是 `now - started`，由接口现算，不另存一份。
 - `tokens`：各次调用 `usage.totalTokens` 之和；有一次没报就是 `null`。`cost` 没有价目表时同样是 `null`。
 - 同一进程里 `startServer` 维护当天任务和 `pendingRuns`：`close()` 会等后台生成跑完再返回，避免往已关闭的库写。

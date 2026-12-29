@@ -289,6 +289,38 @@ describe('card pipeline (docs/04 §7.x.2 two calls plus the memory patch: extrac
     expect(result.calls.map((call) => call.usage?.totalTokens ?? null)).toEqual([1200, 900, 550]);
   });
 
+  it('prices a run from the prompt/completion split at the configured rates', async () => {
+    seedDay();
+    const { llm } = scriptedLlm([
+      { reply: EXTRACT_REPLY, usage: { promptTokens: 1_000_000, completionTokens: 500_000, totalTokens: 1_500_000 } },
+      { reply: CARD_REPLY, usage: { promptTokens: 2_000_000, completionTokens: 250_000, totalTokens: 2_250_000 } },
+      { reply: NO_PATCHES, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } },
+    ]);
+
+    const result = await pipeline(llm, { pricing: { promptPerMTok: 2, completionPerMTok: 8 } }).generate(DAY);
+
+    // 3 000 000 prompt tokens at 2 and 750 000 completion tokens at 8, per million.
+    expect(result.run.tokens).toBe(3_750_000);
+    expect(result.run.cost).toBe(12);
+  });
+
+  it('leaves the run cost unknown when a call reports only total_tokens', async () => {
+    seedDay();
+    const { llm } = scriptedLlm([
+      { reply: EXTRACT_REPLY, usage: { promptTokens: null, completionTokens: null, totalTokens: 1200 } },
+      { reply: CARD_REPLY, usage: { promptTokens: 800, completionTokens: 100, totalTokens: 900 } },
+      { reply: NO_PATCHES, usage: { promptTokens: 500, completionTokens: 50, totalTokens: 550 } },
+    ]);
+
+    const result = await pipeline(llm, { pricing: { promptPerMTok: 2, completionPerMTok: 8 } }).generate(DAY);
+
+    // The total is real and gets reported; the split is not, so the price is unknown, never zero.
+    expect(result.run.tokens).toBe(2650);
+    expect(result.run.cost).toBeNull();
+    expect(result.run.calls[0]!.usage).toBeNull();
+    expect(result.run.calls[1]!.usage).toEqual({ promptTokens: 800, completionTokens: 100, totalTokens: 900 });
+  });
+
   it('leaves the run token count unknown when the provider reported no usage', async () => {
     seedDay();
     const { llm } = scriptedLlm([

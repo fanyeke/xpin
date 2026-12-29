@@ -140,12 +140,32 @@ function totalTokens(calls: AgentCallRecord[]): number | null {
 
 function totalCost(calls: AgentCallRecord[], pricing: ModelPricing | undefined): number | null {
   if (pricing === undefined || calls.length === 0) return null;
-  if (calls.some((call) => call.usage === null)) return null;
-  const amount = calls.reduce((sum, call) => {
-    const usage = call.usage!;
-    return sum + (usage.promptTokens * pricing.promptPerMTok + usage.completionTokens * pricing.completionPerMTok) / 1_000_000;
-  }, 0);
+  let amount = 0;
+  for (const call of calls) {
+    const usage = call.usage;
+    // A call with no usage, or with a split the provider never sent, cannot be priced: the price
+    // is unknown, not zero.
+    if (usage === null || usage.promptTokens === null || usage.completionTokens === null) return null;
+    amount += (usage.promptTokens * pricing.promptPerMTok + usage.completionTokens * pricing.completionPerMTok) / 1_000_000;
+  }
   return Math.round(amount * 1_000_000) / 1_000_000;
+}
+
+/** One call as the run row records it: a split we do not know stays unknown, never a zero. */
+function runCalls(calls: AgentCallRecord[]): RunCall[] {
+  return calls.map((call) => {
+    const usage = call.usage;
+    return {
+      stage: call.stage,
+      model: call.model,
+      attempts: call.attempts,
+      durationMs: call.durationMs,
+      usage:
+        usage === null || usage.promptTokens === null || usage.completionTokens === null
+          ? null
+          : { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens },
+    };
+  });
 }
 
 function readSummaries(raw: unknown): HourSummary[] {
@@ -343,7 +363,8 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
         const tokens = totalTokens(calls);
         const cost = totalCost(calls, deps.pricing);
         const finished = now().toISOString();
-        deps.db.finishRun(activeRunId, { finished, tokens, cost, status: 'done', error: null, stage: 'done', calls });
+        const recorded = runCalls(calls);
+        deps.db.finishRun(activeRunId, { finished, tokens, cost, status: 'done', error: null, stage: 'done', calls: recorded });
         const run: RunRecord = {
           id: activeRunId,
           day,
@@ -354,7 +375,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           status: 'done',
           stage: 'done',
           error: null,
-          calls: calls as RunCall[],
+          calls: recorded,
         };
 
         deps.log.info('agent.run', {
@@ -395,7 +416,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
             cost: totalCost(calls, deps.pricing),
             status: 'failed',
             error: reason,
-            calls: calls as RunCall[],
+            calls: runCalls(calls),
           });
           deps.log.error('agent.run_failed', {
             day,

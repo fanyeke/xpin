@@ -81,6 +81,26 @@ describe('OpenAI compatible client (docs/04 §7.x.2 two-call pipeline)', () => {
     expect((await llm({ messages: [{ role: 'user', content: 'x' }] })).usage).toBeNull();
   });
 
+  it('leaves the prompt/completion split unknown when the provider reports only total_tokens', async () => {
+    const { fetch } = stubFetch([() => completion('x', { total_tokens: 150 })]);
+    const { client: llm } = client(fetch);
+
+    const response = await llm({ messages: [{ role: 'user', content: 'x' }] });
+
+    // Zero padding here used to price the call as free; the split simply is not known.
+    expect(response.usage).toEqual({ promptTokens: null, completionTokens: null, totalTokens: 150 });
+  });
+
+  it('adds the total up when the provider reports only the split', async () => {
+    const { fetch } = stubFetch([() => completion('x', { prompt_tokens: 120, completion_tokens: 30 })]);
+    const { client: llm } = client(fetch);
+    expect((await llm({ messages: [{ role: 'user', content: 'x' }] })).usage).toEqual({
+      promptTokens: 120,
+      completionTokens: 30,
+      totalTokens: 150,
+    });
+  });
+
   it('retries a 429 with exponential backoff and succeeds on the third attempt', async () => {
     const { fetch, calls } = stubFetch([
       () => jsonResponse({ error: { message: 'rate limited' } }, 429),

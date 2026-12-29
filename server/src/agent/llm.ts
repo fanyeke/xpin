@@ -5,7 +5,12 @@
 
 export type LlmMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
-export type LlmUsage = { promptTokens: number; completionTokens: number; totalTokens: number };
+export type LlmUsage = {
+  /** `null` when the provider sent no prompt count (some gateways report only a total). */
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number;
+};
 
 export type LlmRequest = {
   messages: LlmMessage[];
@@ -83,13 +88,21 @@ function retryable(status: number): boolean {
 /** Waits `ms` between attempts; tests inject a recorder so no wall-clock sleep is needed. */
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A count the provider actually sent; absent is `null`, never a padded zero. */
+function tokenCount(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  const count = Number(value);
+  return Number.isFinite(count) ? count : null;
+}
+
 function readUsage(payload: Payload): LlmUsage | null {
   const usage = payload.usage;
   if (usage === undefined || usage === null) return null;
-  const prompt = Number(usage.prompt_tokens ?? 0);
-  const completion = Number(usage.completion_tokens ?? 0);
-  const total = Number(usage.total_tokens ?? prompt + completion);
-  if (!Number.isFinite(prompt) || !Number.isFinite(completion) || !Number.isFinite(total)) return null;
+  const prompt = tokenCount(usage.prompt_tokens);
+  const completion = tokenCount(usage.completion_tokens);
+  const total = tokenCount(usage.total_tokens) ?? (prompt === null || completion === null ? null : prompt + completion);
+  // Nothing countable at all reads as "no usage" rather than as zero.
+  if (total === null) return null;
   return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
 }
 
