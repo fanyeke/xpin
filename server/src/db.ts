@@ -1,7 +1,18 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
+import type {
+  CardEvidence,
+  CardFeedback,
+  CardRecord,
+  RunRecord,
+  RunStatus,
+  SegmentFormat,
+  SegmentRecord,
+  SegmentState,
+  SegmentTrigger,
+  Utterance,
+} from './types.ts';
 
 export type DaySummary = {
   day: string;
@@ -23,6 +34,21 @@ export type XpinDb = {
   saveUtterances(segmentId: string, utterances: Utterance[]): void;
   listDayUtterances(day: string): Utterance[];
   listDays(): DaySummary[];
+  /** Replaces every card of the day, so a regenerate never leaves stale cards behind. */
+  replaceDayCards(day: string, cards: CardRecord[]): void;
+  listDayCards(day: string): CardRecord[];
+  getCard(id: string): CardRecord | undefined;
+  /** Returns the updated card, or undefined when the id is unknown. */
+  setCardFeedback(id: string, feedback: CardFeedback, at?: string): CardRecord | undefined;
+  /** Inserts a run in state `running` and returns its row id. */
+  insertRun(run: { day: string; started: string; status: RunStatus }): number;
+  finishRun(
+    id: number,
+    run: { finished: string; tokens: number | null; cost: number | null; status: RunStatus; error: string | null },
+  ): void;
+  getRun(id: number): RunRecord | undefined;
+  latestRun(day: string): RunRecord | undefined;
+  listDayRuns(day: string): RunRecord[];
   close(): void;
 };
 
@@ -101,6 +127,35 @@ CREATE TABLE IF NOT EXISTS feedback (
   at TEXT NOT NULL,
   PRIMARY KEY (review_id, card_id, at)
 );
+
+-- Inbox cards (v0.1.4): html after the allowlist, evidence as JSON, one feedback value per card.
+CREATE TABLE IF NOT EXISTS cards (
+  id TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  template TEXT NOT NULL,
+  title TEXT NOT NULL,
+  html TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  event_ids TEXT NOT NULL,
+  feedback TEXT,
+  created_at TEXT NOT NULL,
+  run_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cards_day ON cards(day, id);
+
+-- One row per Agent run (docs/04 §7.9): tokens and cost stay NULL when they are unknown.
+-- INTEGER PRIMARY KEY reuses the rowid, so no sqlite_sequence side table appears.
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY,
+  day TEXT NOT NULL,
+  started TEXT NOT NULL,
+  finished TEXT,
+  tokens INTEGER,
+  cost REAL,
+  status TEXT NOT NULL,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_day ON runs(day, id);
 `;
 
 type Row = Record<string, unknown>;
@@ -144,6 +199,44 @@ function toUtterance(row: Row): Utterance {
     offsetMs: num(row, 'offset_ms'),
     asrProvider: str(row, 'asr_provider'),
   };
+}
+
+function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function toCard(row: Row): CardRecord {
+  const record: CardRecord = {
+    id: str(row, 'id'),
+    day: str(row, 'day'),
+    template: str(row, 'template'),
+    title: str(row, 'title'),
+    html: str(row, 'html'),
+    eventIds: parseJson<string[]>(str(row, 'event_ids'), []),
+    evidence: parseJson<CardEvidence[]>(str(row, 'evidence'), []),
+    feedback: (optStr(row, 'feedback') as CardFeedback | undefined) ?? null,
+    createdAt: str(row, 'created_at'),
+    runId: num(row, 'run_id'),
+  };
+  return record;
+}
+
+function toRun(row: Row): RunRecord {
+  const run: RunRecord = {
+    id: num(row, 'id'),
+    day: str(row, 'day'),
+    started: str(row, 'started'),
+    finished: optStr(row, 'finished') ?? null,
+    tokens: row.tokens === null || row.tokens === undefined ? null : num(row, 'tokens'),
+    cost: row.cost === null || row.cost === undefined ? null : Number(row.cost),
+    status: str(row, 'status') as RunStatus,
+    error: optStr(row, 'error') ?? null,
+  };
+  return run;
 }
 
 const SEGMENT_COLUMNS = `id, day, started_at, duration_ms, format, sample_rate, trigger, device_id, source_name,
@@ -196,6 +289,27 @@ export function openDb(file: string): XpinDb {
       GROUP BY s.day
       ORDER BY s.day DESC`,
   );
+
+  const deleteDayCardsStmt = db.prepare('DELETE FROM cards WHERE day = ?');
+  const insertCardStmt = db.prepare(
+    `INSERT INTO cards (id, day, template, title, html, evidence, event_ids, feedback, created_at, run_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const dayCardsStmt = db.prepare('SELECT * FROM cards WHERE day = ? ORDER BY id');
+  const getCardStmt = db.prepare('SELECT * FROM cards WHERE id = ?');
+  const cardFeedbackStmt = db.prepare('UPDATE cards SET feedback = ? WHERE id = ?');
+  const insertRunStmt = db.prepare('INSERT INTO runs (day, started, status) VALUES (?, ?, ?)');
+  const finishRunStmt = db.prepare(
+    'UPDATE runs SET finished = ?, tokens = ?, cost = ?, status = ?, error = ? WHERE id = ?',
+  );
+  const getRunStmt = db.prepare('SELECT * FROM runs WHERE id = ?');
+  const latestRunStmt = db.prepare('SELECT * FROM runs WHERE day = ? ORDER BY id DESC LIMIT 1');
+  const dayRunsStmt = db.prepare('SELECT * FROM runs WHERE day = ? ORDER BY id');
+
+  const readCard = (id: string): CardRecord | undefined => {
+    const row = getCardStmt.get(id) as Row | undefined;
+    return row === undefined ? undefined : toCard(row);
+  };
 
   return {
     insertSegment(record) {
@@ -266,6 +380,68 @@ export function openDb(file: string): XpinDb {
         utteranceCount: num(row, 'utterance_count'),
         recordedMs: num(row, 'recorded_ms'),
       }));
+    },
+
+    replaceDayCards(day, cards) {
+      db.exec('BEGIN');
+      try {
+        deleteDayCardsStmt.run(day);
+        for (const card of cards) {
+          insertCardStmt.run(
+            card.id,
+            card.day,
+            card.template,
+            card.title,
+            card.html,
+            JSON.stringify(card.evidence),
+            JSON.stringify(card.eventIds),
+            card.feedback,
+            card.createdAt,
+            card.runId,
+          );
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    listDayCards(day) {
+      return (dayCardsStmt.all(day) as Row[]).map(toCard);
+    },
+
+    getCard(id) {
+      return readCard(id);
+    },
+
+    setCardFeedback(id, feedback) {
+      const result = cardFeedbackStmt.run(feedback, id);
+      if (Number(result.changes) === 0) return undefined;
+      return readCard(id);
+    },
+
+    insertRun(run) {
+      const result = insertRunStmt.run(run.day, run.started, run.status);
+      return Number(result.lastInsertRowid);
+    },
+
+    finishRun(id, run) {
+      finishRunStmt.run(run.finished, run.tokens, run.cost, run.status, run.error, id);
+    },
+
+    getRun(id) {
+      const row = getRunStmt.get(id) as Row | undefined;
+      return row === undefined ? undefined : toRun(row);
+    },
+
+    latestRun(day) {
+      const row = latestRunStmt.get(day) as Row | undefined;
+      return row === undefined ? undefined : toRun(row);
+    },
+
+    listDayRuns(day) {
+      return (dayRunsStmt.all(day) as Row[]).map(toRun);
     },
 
     close() {

@@ -51,3 +51,44 @@ export type DayTimeline = {
   gaps: Gap[];
   stats: { recordedMs: number; gapMs: number; utteranceCount: number; chars: number };
 };
+
+export type CardFeedback = 'useful' | 'not_useful' | 'dont_show_again';
+
+/** Where a card can be heard (docs/04 §3 Evidence). `start`/`end` come from segment + offset. */
+export type CardEvidence = {
+  start: string;
+  end: string;
+  segmentId: string;
+  offsetMs: number;
+  quote?: string;
+};
+
+/** A stored card (docs/04 §3 Card); `html` has already passed the allowlist sanitizer. */
+export type CardRecord = {
+  id: string;
+  day: string;
+  template: string;
+  title: string;
+  html: string;
+  eventIds: string[];
+  evidence: CardEvidence[];
+  feedback: CardFeedback | null;
+  createdAt: string;
+  runId: number;
+};
+
+export type RunStatus = 'running' | 'ok' | 'failed';
+
+/** One Agent run (docs/04 §7.9): what it cost and whether it finished. */
+export type RunRecord = {
+  id?: number;
+  day: string;
+  started: string;
+  finished: string | null;
+  /** Total tokens; `null` when the provider reported none (unknown, not zero). */
+  tokens: number | null;
+  /** Cost in the configured currency unit; `null` when no price is configured. */
+  cost: number | null;
+  status: RunStatus;
+  error: string | null;
+};
