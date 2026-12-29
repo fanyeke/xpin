@@ -78,7 +78,7 @@ uv pip install --python .venv/bin/python sherpa-onnx numpy
 
 任务里写的模型名 `sherpa-onnx-sense-voice-zh-int-2025-09-09` 在 k2-fsa 的 release 里不存在，实际下载的是 2025-09-09 那版 SenseVoice int8（中英日韩粤）。脚本对已存在的文件跳过，可重复跑；下载失败直接退出，不会留半截文件当模型用。
 
-`sensevoice_transcribe.py` 的约定：`--model-dir --vad-model --wav --language`，stdout 打一行 JSON `{"lines":[{"startMs":…,"endMs":…,"text":"…"}]}`；出错写 stderr 并返回非零。VAD 一点语音没切到时会整段再识别一次，不会把有声音的音频报成空。
+`sensevoice_transcribe.py` 的约定：`--model-dir --vad-model --wav --language`，stdout 打一行 JSON `{"lines":[{"startMs":…,"endMs":…,"text":"…"}]}`；出错写 stderr 并返回非零（崩溃不会被当成静音）。**没有整段兜底识别**：VAD 一点语音都没切到就输出 `{"lines": []}`——拿整段静音去问 SenseVoice 会幻觉出一个"我"（验收时 20 秒纯静音实测如此），那句话会进时间轴和复盘卡片。空就是空：分段仍然标 `transcribed`、句子数为 0（`test/pipeline.test.ts` 有这条），真静音不会永远卡在待转写。
 
 **没装模型也能跑**：`ASR_PROVIDER` 默认第一项是 `sensevoice`，Python 或模型缺失时它抛错，链自动退到 `whisper.cpp`，时间轴照常出字，`asrProvider` 记 `whisper.cpp`。
 

@@ -199,6 +199,18 @@ describe('transcription pipeline (docs/04 §6.1, §6.2a)', () => {
     expect(db.getSegment(segment.id)?.state).toBe('transcribed');
   });
 
+  it('marks a segment transcribed with no lines when the provider hears nothing (H8)', async () => {
+    const segment = received();
+    const silence: AsrProvider = { id: 'sensevoice', transcribe: async () => [] };
+
+    expect(await pipeline([silence]).runOnce()).toBe(1);
+
+    // Empty is empty: a silent segment is done, not failed and not retried forever.
+    expect(db.getSegment(segment.id)).toMatchObject({ state: 'transcribed' });
+    expect(db.listDayUtterances(localDay(RECORDED_AT))).toEqual([]);
+    expect(db.getSegment(segment.id)?.error).toBeUndefined();
+  });
+
   it('fails the segment when the decoder returns an unreadable payload', async () => {
     const segment = received();
     await pipeline([whisperWith(async () => ({ unexpected: true }))]).runOnce();
