@@ -30,6 +30,7 @@ export type DayDeleteFiles = {
 
 export type DayDeleteOutcome =
   | { status: 'not_found'; day: string }
+  | { status: 'starred'; day: string }
   | {
       status: 'deleted';
       day: string;
@@ -66,6 +67,9 @@ function inboxFilesOfDay(db: XpinDb, day: string): string[] {
  * resurrect rows for audio that may already be gone.
  */
 export function deleteDay(deps: DayDeleteDeps, day: string, options: DayDeleteOptions = {}): DayDeleteOutcome {
+  // A starred day is the one thing the owner asked to keep; deleting it takes an explicit force.
+  if (deps.db.isDayStarred(day) && options.force !== true) return { status: 'starred', day };
+
   const remove = deps.remove ?? ((path: string): void => rmSync(path, { recursive: true, force: true }));
   const audioDir = join(deps.dataDir, 'audio', day);
   const timelinePath = join(deps.dataDir, 'timeline', `${day}.json`);

@@ -72,6 +72,10 @@ export type XpinDb = {
    * into a crash.
    */
   deleteDay(day: string): Record<string, number>;
+  /** Starring a day keeps it forever: retention skips it, deleting it needs ?force=1 (docs/04 §8.4, §9.3). */
+  setDayStarred(day: string, starred: boolean): void;
+  isDayStarred(day: string): boolean;
+  listStarredDays(): string[];
   close(): void;
 };
 
@@ -174,6 +178,12 @@ CREATE TABLE IF NOT EXISTS feedback (
   at TEXT NOT NULL,
   PRIMARY KEY (review_id, card_id, at)
 );
+
+-- Starred days are kept forever (docs/04 §8.4, §9.3).
+CREATE TABLE IF NOT EXISTS days (
+  day TEXT PRIMARY KEY,
+  starred INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -194,6 +204,7 @@ const DAY_TABLES = [
   'cards',
   'feedback',
   'runs',
+  'days',
 ] as const;
 
 const str = (row: Row, column: string): string => String(row[column]);
@@ -320,6 +331,11 @@ export function openDb(file: string): XpinDb {
       ORDER BY s.day DESC`,
   );
   const tablesStmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'");
+  const setStarStmt = db.prepare(
+    'INSERT INTO days (day, starred) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET starred = excluded.starred',
+  );
+  const starStmt = db.prepare('SELECT starred FROM days WHERE day = ?');
+  const starredDaysStmt = db.prepare('SELECT day FROM days WHERE starred = 1 ORDER BY day');
 
   return {
     insertSegment(record) {
@@ -501,6 +517,19 @@ export function openDb(file: string): XpinDb {
         throw error;
       }
       return counts;
+    },
+
+    setDayStarred(day, starred) {
+      setStarStmt.run(day, starred ? 1 : 0);
+    },
+
+    isDayStarred(day) {
+      const row = starStmt.get(day) as Row | undefined;
+      return row !== undefined && num(row, 'starred') === 1;
+    },
+
+    listStarredDays() {
+      return (starredDaysStmt.all() as Row[]).map((row) => str(row, 'day'));
     },
 
     close() {

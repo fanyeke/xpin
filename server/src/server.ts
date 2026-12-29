@@ -426,6 +426,10 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         sendJson(res, 404, { error: 'unknown_day', day });
         return;
       }
+      if (outcome.status === 'starred') {
+        sendJson(res, 409, { error: 'day_starred', day, detail: 'unstar the day or pass ?force=1' });
+        return;
+      }
       sendJson(res, 200, outcome);
       return;
     }

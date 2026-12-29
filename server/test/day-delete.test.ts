@@ -296,6 +296,71 @@ describe('DELETE /v1/days/{day}?confirm=1 cascade (docs/04 §5.5)', () => {
   });
 });
 
+describe('starred days (docs/04 §8.4, §9.3)', () => {
+  it('refuses to delete a starred day without ?force=1 and leaves every byte alone', async () => {
+    db.setDayStarred(DAY, true);
+    const before = dayRowCounts(DAY);
+
+    const response = await deleteDay(DAY);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'day_starred',
+      day: DAY,
+      detail: 'unstar the day or pass ?force=1',
+    });
+
+    expect(dayRowCounts(DAY)).toEqual(before);
+    expect(existsSync(join(dataDir, 'audio', DAY))).toBe(true);
+    expect(existsSync(join(dataDir, 'inbox', 'pixel8-20261229.wav'))).toBe(true);
+    expect(logLines().filter((line) => line.event === 'day.deleted')).toEqual([]);
+  });
+
+  it('deletes a starred day when ?force=1 is passed and drops the star with it', async () => {
+    db.setDayStarred(DAY, true);
+
+    const response = await deleteDay(DAY, '?confirm=1&force=1');
+    const body = (await response.json()) as { forced: boolean };
+
+    expect(response.status).toBe(200);
+    expect(body.forced).toBe(true);
+    expect(db.isDayStarred(DAY)).toBe(false);
+    expect(db.listStarredDays()).toEqual([]);
+    expect(dayRowCounts(DAY).segments).toBe(0);
+    expect(existsSync(join(dataDir, 'audio', DAY))).toBe(false);
+    expect(logLines().find((line) => line.event === 'day.deleted')?.forced).toBe(true);
+  });
+});
+
+describe('deleting a day needs the phone token (docs/04 §4.2, §8.5)', () => {
+  it('answers 401 without a token and deletes nothing', async () => {
+    await server.close();
+    await boot({ skip: false, lan: false });
+
+    const response = await deleteDay(DAY);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized' });
+    expect(dayRowCounts(DAY).segments).toBe(2);
+    expect(existsSync(join(dataDir, 'audio', DAY))).toBe(true);
+
+    const authorized = await deleteDay(DAY, '?confirm=1', { authorization: `Bearer ${pairing.token()}` });
+    expect(authorized.status).toBe(200);
+    expect(dayRowCounts(DAY).segments).toBe(0);
+  });
+
+  it('accepts the paired token', async () => {
+    await server.close();
+    await boot({ skip: false, lan: false });
+    db.setDayStarred(DAY, true);
+
+    const denied = await deleteDay(DAY, '?confirm=1&force=1', { authorization: 'Bearer not-the-token' });
+    expect(denied.status).toBe(401);
+
+    const response = await deleteDay(DAY, '?confirm=1&force=1', { authorization: `Bearer ${pairing.token()}` });
+    expect(response.status).toBe(200);
+    expect(dayRowCounts(DAY).segments).toBe(0);
+  });
+});
+
 describe('day deletion file failures (docs/dev/retention.md)', () => {
   it('logs a file it cannot remove and keeps the rows deleted instead of rolling back', () => {
     const dir = join(dataDir, 'logs', 'unremovable');
