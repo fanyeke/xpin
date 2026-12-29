@@ -212,7 +212,7 @@ kill_pid_file /tmp/xpin-mock.pid
 kill_pid_file /tmp/xpin-metro.pid
 sleep 1
 rm -rf "$MOCK_DIR" && mkdir -p "$MOCK_DIR"
-(nohup node "$PHONE_DIR/scripts/mock-server.mjs" > "$MOCK_LOG" 2>&1 & echo $! > /tmp/xpin-mock.pid)
+(XPIN_MOCK_PERMISSIVE=1 nohup node "$PHONE_DIR/scripts/mock-server.mjs" > "$MOCK_LOG" 2>&1 & echo $! > /tmp/xpin-mock.pid)
 for _ in $(seq 1 20); do
   grep -aq "mock server listening" "$MOCK_LOG" && break
   sleep 0.5

@@ -2,6 +2,14 @@ export type RecorderState = 'idle' | 'recording' | 'paused' | 'stopped';
 
 export type PauseReason = 'call' | 'focus-loss' | 'pause';
 
+export type GapReason = 'pause' | 'call' | 'focus-loss' | 'app-killed' | 'silent';
+
+export type GapEvent = {
+  startedAtMs: number;
+  endedAtMs: number;
+  reason: GapReason;
+};
+
 export type RecorderStatus = {
   state: RecorderState;
   pauseReason: PauseReason | null;
@@ -9,6 +17,8 @@ export type RecorderStatus = {
   pendingUploads: number;
   uploadedCount: number;
   batteryPct: number | null;
+  needsPairing: boolean;
+  recentGaps: GapEvent[];
 };
 
 export type PermissionStatus = {
@@ -22,6 +32,15 @@ export type RecorderSettings = {
   serverUrl: string;
   token: string;
   deviceId: string;
+  vadEnabled: boolean;
+  cleanupAfterHours: number;
+  paired: boolean;
+};
+
+export type PairOutcome = {
+  ok: boolean;
+  serverVersion: string;
+  message: string;
 };
 
 export const INITIAL_STATUS: RecorderStatus = {
@@ -31,4 +50,6 @@ export const INITIAL_STATUS: RecorderStatus = {
   pendingUploads: 0,
   uploadedCount: 0,
   batteryPct: null,
+  needsPairing: false,
+  recentGaps: [],
 };

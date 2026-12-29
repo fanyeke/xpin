@@ -7,6 +7,12 @@ interface SegmentSink {
   fun onAudio(bytes: ByteArray, offset: Int, length: Int)
 
   fun onSegmentClosed(info: SegmentInfo)
+
+  /** A closed segment that was shorter than the VAD minimum; the caller drops what it wrote. */
+  fun onSegmentDiscarded(info: SegmentInfo) {}
+
+  /** Audio missing between two segments, for the local gap log. */
+  fun onGap(gap: GapRecord) {}
 }
 
 /**
@@ -14,13 +20,16 @@ interface SegmentSink {
  * length); wall-clock timestamps and pause gaps come from the injected [Clock].
  *
  * Segments are opened lazily on their first audio frame, so a pause/stop without any audio never
- * leaves an empty file behind.
+ * leaves an empty file behind. With a [VadGate] attached the engine only writes audio while
+ * someone talks: speech opens a segment whose head is the gate's pre-roll, two seconds of silence
+ * closes it, and a burst shorter than the gate minimum is reported as discarded.
  */
 class RecorderEngine(
   private val config: RecorderConfig,
   private val clock: Clock,
   private val segmentIdGenerator: SegmentIdGenerator,
   private val sink: SegmentSink,
+  private val vad: VadGate? = null,
 ) {
   var state: RecorderState = RecorderState.IDLE
     private set
@@ -34,12 +43,16 @@ class RecorderEngine(
   private var segmentInterruption: InterruptionBefore = InterruptionBefore.NONE
   private var segmentBytes: Long = 0L
   private var lastEndedAtMs: Long? = null
+  private var gapOpenAtMs: Long? = null
+  private var gapOpenReason: GapReason? = null
 
   @Synchronized
   fun start(): Boolean {
     if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) return false
     lastEndedAtMs = null
     pauseReason = null
+    clearGap()
+    vad?.reset()
     resetOpenSegment()
     beginSegment(
       startedAtMs = clock.nowMs(),
@@ -54,7 +67,9 @@ class RecorderEngine(
   fun pause(reason: InterruptionBefore = InterruptionBefore.PAUSE): Boolean {
     if (state != RecorderState.RECORDING) return false
     if (reason == InterruptionBefore.NONE) return false
-    closeOpenSegment(clock.nowMs())
+    val now = clock.nowMs()
+    closeOpenSegment(now)
+    openGap(now, gapReasonFor(reason))
     pauseReason = reason
     state = RecorderState.PAUSED
     return true
@@ -66,6 +81,7 @@ class RecorderEngine(
     val reason = pauseReason ?: InterruptionBefore.PAUSE
     val now = clock.nowMs()
     val gap = lastEndedAtMs?.let { maxOf(0L, now - it) }
+    emitGap(now)
     resetOpenSegment()
     beginSegment(startedAtMs = now, prevGapMs = gap, interruptionBefore = reason)
     pauseReason = null
@@ -76,10 +92,13 @@ class RecorderEngine(
   @Synchronized
   fun stop(): Boolean {
     if (state != RecorderState.RECORDING && state != RecorderState.PAUSED) return false
-    if (state == RecorderState.RECORDING) closeOpenSegment(clock.nowMs())
+    val now = clock.nowMs()
+    if (state == RecorderState.RECORDING) closeOpenSegment(now)
+    emitGap(now)
     resetOpenSegment()
     lastEndedAtMs = null
     pauseReason = null
+    clearGap()
     state = RecorderState.STOPPED
     return true
   }
@@ -102,8 +121,18 @@ class RecorderEngine(
   fun onAudioFrame(bytes: ByteArray, length: Int) {
     if (state != RecorderState.RECORDING || length <= 0) return
     require(length <= bytes.size) { "length $length exceeds buffer ${bytes.size}" }
+    val gate = vad
+    if (gate == null) {
+      writeAudio(bytes, 0, length)
+      return
+    }
+    gate.onPcm(bytes, 0, length) { output -> handleVadOutput(output) }
+  }
+
+  private fun writeAudio(bytes: ByteArray, offset: Int, length: Int) {
+    if (length <= 0) return
     openSegmentIfNeeded()
-    var offset = 0
+    var position = offset
     var remaining = length
     while (remaining > 0) {
       val budget = config.segmentBytes
@@ -113,14 +142,89 @@ class RecorderEngine(
         continue
       }
       val take = minOf(remaining.toLong(), room).toInt()
-      sink.onAudio(bytes, offset, take)
-      offset += take
+      sink.onAudio(bytes, position, take)
+      position += take
       remaining -= take
       segmentBytes += take
       if (segmentBytes >= budget) {
         rotateSegment()
       }
     }
+  }
+
+  private fun handleVadOutput(output: VadOutput) {
+    when (output) {
+      is VadOutput.Open -> {
+        openGatedSegment(preRollBytes = output.preRoll.size)
+        writeAudio(output.preRoll, 0, output.preRoll.size)
+      }
+      is VadOutput.Append -> {
+        if (segmentId == null) openGatedSegment(preRollBytes = 0)
+        writeAudio(output.pcm, 0, output.pcm.size)
+      }
+      is VadOutput.Close -> closeGatedSegment(discard = output.discard)
+    }
+  }
+
+  /** Speech opened a segment at wall-clock [now] minus the [preRollBytes] written ahead of it. */
+  private fun openGatedSegment(preRollBytes: Int) {
+    if (segmentId != null) return
+    val startedAtMs = clock.nowMs() - bytesToMs(preRollBytes.toLong())
+    emitGap(startedAtMs)
+    beginSegment(
+      startedAtMs = startedAtMs,
+      prevGapMs = lastEndedAtMs?.let { maxOf(0L, startedAtMs - it) },
+      interruptionBefore = InterruptionBefore.NONE,
+    )
+    openSegmentIfNeeded()
+  }
+
+  private fun closeGatedSegment(discard: Boolean) {
+    val id = segmentId
+    val info = id?.let {
+      SegmentInfo(
+        segmentId = it,
+        startedAtMs = segmentStartedAtMs,
+        durationMs = bytesToMs(segmentBytes),
+        prevGapMs = segmentPrevGapMs,
+        interruptionBefore = segmentInterruption,
+      )
+    }
+    resetOpenSegment()
+    val endedAtMs = clock.nowMs()
+    if (info != null) {
+      if (discard) sink.onSegmentDiscarded(info) else sink.onSegmentClosed(info)
+    }
+    lastEndedAtMs = endedAtMs
+    openGap(endedAtMs, GapReason.SILENT)
+  }
+
+  private fun openGap(atMs: Long, reason: GapReason?) {
+    if (reason == null) return
+    if (gapOpenAtMs == null) gapOpenAtMs = atMs
+    gapOpenReason = reason
+  }
+
+  private fun emitGap(endedAtMs: Long) {
+    val startedAtMs = gapOpenAtMs
+    val reason = gapOpenReason
+    gapOpenAtMs = null
+    gapOpenReason = null
+    if (startedAtMs == null || reason == null) return
+    if (endedAtMs <= startedAtMs) return
+    sink.onGap(GapRecord(startedAtMs, endedAtMs, reason))
+  }
+
+  private fun clearGap() {
+    gapOpenAtMs = null
+    gapOpenReason = null
+  }
+
+  private fun gapReasonFor(reason: InterruptionBefore): GapReason? = when (reason) {
+    InterruptionBefore.PAUSE -> GapReason.PAUSE
+    InterruptionBefore.CALL -> GapReason.CALL
+    InterruptionBefore.FOCUS_LOSS -> GapReason.FOCUS_LOSS
+    InterruptionBefore.NONE -> null
   }
 
   @Synchronized

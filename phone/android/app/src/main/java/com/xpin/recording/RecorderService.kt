@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
@@ -39,9 +40,12 @@ class RecorderService : Service() {
   companion object {
     private const val TAG = "XpinRecorder"
     private const val SEGMENTS_DIR = "segments"
+    private const val QUEUE_DB = "queue.db"
     private const val CHANNEL_ID = "xpin_recorder"
     private const val NOTIFICATION_ID = 3301
     private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
+    private const val HEARTBEAT_MS = 5_000L
+    private const val RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
 
     const val ACTION_START = "com.xpin.recording.action.START"
     const val ACTION_PAUSE = "com.xpin.recording.action.PAUSE"
@@ -54,9 +58,16 @@ class RecorderService : Service() {
   private lateinit var store: SegmentStore
   private lateinit var stats: RecorderStats
   private lateinit var config: RecorderConfig
-  private lateinit var queue: UploadQueue
+  private lateinit var queueDb: SqlDatabase
+  private lateinit var queue: SegmentQueue
+  private lateinit var queueUploader: QueueUploader
+  private lateinit var gapLog: GapLog
+  private lateinit var sessionWatch: SessionWatch
+  private lateinit var statusClient: StatusClient
+  private lateinit var reconciler: Reconciler
   private lateinit var audioManager: AudioManager
   private lateinit var notificationManager: NotificationManager
+  private lateinit var vadGate: VadGate
 
   private var engine: RecorderEngine? = null
   private var currentWriter: WavWriter? = null
@@ -75,6 +86,10 @@ class RecorderService : Service() {
   private val uploadLock = Any()
   private var uploadQueued = false
   private var uploadRequested = false
+  private var lastAliveAtMs = 0L
+  private var lastReconcileAtMs = 0L
+  private var connectivity: ConnectivityManager? = null
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   private val sink = object : SegmentSink {
     override fun onSegmentStarted(info: SegmentInfo) {
@@ -116,6 +131,7 @@ class RecorderService : Service() {
         try {
           store.finalizeSegment(info, settings.deviceId())
           stats.addRecordedMs(System.currentTimeMillis(), info.durationMs)
+          enqueueSegment(info)
         } catch (e: Exception) {
           Log.e(TAG, "finalize segment ${info.segmentId} failed", e)
         }
@@ -123,6 +139,24 @@ class RecorderService : Service() {
       } else {
         store.tempFile(info.segmentId).delete()
       }
+      mainHandler.post { refreshForegroundUi() }
+    }
+
+    /** A burst shorter than the VAD minimum: drop the file instead of queueing it. */
+    override fun onSegmentDiscarded(info: SegmentInfo) {
+      val writer = currentWriter
+      currentWriter = null
+      try {
+        writer?.close()
+      } catch (e: Exception) {
+        Log.w(TAG, "closing a discarded segment failed", e)
+      }
+      store.tempFile(info.segmentId).delete()
+      Log.d(TAG, "discarded ${info.durationMs} ms segment ${info.segmentId}")
+    }
+
+    override fun onGap(gap: GapRecord) {
+      gapLog.add(gap)
       mainHandler.post { refreshForegroundUi() }
     }
   }
@@ -140,6 +174,11 @@ class RecorderService : Service() {
       refreshForegroundUi()
       val state = engine?.state
       if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) {
+        val now = System.currentTimeMillis()
+        if (now - lastAliveAtMs >= HEARTBEAT_MS) {
+          lastAliveAtMs = now
+          sessionWatch.markAlive(now)
+        }
         mainHandler.postDelayed(this, 1_000L)
       } else {
         tickerRunning = false
@@ -151,7 +190,10 @@ class RecorderService : Service() {
     super.onCreate()
     RecorderRuntime.init(this)
     val kv: KeyValueStore = SharedPrefsKeyValueStore(this)
-    settings = RecorderSettings(kv, BuildConfig.SEGMENT_DURATION_MS)
+    settings = RecorderSettings(kv, BuildConfig.SEGMENT_DURATION_MS, KeystoreCipher())
+    gapLog = GapLog(kv)
+    sessionWatch = SessionWatch(kv)
+    vadGate = VadGate(VadConfig(), SpeechDetectors.create(this), enabled = settings.vadEnabled())
     store = SegmentStore(File(filesDir, SEGMENTS_DIR))
     stats = RecorderStats(kv)
     config = RecorderConfig(segmentDurationMs = settings.defaultSegmentDurationMs)
@@ -165,9 +207,16 @@ class RecorderService : Service() {
       tokenProvider = { settings.token() },
       client = client,
     )
-    queue = UploadQueue(store, uploader, UploadPolicy(), ThreadSleeper) {
+    queueDb = AndroidSqlDatabase(File(filesDir, QUEUE_DB))
+    queue = SegmentQueue(queueDb)
+    queueUploader = QueueUploader(queue, uploader, SystemWallClock) {
+      Log.w(TAG, "upload rejected the token: the phone needs to be paired again")
       mainHandler.post { refreshForegroundUi() }
     }
+    statusClient = StatusClient({ settings.serverUrl() }, { settings.token() }, client)
+    reconciler = Reconciler(queue, SystemWallClock, log = { message -> Log.d(TAG, message) })
+    QueueRecovery.recover(queue, store)
+    registerNetworkCallback()
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     createNotificationChannel()
@@ -201,6 +250,14 @@ class RecorderService : Service() {
     releaseWakeLock()
     uploadExecutor.shutdownNow()
     mainHandler.removeCallbacksAndMessages(null)
+    unregisterNetworkCallback()
+    if (::queueDb.isInitialized) {
+      try {
+        queueDb.close()
+      } catch (e: Exception) {
+        Log.w(TAG, "closing the queue database failed", e)
+      }
+    }
     super.onDestroy()
   }
 
@@ -222,7 +279,9 @@ class RecorderService : Service() {
       clock = SystemWallClock,
       segmentIdGenerator = SegmentIdGenerator(settings.deviceId(), settings.nextBootSeq()),
       sink = sink,
+      vad = vadGate,
     )
+    sessionWatch.beginSession(System.currentTimeMillis())?.let { gapLog.add(it) }
     newEngine.start()
     engine = newEngine
     enterForeground()
@@ -266,6 +325,7 @@ class RecorderService : Service() {
       return
     }
     current.stop()
+    sessionWatch.endSession()
     val finalStatus = currentStatus()
     stopCapture()
     abandonAudioFocus()
@@ -285,8 +345,30 @@ class RecorderService : Service() {
       finishIfNotForeground()
       return
     }
-    queue.forgetAbandoned()
+    queueUploader.clearUnauthorized()
+    vadGate.enabled = settings.vadEnabled()
     scheduleUpload()
+  }
+
+  /** Adds a freshly closed segment to the durable queue; the upload thread drains it later. */
+  private fun enqueueSegment(info: SegmentInfo) {
+    queue.enqueue(
+      QueueEntry(
+        segmentId = info.segmentId,
+        deviceId = settings.deviceId(),
+        wavPath = store.wavFile(info.segmentId).absolutePath,
+        startedAtMs = info.startedAtMs,
+        durationMs = info.durationMs,
+        prevGapMs = info.prevGapMs,
+        interruptionBefore = info.interruptionBefore.wire,
+        trigger = "continuous",
+        status = QueueStatus.PENDING,
+        attempts = 0,
+        nextAttemptAtMs = 0L,
+        lastError = null,
+        uploadedAtMs = null,
+      ),
+    )
   }
 
   private fun finishIfNotForeground() {
@@ -463,6 +545,44 @@ class RecorderService : Service() {
     mainHandler.removeCallbacks(ticker)
   }
 
+  /**
+   * When the network comes back, backed-off rows become due at once so a segment recorded offline
+   * goes up as soon as the phone is online again instead of waiting out a 10 minute backoff.
+   */
+  private fun registerNetworkCallback() {
+    val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+    connectivity = manager
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: android.net.Network) {
+        try {
+          val now = System.currentTimeMillis()
+          queue.acceleratePending(now)
+          lastReconcileAtMs = 0L
+          scheduleUpload()
+        } catch (e: Exception) {
+          Log.w(TAG, "network callback failed", e)
+        }
+      }
+    }
+    networkCallback = callback
+    try {
+      manager.registerDefaultNetworkCallback(callback)
+    } catch (e: Exception) {
+      Log.w(TAG, "cannot register the network callback", e)
+    }
+  }
+
+  private fun unregisterNetworkCallback() {
+    val manager = connectivity ?: return
+    val callback = networkCallback ?: return
+    try {
+      manager.unregisterNetworkCallback(callback)
+    } catch (e: Exception) {
+      Log.w(TAG, "unregistering the network callback failed", e)
+    }
+    networkCallback = null
+  }
+
   private fun scheduleUpload() {
     synchronized(uploadLock) {
       uploadRequested = true
@@ -477,16 +597,64 @@ class RecorderService : Service() {
       synchronized(uploadLock) {
         if (!uploadRequested) {
           uploadQueued = false
+          queueUploader.let { worker ->
+            val nextAt = worker.nextDueAtMs()
+            if (!worker.unauthorized && nextAt != null) {
+              val waitMs = (nextAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
+              mainHandler.postDelayed({ scheduleUpload() }, waitMs)
+            }
+          }
           return
         }
         uploadRequested = false
       }
       try {
-        queue.processPending()
+        queueUploader.processDue()
       } catch (e: Exception) {
         Log.e(TAG, "upload loop failed", e)
       }
+      if (!queueUploader.unauthorized && queue.pendingCount() == 0) {
+        reconcileIfDue()
+      }
       mainHandler.post { refreshForegroundUi() }
+      if (queueUploader.unauthorized) {
+        synchronized(uploadLock) { uploadQueued = false }
+        return
+      }
+    }
+  }
+
+  /**
+   * With the queue empty and a paired token, asks the computer what it actually holds for today
+   * and yesterday and repairs the difference: missing segments go back into the queue, uploaded
+   * WAVs older than the retention window are deleted. Runs at most every ten minutes.
+   */
+  private fun reconcileIfDue() {
+    val now = System.currentTimeMillis()
+    if (now - lastReconcileAtMs < RECONCILE_INTERVAL_MS) return
+    if (!settings.isPaired()) return
+    lastReconcileAtMs = now
+    val retentionMs = Reconciler.retentionMsFromHours(settings.cleanupAfterHours())
+    for (offset in 0..1) {
+      val startedAt = now - offset * 24L * 60L * 60L * 1000L
+      val day = TimeFormats.dayKey(startedAt)
+      when (val result = statusClient.fetch(day)) {
+        is StatusResult.Loaded -> {
+          try {
+            val report = reconciler.reconcile(day, result, retentionMs)
+            if (report.requeued.isNotEmpty()) scheduleUpload()
+          } catch (e: Exception) {
+            Log.w(TAG, "reconcile failed for $day", e)
+          }
+        }
+        StatusResult.Unauthorized -> {
+          if (!queueUploader.unauthorized) {
+            queueUploader.markUnauthorizedByServer()
+          }
+          return
+        }
+        else -> return
+      }
     }
   }
 
@@ -498,8 +666,11 @@ class RecorderService : Service() {
       state = current?.state ?: RecorderState.IDLE,
       pauseReason = current?.pauseReason,
       todayRecordedMs = stats.todayRecordedMs(now) + openMs,
-      pendingUploads = store.pendingCount(),
+      pendingUploads = queue.pendingCount(),
       uploadedCount = store.uploadedCount(),
+      needsPairing = (settings.serverUrl().isNotBlank() && !settings.isPaired()) ||
+        queueUploader.unauthorized,
+      recentGaps = gapLog.recent(5),
     )
   }
 

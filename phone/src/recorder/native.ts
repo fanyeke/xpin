@@ -1,6 +1,8 @@
 import {NativeEventEmitter} from 'react-native';
 import NativeXpinRecording from './spec/NativeXpinRecording';
 import type {
+  NativeGapPayload,
+  NativePairPayload,
   NativePermissionsPayload,
   NativeSettingsPayload,
   NativeStatusPayload,
@@ -8,6 +10,9 @@ import type {
 } from './spec/NativeXpinRecording';
 import {INITIAL_STATUS} from './types';
 import type {
+  GapEvent,
+  GapReason,
+  PairOutcome,
   PauseReason,
   PermissionStatus,
   RecorderSettings,
@@ -21,12 +26,17 @@ export const STATUS_EVENT = 'XpinRecorderStatus';
 
 const RECORDER_STATES: RecorderState[] = ['idle', 'recording', 'paused', 'stopped'];
 const PAUSE_REASONS: PauseReason[] = ['call', 'focus-loss', 'pause'];
+const GAP_REASONS: GapReason[] = ['pause', 'call', 'focus-loss', 'app-killed', 'silent'];
 
 export interface RecorderBridge {
   getStatus(): Promise<RecorderStatus>;
   getPermissions(): Promise<PermissionStatus>;
   getSettings(): Promise<RecorderSettings>;
   saveSettings(serverUrl: string, token: string): Promise<void>;
+  pair(code: string): Promise<PairOutcome>;
+  unpair(): Promise<void>;
+  testConnection(serverUrl: string): Promise<PairOutcome>;
+  setVadEnabled(enabled: boolean): Promise<void>;
   requestMicPermission(): Promise<boolean>;
   requestNotificationPermission(): Promise<boolean>;
   openBatteryOptimizationSettings(): Promise<boolean>;
@@ -35,6 +45,19 @@ export interface RecorderBridge {
   resume(): Promise<void>;
   stop(): Promise<void>;
   onStatus(listener: (status: RecorderStatus) => void): () => void;
+}
+
+function mapGap(payload: NativeGapPayload): GapEvent | null {
+  if (!payload || typeof payload !== 'object') {
+    return null;
+  }
+  const reason = GAP_REASONS.includes(payload.reason as GapReason)
+    ? (payload.reason as GapReason)
+    : null;
+  if (!reason || !Number.isFinite(payload.startedAtMs) || !Number.isFinite(payload.endedAtMs)) {
+    return null;
+  }
+  return {startedAtMs: payload.startedAtMs, endedAtMs: payload.endedAtMs, reason};
 }
 
 export function mapStatusPayload(payload: NativeStatusPayload): RecorderStatus {
@@ -50,6 +73,12 @@ export function mapStatusPayload(payload: NativeStatusPayload): RecorderStatus {
     payload.batteryPct <= 100
       ? payload.batteryPct
       : null;
+  const recentGaps = Array.isArray(payload.recentGaps)
+    ? payload.recentGaps
+        .map(mapGap)
+        .filter((gap): gap is GapEvent => gap !== null)
+        .slice(0, 5)
+    : [];
   return {
     state,
     pauseReason: state === 'paused' ? rawPauseReason : null,
@@ -60,6 +89,8 @@ export function mapStatusPayload(payload: NativeStatusPayload): RecorderStatus {
     pendingUploads: Math.max(0, Math.floor(payload.pendingUploads || 0)),
     uploadedCount: Math.max(0, Math.floor(payload.uploadedCount || 0)),
     batteryPct,
+    needsPairing: payload.needsPairing === true,
+    recentGaps,
   };
 }
 
@@ -77,6 +108,20 @@ function mapSettings(payload: NativeSettingsPayload): RecorderSettings {
     serverUrl: payload.serverUrl ?? '',
     token: payload.token ?? '',
     deviceId: payload.deviceId ?? '',
+    vadEnabled: payload.vadEnabled !== false,
+    cleanupAfterHours:
+      Number.isFinite(payload.cleanupAfterHours) && payload.cleanupAfterHours > 0
+        ? payload.cleanupAfterHours
+        : 24,
+    paired: payload.paired === true,
+  };
+}
+
+function mapPairOutcome(payload: NativePairPayload): PairOutcome {
+  return {
+    ok: payload?.ok === true,
+    serverVersion: payload?.serverVersion ?? '',
+    message: payload?.message ?? '',
   };
 }
 
@@ -92,8 +137,19 @@ function unavailableBridge(): RecorderBridge {
       batteryOptimizationIgnored: false,
       sdkInt: 0,
     }),
-    getSettings: async () => ({serverUrl: '', token: '', deviceId: ''}),
+    getSettings: async () => ({
+      serverUrl: '',
+      token: '',
+      deviceId: '',
+      vadEnabled: true,
+      cleanupAfterHours: 24,
+      paired: false,
+    }),
     saveSettings: unavailable,
+    pair: unavailable,
+    unpair: unavailable,
+    testConnection: unavailable,
+    setVadEnabled: unavailable,
     requestMicPermission: async () => false,
     requestNotificationPermission: async () => false,
     openBatteryOptimizationSettings: async () => false,
@@ -115,6 +171,10 @@ export function createBridge(spec: Spec | null): RecorderBridge {
     getPermissions: async () => mapPermissions(await spec.getPermissions()),
     getSettings: async () => mapSettings(await spec.getSettings()),
     saveSettings: (serverUrl, token) => spec.saveSettings(serverUrl, token),
+    pair: async code => mapPairOutcome(await spec.pair(code)),
+    unpair: () => spec.unpair(),
+    testConnection: async serverUrl => mapPairOutcome(await spec.testConnection(serverUrl)),
+    setVadEnabled: enabled => spec.setVadEnabled(enabled),
     requestMicPermission: () => spec.requestMicPermission(),
     requestNotificationPermission: () => spec.requestNotificationPermission(),
     openBatteryOptimizationSettings: () => spec.openBatteryOptimizationSettings(),

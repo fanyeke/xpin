@@ -1,5 +1,5 @@
 import React, {useState} from 'react';
-import {StyleSheet, Text, TextInput, View} from 'react-native';
+import {StyleSheet, Switch, Text, TextInput, View} from 'react-native';
 import {Card, Notice, PillButton, Screen} from '../components';
 import {colors, spacing} from '../theme';
 import type {RecorderSettings} from '../types';
@@ -11,6 +11,9 @@ type Props = {
   onChangeServerUrl: (value: string) => void;
   onChangeToken: (value: string) => void;
   onSave: () => Promise<void>;
+  onUnpair: () => Promise<void>;
+  onToggleVad: (enabled: boolean) => Promise<void>;
+  onOpenPairing: () => void;
   onBack: () => void;
 };
 
@@ -21,6 +24,9 @@ export function SettingsScreen({
   onChangeServerUrl,
   onChangeToken,
   onSave,
+  onUnpair,
+  onToggleVad,
+  onOpenPairing,
   onBack,
 }: Props) {
   const [saved, setSaved] = useState(false);
@@ -36,6 +42,8 @@ export function SettingsScreen({
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const vadEnabled = settings?.vadEnabled !== false;
 
   return (
     <Screen title="设置" caption="手机端手动填写电脑地址与配对 token" onBack={onBack}>
@@ -70,6 +78,19 @@ export function SettingsScreen({
             {settings?.deviceId || '—'}
           </Text>
         </View>
+        <View style={styles.switchRow}>
+          <Text style={styles.label}>VAD 门控（安静时不录）</Text>
+          <Switch
+            testID="settings-vad"
+            value={vadEnabled}
+            onValueChange={value => {
+              onToggleVad(value);
+            }}
+          />
+        </View>
+        <Text style={styles.hint}>
+          {`已上传的 WAV 在电脑确认后保留 ${settings?.cleanupAfterHours ?? 24} 小时`}
+        </Text>
       </Card>
       {saved ? <Notice>已保存</Notice> : null}
       {error ? <Notice>保存失败：{error}</Notice> : null}
@@ -79,6 +100,20 @@ export function SettingsScreen({
         variant="primary"
         onPress={() => {
           handleSave();
+        }}
+      />
+      <PillButton
+        testID="settings-pair"
+        label={settings?.paired ? '重新配对' : '配对'}
+        variant="glass"
+        onPress={onOpenPairing}
+      />
+      <PillButton
+        testID="settings-unpair"
+        label="解除配对"
+        variant="glass"
+        onPress={() => {
+          onUnpair();
         }}
       />
     </Screen>
@@ -102,6 +137,15 @@ const styles = StyleSheet.create({
   },
   deviceRow: {
     gap: 2,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  hint: {
+    color: colors.inkMuted,
+    fontSize: 12,
   },
   deviceId: {
     color: colors.inkPrimary,

@@ -11,8 +11,17 @@ import java.util.TimeZone
 
 enum class UploadOutcome {
   SUCCESS,
+
+  /** 5xx, other 4xx and network errors: wait for the backoff and try again. */
   RETRYABLE_FAILURE,
-  TERMINAL_FAILURE,
+
+  /** 401: the token is stale. Stop uploading until the phone is paired again. */
+  UNAUTHORIZED,
+
+  /** 413: the computer refused the body size. Keep the segment for a human. */
+  TOO_LARGE,
+
+  /** No server address configured: nothing to do yet. */
   NOT_CONFIGURED,
 }
 
@@ -66,7 +75,8 @@ class SegmentUploader(
         when {
           response.isSuccessful -> UploadOutcome.SUCCESS
           response.code == 409 -> UploadOutcome.SUCCESS
-          response.code == 401 -> UploadOutcome.TERMINAL_FAILURE
+          response.code == 401 -> UploadOutcome.UNAUTHORIZED
+          response.code == 413 -> UploadOutcome.TOO_LARGE
           else -> UploadOutcome.RETRYABLE_FAILURE
         }
       }
