@@ -79,7 +79,7 @@ export function PairingScreen({
         />
         <PillButton
           testID="pairing-pair"
-          label={busy ? '配对中…' : '配对'}
+          label={busy ? '配对中…' : '开始配对'}
           variant="primary"
           enabled={!busy}
           onPress={() => {

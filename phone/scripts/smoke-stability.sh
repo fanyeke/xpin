@@ -275,13 +275,14 @@ type_into_edittext 0 "$SERVER_URL"
 type_into_edittext 1 "$pair_code"
 adb exec-out screencap -p > "$PAIR_SCREENSHOT"
 echo "screenshot=$PAIR_SCREENSHOT"
-ui_tap_text 配对
+pairs_before=$(grep -ac '"result":"PAIR 200"' "$MOCK_LOG" 2>/dev/null || true)
+ui_tap_text 开始配对
 for _ in $(seq 1 15); do
-  grep -aq '"result":"PAIR 200"' "$MOCK_LOG" && break
+  [ "$(grep -ac '"result":"PAIR 200"' "$MOCK_LOG" 2>/dev/null || true)" -gt "$pairs_before" ] && break
   sleep 1
 done
-if grep -aq '"result":"PAIR 200"' "$MOCK_LOG"; then
-  ok "手机用配对码 $pair_code 配对成功（mock 记录 PAIR 200）"
+if [ "$(grep -ac '"result":"PAIR 200"' "$MOCK_LOG" 2>/dev/null || true)" -gt "$pairs_before" ]; then
+  ok "手机用配对码 $pair_code 配对成功（mock 新增一条 PAIR 200）"
 else
   bad "配对没有到达 mock: $(tail -3 "$MOCK_LOG")"
 fi
