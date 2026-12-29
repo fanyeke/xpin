@@ -1,20 +1,23 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { createWhisperRunner, type WhisperRunner } from './asr/whisper-cli.ts';
+import type { AsrProvider } from './asr/provider.ts';
+import { buildProvider, buildProviders } from './asr/providers.ts';
+import { LEFT_PROVIDER, RIGHT_PROVIDER } from './asr/quality.ts';
 import { transcodeToWav } from './audio.ts';
 import type { Config } from './config.ts';
 import { openDb, type XpinDb } from './db.ts';
 import { createInboxWatcher, type InboxWatcher } from './inbox.ts';
 import type { Transcode } from './ingest.ts';
 import { createLogger, type Logger } from './log.ts';
+import { createPairing, type PairingService } from './pairing.ts';
 import { createPipeline, type Pipeline } from './pipeline.ts';
-import { startServer, type HttpServer } from './server.ts';
+import { isLoopback, startServer, type HttpServer } from './server.ts';
 
 export type AppOptions = {
   config: Config;
-  /** Test seams: real ffmpeg and whisper-cli are used when these are omitted. */
+  /** Test seams: real ffmpeg, whisper-cli and sherpa-onnx are used when these are omitted. */
   transcode?: Transcode;
-  runWhisper?: WhisperRunner;
+  providers?: AsrProvider[];
   now?: () => Date;
 };
 
@@ -39,16 +42,19 @@ export function createApp(options: AppOptions): App {
   const transcode: Transcode =
     options.transcode ??
     (({ src, dest }) => transcodeToWav({ src, dest, ffmpegBin: config.ffmpegBin }));
-  const runWhisper: WhisperRunner =
-    options.runWhisper ??
-    createWhisperRunner({
-      whisperBin: config.whisperBin,
-      modelPath: config.whisperModel,
-      lang: config.lang,
-      dataDir: config.dataDir,
-    });
+  const providers: AsrProvider[] = options.providers ?? buildProviders(config);
 
-  const pipeline: Pipeline = createPipeline({ db, dataDir: config.dataDir, runWhisper, log });
+  const pipeline: Pipeline = createPipeline({
+    db,
+    dataDir: config.dataDir,
+    providers,
+    timeoutMs: config.asrTimeoutMs,
+    log,
+  });
+  const pairing: PairingService = createPairing({
+    configPath: join(config.dataDir, 'config.json'),
+    ...(now === undefined ? {} : { now }),
+  });
   let watcher: InboxWatcher | undefined;
   let server: HttpServer | undefined;
   let queueTimer: NodeJS.Timeout | undefined;
@@ -88,7 +94,24 @@ export function createApp(options: AppOptions): App {
       watcher.start();
 
       server = await startServer(
-        { dataDir: config.dataDir, db, log, transcode, onSegmentStored: kick },
+        {
+          dataDir: config.dataDir,
+          db,
+          log,
+          transcode,
+          pairing,
+          auth: { token: pairing.token(), skip: config.skipAuth, lan: !isLoopback(config.host) },
+          // The dashboard compares these two whether or not they are the configured chain.
+          ...(options.providers === undefined
+            ? {
+                quality: {
+                  left: buildProvider(LEFT_PROVIDER, config),
+                  right: buildProvider(RIGHT_PROVIDER, config),
+                },
+              }
+            : {}),
+          onSegmentStored: kick,
+        },
         { host: config.host, port: config.port },
       );
       this.url = server.url;

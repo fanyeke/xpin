@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCommand } from '../exec.ts';
 
-export type WhisperRunnerInput = { segmentId: string; wavPath: string };
+export type WhisperRunnerInput = { segmentId: string; wavPath: string; signal?: AbortSignal };
 export type WhisperRunner = (input: WhisperRunnerInput) => Promise<unknown>;
 
 export type WhisperArgsInput = {
@@ -28,7 +28,7 @@ export type WhisperRunnerOptions = {
 };
 
 export function createWhisperRunner(options: WhisperRunnerOptions): WhisperRunner {
-  return async ({ segmentId, wavPath }) => {
+  return async ({ segmentId, wavPath, signal }) => {
     const scratch = join(options.dataDir, 'tmp', `whisper-${segmentId}-${randomUUID().slice(0, 8)}`);
     mkdirSync(scratch, { recursive: true });
     const outPrefix = join(scratch, 'out');
@@ -41,6 +41,7 @@ export function createWhisperRunner(options: WhisperRunnerOptions): WhisperRunne
           wavPath,
           outPrefix,
         }),
+        signal === undefined ? undefined : { signal },
       );
       const jsonPath = `${outPrefix}.json`;
       let payload: string;

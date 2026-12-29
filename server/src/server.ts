@@ -1,15 +1,24 @@
+import { timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import type { AsrProvider } from './asr/provider.ts';
+import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './asr/quality.ts';
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import type { Logger } from './log.ts';
+import type { PairingService } from './pairing.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
-import type { SegmentRecord } from './types.ts';
+import type { Judgement, SegmentRecord, TranscriptLine } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
+import { dayAudioBytes } from './storage.ts';
+import { serverVersion } from './version.ts';
+import { renderAdminPage } from './web/admin-page.ts';
+import { renderAsrPage } from './web/asr-page.ts';
+import { renderPairPage } from './web/pair-page.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
 export type ServerDeps = {
@@ -17,9 +26,25 @@ export type ServerDeps = {
   db: XpinDb;
   log: Logger;
   transcode: Transcode;
+  /** Token plus the one pairing code currently on screen (docs/04 §5.2, §5.6). */
+  pairing: PairingService;
+  auth: ServerAuth;
+  /**
+   * The two providers the quality dashboard compares (docs/04 §6.7). Absent in servers that carry
+   * no comparison: the dashboard still renders stored lines, only POST /admin/asr/compare is closed.
+   */
+  quality?: { left: AsrProvider; right: AsrProvider };
   now?: () => Date;
   /** Called after an upload lands so the caller can wake the transcription queue. */
   onSegmentStored?: (record: SegmentRecord) => void;
+};
+
+export type ServerAuth = {
+  token: string;
+  /** XPIN_SKIP_AUTH=1 — the local test and CI escape hatch, never the default. */
+  skip: boolean;
+  /** Bound to anything but loopback: then even the pages and reads need the token (docs/04 §8.5). */
+  lan: boolean;
 };
 
 export type StartOptions = { host?: string; port?: number };
@@ -43,6 +68,12 @@ class HttpError extends Error {
   }
 }
 
+/** True for hosts only this machine can reach; those keep the local drop-a-file flow open. */
+export function isLoopback(host: string): boolean {
+  const bare = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return bare === '127.0.0.1' || bare === 'localhost' || bare === '::1';
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -51,6 +82,72 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     'cache-control': 'no-store',
   });
   res.end(payload);
+}
+
+function sendHtml(res: ServerResponse, method: string, html: string): void {
+  const payload = Buffer.from(html, 'utf8');
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': payload.length,
+    'cache-control': 'no-store',
+  });
+  if (method === 'HEAD') res.end();
+  else res.end(payload);
+}
+
+/** Reads a small request body as text; anything larger is a client error. */
+async function readBodyText(req: IncomingMessage, limitBytes = 8_192): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > limitBytes) throw new HttpError(413, 'request_too_large');
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** Reads a small JSON body; anything larger or unparseable is a client error, never a silent {} */
+async function readJsonBody(req: IncomingMessage, limitBytes = 8_192): Promise<unknown> {
+  const text = await readBodyText(req, limitBytes);
+  if (text.trim() === '') throw new HttpError(400, 'invalid_body');
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new HttpError(400, 'invalid_json');
+  }
+}
+
+const JUDGEMENTS: readonly Judgement[] = ['left', 'right', 'both-wrong'];
+
+/**
+ * Which requests must carry `Authorization: Bearer <token>` (docs/04 §4.2, §8.5). The phone's own
+ * endpoints always do; pages and reads stay open on a loopback-only server so the local
+ * "drop a file into data/inbox" workflow needs no token, and close as soon as the LAN can reach us.
+ * The pairing endpoints exist to hand out a token, so they are always open.
+ */
+export function needsToken(method: string, parts: string[], auth: ServerAuth): boolean {
+  if (auth.skip) return false;
+  const section = `${parts[0] ?? ''}/${parts[1] ?? ''}`;
+  if (method === 'PUT' && section === 'v1/segments') return true;
+  if (method === 'POST' && section === 'v1/segments') return true;
+  if (section === 'v1/status') return true;
+  if (section === 'v1/inbox') return true;
+  if (section === 'v1/pair' || parts[0] === 'pair') return false;
+  return auth.lan;
+}
+
+/** Timing-safe comparison of the presented bearer token with the one in data/config.json. */
+function presentedTokenMatches(header: string | undefined, expected: string): boolean {
+  if (header === undefined) return false;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  if (match === null) return false;
+  const presented = match[1]!.trim();
+  const left = Buffer.from(presented, 'utf8');
+  const right = Buffer.from(expected, 'utf8');
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
 }
 
 type Range = 'invalid' | { start: number; end: number } | null;
@@ -241,11 +338,19 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   };
 
   const inboxPath = join(deps.dataDir, 'inbox');
+  /** Filled in once the listener is up, so the pairing page can print the address it answers on. */
+  let boundUrl = '';
+  let loopbackOnly = true;
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://xpin.local');
     const parts = url.pathname.split('/').filter((part) => part !== '');
     const method = req.method ?? 'GET';
+
+    if (needsToken(method, parts, deps.auth) && !presentedTokenMatches(req.headers.authorization, deps.auth.token)) {
+      sendJson(res, 401, { error: 'unauthorized' });
+      return;
+    }
 
     if ((method === 'GET' || method === 'HEAD') && parts.length === 0) {
       const days = deps.db.listDays();
@@ -255,16 +360,14 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       const timeline =
         day === undefined || segments.length === 0
           ? undefined
-          : buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) });
+          : buildDayTimeline({
+              day,
+              segments,
+              utterances: deps.db.listDayUtterances(day),
+              gaps: deps.db.listDayGaps(day),
+            });
       const html = renderTimelinePage({ days, timeline, inboxPath });
-      const payload = Buffer.from(html, 'utf8');
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'content-length': payload.length,
-        'cache-control': 'no-store',
-      });
-      if (method === 'HEAD') res.end();
-      else res.end(payload);
+      sendHtml(res, method, html);
       return;
     }
 
@@ -287,7 +390,7 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       sendJson(
         res,
         200,
-        buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day) }),
+        buildDayTimeline({ day, segments, utterances: deps.db.listDayUtterances(day), gaps: deps.db.listDayGaps(day) }),
       );
       return;
     }
@@ -296,6 +399,170 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       handleAudio(req, res, decodeURIComponent(parts[2]!));
       return;
     }
+
+    // --- v0.1.3: admin (docs/04 §8.5 基础) ---
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 1 && parts[0] === 'admin') {
+      const days = deps.db.listAdminDays().map((summary) => ({
+        ...summary,
+        bytes: dayAudioBytes(deps.dataDir, summary.day),
+      }));
+      sendHtml(res, method, renderAdminPage({ days }));
+      return;
+    }
+
+    // --- v0.1.3: transcription quality dashboard (docs/04 §6.7) ---
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 2 && parts[0] === 'admin' && parts[1] === 'asr') {
+      const requested = url.searchParams.get('day');
+      const days = deps.db.listDays().map((summary) => summary.day);
+      const day = requested !== null && DAY_PATTERN.test(requested) ? requested : days[0];
+      const judgements = day === undefined ? [] : deps.db.listDayJudgements(day);
+      const pairs =
+        day === undefined
+          ? []
+          : samplePairs({
+              left: deps.db.listDayTranscriptLines(day, LEFT_PROVIDER),
+              right: deps.db.listDayTranscriptLines(day, RIGHT_PROVIDER),
+              judgements: new Map(judgements.map((row) => [`${row.segmentId}|${row.offsetMs}`, row.judgement])),
+            });
+      sendHtml(
+        res,
+        method,
+        renderAsrPage({
+          day,
+          days,
+          pairs,
+          tally: tallyJudgements(judgements),
+          leftProvider: LEFT_PROVIDER,
+          rightProvider: RIGHT_PROVIDER,
+        }),
+      );
+      return;
+    }
+
+    if (method === 'POST' && parts.length === 3 && parts[0] === 'admin' && parts[1] === 'asr' && parts[2] === 'judge') {
+      let form: URLSearchParams;
+      try {
+        form = new URLSearchParams(await readBodyText(req));
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
+      const day = form.get('day') ?? '';
+      const segmentId = form.get('segmentId') ?? '';
+      const offsetMs = Number(form.get('offsetMs') ?? '');
+      const judgement = JUDGEMENTS.find((value) => value === form.get('judgement'));
+      if (!DAY_PATTERN.test(day) || segmentId === '' || !Number.isSafeInteger(offsetMs) || offsetMs < 0 || judgement === undefined) {
+        sendJson(res, 400, { error: 'invalid_judgement', detail: 'day, segmentId, offsetMs and left|right|both-wrong are required' });
+        return;
+      }
+      deps.db.saveJudgement({
+        day,
+        segmentId,
+        offsetMs,
+        leftProvider: LEFT_PROVIDER,
+        rightProvider: RIGHT_PROVIDER,
+        judgement,
+        judgedAt: (deps.now ?? ((): Date => new Date()))().toISOString(),
+      });
+      deps.log.info('asr.judged', { day, segmentId, offsetMs, judgement });
+      // Post/redirect/get, so a reload of the page does not re-submit the verdict.
+      res.writeHead(303, { location: `/admin/asr?day=${encodeURIComponent(day)}` });
+      res.end();
+      return;
+    }
+
+    if (method === 'POST' && parts.length === 3 && parts[0] === 'admin' && parts[1] === 'asr' && parts[2] === 'compare') {
+      const requested = url.searchParams.get('day');
+      if (requested === null || !DAY_PATTERN.test(requested)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const quality = deps.quality;
+      if (quality === undefined) {
+        sendJson(res, 503, { error: 'quality_not_configured' });
+        return;
+      }
+      for (const segment of deps.db.listDaySegments(requested)) {
+        for (const provider of [quality.left, quality.right]) {
+          const already = deps.db.listDayTranscriptLines(requested, provider.id).some((line) => line.segmentId === segment.id);
+          if (already) continue;
+          try {
+            const utterances = await provider.transcribe(join(deps.dataDir, segment.path), {
+              segmentId: segment.id,
+              startedAt: segment.startedAt,
+            });
+            const lines: TranscriptLine[] = utterances.map((utterance) => ({
+              offsetMs: utterance.offsetMs,
+              endOffsetMs: utterance.offsetMs + (Date.parse(utterance.end) - Date.parse(utterance.start)),
+              text: utterance.text,
+            }));
+            deps.db.saveTranscriptLines({ segmentId: segment.id, day: requested, provider: provider.id, lines });
+          } catch (error) {
+            deps.log.warn('asr.compare_failed', {
+              segmentId: segment.id,
+              provider: provider.id,
+              reason: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+      res.writeHead(303, { location: `/admin/asr?day=${encodeURIComponent(requested)}` });
+      res.end();
+      return;
+    }
+    // --- end v0.1.3 quality routes ---
+
+    // --- v0.1.3: pairing, status (docs/04 §5.2, §5.5, §5.6) ---
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 1 && parts[0] === 'pair') {
+      sendHtml(res, method, renderPairPage({ code: deps.pairing.code(), url: boundUrl, loopbackOnly }));
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'pair' && parts.length === 2) {
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
+      const code = (body as { code?: unknown } | null)?.code;
+      if (typeof code !== 'string') {
+        sendJson(res, 400, { error: 'invalid_body' });
+        return;
+      }
+      const token = deps.pairing.redeem(code);
+      if (token === undefined) {
+        // The code itself is never logged: a rejected guess must not leak a valid one.
+        deps.log.warn('pair.rejected', { reason: 'invalid_pairing_code' });
+        sendJson(res, 401, { error: 'invalid_pairing_code' });
+        return;
+      }
+      deps.log.info('pair.accepted', {});
+      sendJson(res, 200, { token, serverVersion: serverVersion() });
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'status' && parts.length === 2) {
+      const requested = url.searchParams.get('day');
+      if (requested === null || !DAY_PATTERN.test(requested)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const segments = deps.db.listDaySegments(requested);
+      // `received` counts every segment the server holds for the day, not just the untranscribed
+      // ones: the phone uses it to check that its uploads arrived (docs/04 §5.5).
+      sendJson(res, 200, {
+        day: requested,
+        received: segments.length,
+        transcribed: segments.filter((segment) => segment.state === 'transcribed').length,
+        segmentIds: segments.map((segment) => segment.id),
+      });
+      return;
+    }
+    // --- end v0.1.3 routes ---
 
     if (method === 'PUT' && parts[0] === 'v1' && parts[1] === 'segments' && parts.length === 3) {
       await handleUpload(req, res, decodePart(parts[2]!), 'path segment id');
@@ -337,6 +604,8 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   const address = server.address();
   const boundPort = typeof address === 'object' && address !== null ? address.port : port;
   const url = `http://${host}:${boundPort}`;
+  boundUrl = url;
+  loopbackOnly = isLoopback(host);
 
   return {
     url,

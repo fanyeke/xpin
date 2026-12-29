@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay } from '../src/log.ts';
+import { createPairing, type PairingService } from '../src/pairing.ts';
 import { startServer, type HttpServer } from '../src/server.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
 import { makeWav, writeStoredWav } from './helpers.ts';
@@ -12,8 +13,10 @@ const RECORDED_AT = new Date(2026, 11, 29, 10, 0, 0);
 const NOW = new Date(2026, 11, 29, 12, 0, 0);
 const DAY = localDay(RECORDED_AT);
 
+
 let dataDir: string;
 let db: XpinDb;
+let pairing: PairingService;
 let server: HttpServer;
 
 function segment(over: Partial<SegmentRecord> = {}): SegmentRecord {
@@ -50,6 +53,7 @@ function utterance(over: Partial<Utterance> = {}): Utterance {
 beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'xpin-server-'));
   db = openDb(join(dataDir, 'db', 'xpin.sqlite'));
+  pairing = createPairing({ configPath: join(dataDir, 'config.json') });
   const record = segment();
   db.insertSegment(record);
   writeStoredWav(dataDir, record.path);
@@ -58,6 +62,10 @@ beforeEach(async () => {
     dataDir,
     db,
     log: createLogger({ dir: join(dataDir, 'logs'), now: () => NOW }),
+    pairing,
+    // XPIN_SKIP_AUTH=1: these cases predate pairing and test other contracts; test/auth-http.test.ts
+    // covers the real bearer check.
+    auth: { token: pairing.token(), skip: true, lan: false },
     transcode: async ({ dest }) => {
       mkdirSync(join(dest, '..'), { recursive: true });
       writeFileSync(dest, makeWav({ seconds: 2 }));

@@ -4,6 +4,8 @@ export type TimelineInput = {
   day: string;
   segments: SegmentRecord[];
   utterances: Utterance[];
+  /** Gaps the phone reported (docs/04 §5.4), which explain holes the derivation can only guess at. */
+  gaps?: Gap[];
 };
 
 export type HourGroup = { hour: number; utterances: Utterance[] };
@@ -16,6 +18,21 @@ const ms = (timestamp: string): number => Date.parse(timestamp);
 
 function sortedSegments(segments: SegmentRecord[]): SegmentRecord[] {
   return [...segments].sort((a, b) => ms(a.startedAt) - ms(b.startedAt));
+}
+
+/** Inclusive overlap: a zero-width reported gap still belongs inside the silence it marks. */
+function overlaps(a: Gap, b: Gap): boolean {
+  return ms(a.start) <= ms(b.end) && ms(b.start) <= ms(a.end);
+}
+
+/**
+ * Derived gaps describe holes in the audio; a gap the phone reported explains one. Where they cover
+ * the same silence the reported reason wins, so the timeline never says "not recorded" about a call
+ * the phone already named.
+ */
+function mergeGaps(derived: Gap[], reported: Gap[]): Gap[] {
+  const kept = derived.filter((gap) => gap.reason !== 'not_recorded' || !reported.some((shown) => overlaps(shown, gap)));
+  return [...kept, ...reported].sort((a, b) => ms(a.start) - ms(b.start));
 }
 
 function collectGaps(segments: SegmentRecord[]): Gap[] {
@@ -42,13 +59,13 @@ function collectGaps(segments: SegmentRecord[]): Gap[] {
     gaps.push({ start: iso(start), end: iso(start + segment.durationMs), reason: 'asr_failed' });
   }
 
-  return gaps.sort((a, b) => ms(a.start) - ms(b.start));
+  return gaps;
 }
 
 /** One day of audio as the timeline JSON the page, the Agent and the API all read (docs/04 §6.4). */
 export function buildDayTimeline(input: TimelineInput): DayTimeline {
   const segments = sortedSegments(input.segments);
-  const gaps = collectGaps(segments);
+  const gaps = mergeGaps(collectGaps(segments), [...(input.gaps ?? [])]);
   const utterances = [...input.utterances].sort((a, b) => ms(a.start) - ms(b.start));
 
   return {

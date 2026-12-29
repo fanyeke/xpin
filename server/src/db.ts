@@ -1,7 +1,36 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
+import type {
+  AsrJudgement,
+  Gap,
+  SegmentFormat,
+  SegmentRecord,
+  SegmentState,
+  SegmentTrigger,
+  StoredTranscriptLine,
+  TranscriptLine,
+  Utterance,
+} from './types.ts';
+
+export type DayAdminSummary = {
+  day: string;
+  segmentCount: number;
+  transcribed: number;
+  failed: number;
+  recordedMs: number;
+  /** Cards the review Agent wrote for the day; 'unknown' when a stored review cannot be read. */
+  cardCount: number | 'unknown';
+};
+
+export type ReviewInput = {
+  day: string;
+  generatedAt: string;
+  model: string;
+  tokens: number;
+  /** Cards array (docs/04 §3 Review.cards); anything unreadable later counts as unknown, never 0. */
+  cards: unknown;
+};
 
 export type DaySummary = {
   day: string;
@@ -22,6 +51,18 @@ export type XpinDb = {
   /** Replaces every utterance of the segment, so a retranscription never leaves stale lines. */
   saveUtterances(segmentId: string, utterances: Utterance[]): void;
   listDayUtterances(day: string): Utterance[];
+  /** Records a gap the phone reported; the same start time replaces an earlier row (docs/04 §5.4). */
+  saveGap(day: string, gap: Gap): void;
+  listDayGaps(day: string): Gap[];
+  /** Writes the day's review row (the Agent fills it in v0.1.4; the admin page only reads it). */
+  saveReview(review: ReviewInput): void;
+  listAdminDays(): DayAdminSummary[];
+  /** Replaces one provider's lines for a segment; the dashboard compares whole segments (docs/04 §6.7). */
+  saveTranscriptLines(input: { segmentId: string; day: string; provider: string; lines: TranscriptLine[] }): void;
+  listDayTranscriptLines(day: string, provider: string): StoredTranscriptLine[];
+  /** One answer per pair: judging the same pair again replaces the earlier verdict. */
+  saveJudgement(judgement: AsrJudgement): void;
+  listDayJudgements(day: string): AsrJudgement[];
   listDays(): DaySummary[];
   close(): void;
 };
@@ -82,6 +123,30 @@ CREATE TABLE IF NOT EXISTS events (
   summary TEXT NOT NULL,
   salience INTEGER NOT NULL,
   evidence_utterance_ids TEXT NOT NULL
+);
+
+-- Provider transcripts kept side by side for the quality dashboard (docs/04 §6.7).
+CREATE TABLE IF NOT EXISTS asr_transcripts (
+  segment_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  day TEXT NOT NULL,
+  offset_ms INTEGER NOT NULL,
+  end_offset_ms INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (segment_id, provider, offset_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_asr_transcripts_day ON asr_transcripts(day, provider, offset_ms);
+
+-- One verdict per sentence pair from the dashboard (docs/04 §6.7).
+CREATE TABLE IF NOT EXISTS asr_judgements (
+  day TEXT NOT NULL,
+  segment_id TEXT NOT NULL,
+  offset_ms INTEGER NOT NULL,
+  left_provider TEXT NOT NULL,
+  right_provider TEXT NOT NULL,
+  judgement TEXT NOT NULL,
+  judged_at TEXT NOT NULL,
+  PRIMARY KEY (day, segment_id, offset_ms)
 );
 
 CREATE TABLE IF NOT EXISTS reviews (
@@ -187,6 +252,37 @@ export function openDb(file: string): XpinDb {
   );
   const deleteUtterancesStmt = db.prepare('DELETE FROM utterances WHERE segment_id = ?');
   const dayUtterancesStmt = db.prepare('SELECT * FROM utterances WHERE day = ? ORDER BY start, id');
+  const saveGapStmt = db.prepare(
+    'INSERT OR REPLACE INTO gaps (day, start, "end", reason) VALUES (?, ?, ?, ?)',
+  );
+  const dayGapsStmt = db.prepare('SELECT * FROM gaps WHERE day = ? ORDER BY start, reason');
+  const saveReviewStmt = db.prepare(
+    'INSERT OR REPLACE INTO reviews (day, generated_at, model, tokens, cards) VALUES (?, ?, ?, ?, ?)',
+  );
+  const adminDaysStmt = db.prepare(
+    `SELECT s.day AS day,
+            COUNT(*) AS segment_count,
+            SUM(CASE WHEN s.state = 'transcribed' THEN 1 ELSE 0 END) AS transcribed_count,
+            SUM(CASE WHEN s.state = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+            SUM(s.duration_ms) AS recorded_ms
+       FROM segments s
+      GROUP BY s.day
+      ORDER BY s.day DESC`,
+  );
+  const reviewsStmt = db.prepare('SELECT day, cards FROM reviews');
+  const deleteTranscriptLinesStmt = db.prepare('DELETE FROM asr_transcripts WHERE segment_id = ? AND provider = ?');
+  const insertTranscriptLineStmt = db.prepare(
+    'INSERT INTO asr_transcripts (segment_id, provider, day, offset_ms, end_offset_ms, text) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const dayTranscriptLinesStmt = db.prepare(
+    'SELECT segment_id, offset_ms, end_offset_ms, text FROM asr_transcripts WHERE day = ? AND provider = ? ORDER BY segment_id, offset_ms',
+  );
+  const saveJudgementStmt = db.prepare(
+    'INSERT OR REPLACE INTO asr_judgements (day, segment_id, offset_ms, left_provider, right_provider, judgement, judged_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  );
+  const dayJudgementsStmt = db.prepare(
+    'SELECT * FROM asr_judgements WHERE day = ? ORDER BY segment_id, offset_ms',
+  );
   const daysStmt = db.prepare(
     `SELECT s.day AS day,
             COUNT(DISTINCT s.id) AS segment_count,
@@ -257,6 +353,92 @@ export function openDb(file: string): XpinDb {
 
     listDayUtterances(day) {
       return (dayUtterancesStmt.all(day) as Row[]).map(toUtterance);
+    },
+
+    saveGap(day, gap) {
+      saveGapStmt.run(day, gap.start, gap.end, gap.reason);
+    },
+
+    listDayGaps(day) {
+      return (dayGapsStmt.all(day) as Row[]).map((row) => ({
+        start: str(row, 'start'),
+        end: str(row, 'end'),
+        reason: str(row, 'reason'),
+      }));
+    },
+
+    saveReview(review) {
+      saveReviewStmt.run(review.day, review.generatedAt, review.model, review.tokens, JSON.stringify(review.cards ?? null));
+    },
+
+    listAdminDays() {
+      const cardCounts = new Map<string, number | 'unknown'>();
+      for (const row of reviewsStmt.all() as Row[]) {
+        let cards: unknown;
+        try {
+          cards = JSON.parse(String(row.cards)) as unknown;
+        } catch {
+          cardCounts.set(str(row, 'day'), 'unknown');
+          continue;
+        }
+        cardCounts.set(str(row, 'day'), Array.isArray(cards) ? cards.length : 'unknown');
+      }
+
+      return (adminDaysStmt.all() as Row[]).map((row) => ({
+        day: str(row, 'day'),
+        segmentCount: num(row, 'segment_count'),
+        transcribed: num(row, 'transcribed_count'),
+        failed: num(row, 'failed_count'),
+        recordedMs: num(row, 'recorded_ms'),
+        cardCount: cardCounts.get(str(row, 'day')) ?? 0,
+      }));
+    },
+
+    saveTranscriptLines({ segmentId, day, provider, lines }) {
+      db.exec('BEGIN');
+      try {
+        deleteTranscriptLinesStmt.run(segmentId, provider);
+        for (const line of lines) {
+          insertTranscriptLineStmt.run(segmentId, provider, day, line.offsetMs, line.endOffsetMs, line.text);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    listDayTranscriptLines(day, provider) {
+      return (dayTranscriptLinesStmt.all(day, provider) as Row[]).map((row) => ({
+        segmentId: str(row, 'segment_id'),
+        offsetMs: num(row, 'offset_ms'),
+        endOffsetMs: num(row, 'end_offset_ms'),
+        text: str(row, 'text'),
+      }));
+    },
+
+    saveJudgement(judgement) {
+      saveJudgementStmt.run(
+        judgement.day,
+        judgement.segmentId,
+        judgement.offsetMs,
+        judgement.leftProvider,
+        judgement.rightProvider,
+        judgement.judgement,
+        judgement.judgedAt,
+      );
+    },
+
+    listDayJudgements(day) {
+      return (dayJudgementsStmt.all(day) as Row[]).map((row) => ({
+        day: str(row, 'day'),
+        segmentId: str(row, 'segment_id'),
+        offsetMs: num(row, 'offset_ms'),
+        leftProvider: str(row, 'left_provider'),
+        rightProvider: str(row, 'right_provider'),
+        judgement: str(row, 'judgement') as AsrJudgement['judgement'],
+        judgedAt: str(row, 'judged_at'),
+      }));
     },
 
     listDays() {

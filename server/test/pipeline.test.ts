@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AsrProvider } from '../src/asr/provider.ts';
 import { buildWhisperArgs } from '../src/asr/whisper-cli.ts';
+import { createWhisperProvider } from '../src/asr/whisper-provider.ts';
 import { openDb, type XpinDb } from '../src/db.ts';
 import { createLogger, localDay } from '../src/log.ts';
 import { createPipeline } from '../src/pipeline.ts';
@@ -44,21 +45,25 @@ function received(id = 'inbox-talk-1111aaaa'): SegmentRecord {
   return record;
 }
 
-function pipeline(runWhisper: (input: { segmentId: string; wavPath: string }) => Promise<unknown>) {
+function pipeline(providers: AsrProvider[], timeoutMs = 1_000) {
   return createPipeline({
     db,
     dataDir,
-    runWhisper,
+    providers,
+    timeoutMs,
     log: createLogger({ dir: join(dataDir, 'logs'), now: () => NOW }),
   });
 }
+
+const whisperWith = (run: (input: { segmentId: string; wavPath: string }) => Promise<unknown>): AsrProvider =>
+  createWhisperProvider(run);
 
 const logText = (): string => readFileSync(join(dataDir, 'logs', `${localDay(NOW)}.log`), 'utf8');
 
 describe('transcription pipeline (docs/04 §6.1, §6.2a)', () => {
   it('turns a received segment into timestamped utterances on its own day', async () => {
     const segment = received();
-    const processed = await pipeline(async () => recorded).runOnce();
+    const processed = await pipeline([whisperWith(async () => recorded)]).runOnce();
 
     expect(processed).toBe(1);
     expect(db.getSegment(segment.id)).toMatchObject({ state: 'transcribed' });
@@ -79,31 +84,114 @@ describe('transcription pipeline (docs/04 §6.1, §6.2a)', () => {
   });
 
   it('does no work when there is nothing queued', async () => {
-    expect(await pipeline(async () => recorded).runOnce()).toBe(0);
+    expect(await pipeline([whisperWith(async () => recorded)]).runOnce()).toBe(0);
   });
 
   it('marks a segment failed, keeps the reason, and still transcribes the next one', async () => {
     const broken = received('inbox-broken-2222bbbb');
     const fine = received('inbox-fine-3333cccc');
 
-    await pipeline(async ({ segmentId }) => {
-      if (segmentId === broken.id) throw new Error('whisper-cli failed (exit 134)');
-      return recorded;
-    }).runOnce();
+    await pipeline([
+      whisperWith(async ({ segmentId }) => {
+        if (segmentId === broken.id) throw new Error('whisper-cli failed (exit 134)');
+        return recorded;
+      }),
+    ]).runOnce();
 
     expect(db.getSegment(broken.id)).toMatchObject({
       state: 'failed',
-      error: 'whisper-cli failed (exit 134)',
+      error: 'no ASR provider succeeded: whisper.cpp: whisper-cli failed (exit 134)',
     });
     expect(db.getSegment(fine.id)).toMatchObject({ state: 'transcribed' });
     expect(logText()).toContain('asr.failed');
+  });
+
+  it('falls back to the next provider when the first one throws', async () => {
+    const segment = received();
+    const calls: string[] = [];
+    const sensevoice: AsrProvider = {
+      id: 'sensevoice',
+      transcribe: async () => {
+        calls.push('sensevoice');
+        throw new Error('sensevoice model not found');
+      },
+    };
+    const whisper = whisperWith(async () => {
+      calls.push('whisper.cpp');
+      return recorded;
+    });
+
+    expect(await pipeline([sensevoice, whisper]).runOnce()).toBe(1);
+
+    expect(calls).toEqual(['sensevoice', 'whisper.cpp']);
+    const utterances = db.listDayUtterances(localDay(RECORDED_AT));
+    expect(utterances).toHaveLength(8);
+    expect(new Set(utterances.map((u) => u.asrProvider))).toEqual(new Set(['whisper.cpp']));
+    expect(db.getSegment(segment.id)).toMatchObject({ state: 'transcribed' });
+    // The log names who really answered, so the provider error rate can be counted later.
+    expect(logText()).toContain('"provider":"whisper.cpp"');
+    expect(logText()).toContain('asr.provider_failed');
+  });
+
+  it('stops at the first provider when it answers, so a working default costs nothing extra', async () => {
+    received();
+    const calls: string[] = [];
+    const sensevoice: AsrProvider = {
+      id: 'sensevoice',
+      transcribe: async (_wav, ctx) => {
+        calls.push('sensevoice');
+        return [
+          {
+            id: `${ctx.segmentId}-u0000`,
+            day: localDay(RECORDED_AT),
+            start: ctx.startedAt,
+            end: new Date(RECORDED_AT.getTime() + 500).toISOString(),
+            text: '本地转写结果',
+            segmentId: ctx.segmentId,
+            offsetMs: 0,
+            asrProvider: 'sensevoice',
+          },
+        ];
+      },
+    };
+    const whisper = whisperWith(async () => {
+      calls.push('whisper.cpp');
+      return recorded;
+    });
+
+    await pipeline([sensevoice, whisper]).runOnce();
+
+    expect(calls).toEqual(['sensevoice']);
+    const utterances = db.listDayUtterances(localDay(RECORDED_AT));
+    expect(utterances.map((u) => u.text)).toEqual(['本地转写结果']);
+    expect(utterances.map((u) => u.asrProvider)).toEqual(['sensevoice']);
+  });
+
+  it('marks the segment failed when every provider fails, naming each of them', async () => {
+    const segment = received();
+    const sensevoice: AsrProvider = {
+      id: 'sensevoice',
+      transcribe: async () => {
+        throw new Error('model not found');
+      },
+    };
+
+    await pipeline([sensevoice, whisperWith(async () => {
+      throw new Error('whisper-cli failed (exit 134)');
+    })]).runOnce();
+
+    expect(db.getSegment(segment.id)).toMatchObject({ state: 'failed' });
+    expect(db.getSegment(segment.id)?.error).toBe(
+      'no ASR provider succeeded: sensevoice: model not found; whisper.cpp: whisper-cli failed (exit 134)',
+    );
+    expect(db.listDayUtterances(localDay(RECORDED_AT))).toEqual([]);
   });
 
   it('picks up a segment left mid-flight by a crash', async () => {
     const segment = received();
     db.updateSegmentState(segment.id, 'transcribing');
 
-    const instance = pipeline(async () => recorded);
+    const instance = pipeline([whisperWith(async () => recorded)]);
     instance.recover();
     expect(db.getSegment(segment.id)?.state).toBe('received');
 
@@ -113,7 +201,7 @@ describe('transcription pipeline (docs/04 §6.1, §6.2a)', () => {
 
   it('fails the segment when the decoder returns an unreadable payload', async () => {
     const segment = received();
-    await pipeline(async () => ({ unexpected: true })).runOnce();
+    await pipeline([whisperWith(async () => ({ unexpected: true }))]).runOnce();
 
     const stored = db.getSegment(segment.id);
     expect(stored?.state).toBe('failed');

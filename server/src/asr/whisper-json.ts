@@ -5,7 +5,8 @@ export type Sentence = {
   text: string;
 };
 
-type Token = { text: string; from: number; to: number };
+/** One timestamped piece of text from any provider: a whisper token, a VAD line, an API segment. */
+export type Atom = { text: string; from: number; to: number };
 
 /** A line break, question or exclamation ends a line no matter how short it is. */
 const STRONG_BREAK = new Set(['。', '！', '？', '!', '?', ';', '；']);
@@ -34,12 +35,12 @@ function isSpecialToken(text: string): boolean {
   return /^\[.*\]$/.test(text) || /^<\|.*\|>$/.test(text);
 }
 
-function collectTokens(entry: unknown): Token[] {
+function collectTokens(entry: unknown): Atom[] {
   if (typeof entry !== 'object' || entry === null) fail('transcription entry is not an object');
   const segment = entry as { text?: unknown; offsets?: unknown; tokens?: unknown };
 
   if (Array.isArray(segment.tokens) && segment.tokens.length > 0) {
-    const tokens: Token[] = [];
+    const tokens: Atom[] = [];
     for (const raw of segment.tokens) {
       if (typeof raw !== 'object' || raw === null) fail('token is not an object');
       const token = raw as { text?: unknown; offsets?: unknown };
@@ -59,14 +60,29 @@ function collectTokens(entry: unknown): Token[] {
 }
 
 /**
- * Fold whisper.cpp token timestamps into playable lines (docs/04 §6.3).
- * Offsets stay relative to the segment; absolute time is applied downstream.
+ * A provider can hand over one atom longer than a playable line (a SenseVoice VAD stretch with no
+ * pause inside it). Split it on the character budget and share its time by character count, so the
+ * line rules stay the same whichever provider produced the text.
  */
-export function toSentences(whisperJson: unknown): Sentence[] {
-  if (typeof whisperJson !== 'object' || whisperJson === null) fail('missing transcription array');
-  const transcription = (whisperJson as { transcription?: unknown }).transcription;
-  if (!Array.isArray(transcription)) fail('missing transcription array');
+function chunkLongAtom(atom: Atom): Atom[] {
+  if (atom.text.length <= MAX_CHARS) return [atom];
+  const span = atom.to - atom.from;
+  const parts: Atom[] = [];
+  for (let start = 0; start < atom.text.length; start += MAX_CHARS) {
+    const end = Math.min(start + MAX_CHARS, atom.text.length);
+    const from = atom.from + Math.round((span * start) / atom.text.length);
+    const to = end >= atom.text.length ? atom.to : atom.from + Math.round((span * end) / atom.text.length);
+    parts.push({ text: atom.text.slice(start, end), from, to });
+  }
+  return parts;
+}
 
+/**
+ * Folds timestamped atoms into playable lines (docs/04 §6.3): offsets stay relative to the segment
+ * and absolute time is applied downstream, so every provider gets the same line rules.
+ */
+export function foldAtoms(atoms: Atom[]): Sentence[] {
+  const pieces = atoms.flatMap(chunkLongAtom);
   const sentences: Sentence[] = [];
   let current: { text: string; from: number; to: number } | null = null;
 
@@ -79,21 +95,37 @@ export function toSentences(whisperJson: unknown): Sentence[] {
     current = null;
   };
 
-  for (const entry of transcription) {
-    for (const token of collectTokens(entry)) {
-      if (current !== null && token.from - current.to > MAX_MERGE_GAP_MS) flush();
-      if (current === null) current = { text: '', from: token.from, to: token.to };
-      current.text += token.text;
-      current.to = Math.max(current.to, token.to);
+  for (const atom of pieces) {
+    if (current !== null && atom.from - current.to > MAX_MERGE_GAP_MS) flush();
+    if (current === null) current = { text: '', from: atom.from, to: atom.to };
+    // whisper tokens carry their own spacing; only two bare Latin words would otherwise run together.
+    const needsSpace = /[A-Za-z0-9]$/.test(current.text) && /^[A-Za-z0-9]/.test(atom.text);
+    current.text += needsSpace ? ` ${atom.text}` : atom.text;
+    current.to = Math.max(current.to, atom.to);
 
-      const trimmed = current.text.trim();
-      const chars = trimmed.replace(/\s+/g, '').length;
-      const last = trimmed.slice(-1);
-      if (STRONG_BREAK.has(last)) flush();
-      else if (WEAK_BREAK.has(last) && chars >= MIN_CHARS) flush();
-      else if (chars >= MAX_CHARS || current.to - current.from >= MAX_MS) flush();
-    }
+    const trimmed = current.text.trim();
+    const chars = trimmed.replace(/\s+/g, '').length;
+    const last = trimmed.slice(-1);
+    if (STRONG_BREAK.has(last)) flush();
+    else if (WEAK_BREAK.has(last) && chars >= MIN_CHARS) flush();
+    else if (chars >= MAX_CHARS || current.to - current.from >= MAX_MS) flush();
   }
   flush();
   return sentences;
+}
+
+/**
+ * Fold whisper.cpp token timestamps into playable lines (docs/04 §6.3).
+ * Offsets stay relative to the segment; absolute time is applied downstream.
+ */
+export function toSentences(whisperJson: unknown): Sentence[] {
+  if (typeof whisperJson !== 'object' || whisperJson === null) fail('missing transcription array');
+  const transcription = (whisperJson as { transcription?: unknown }).transcription;
+  if (!Array.isArray(transcription)) fail('missing transcription array');
+
+  const atoms: Atom[] = [];
+  for (const entry of transcription) {
+    for (const token of collectTokens(entry)) atoms.push(token);
+  }
+  return foldAtoms(atoms);
 }

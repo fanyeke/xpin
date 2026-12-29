@@ -38,6 +38,23 @@ export type Utterance = {
   asrProvider: string;
 };
 
+/** The three answers the quality dashboard accepts for one pair (docs/04 §6.7). */
+export type Judgement = 'left' | 'right' | 'both-wrong';
+
+/** One line of a provider's transcript kept for the comparison dashboard (docs/04 §6.7). */
+export type TranscriptLine = { offsetMs: number; endOffsetMs: number; text: string };
+export type StoredTranscriptLine = TranscriptLine & { segmentId: string };
+
+export type AsrJudgement = {
+  day: string;
+  segmentId: string;
+  offsetMs: number;
+  leftProvider: string;
+  rightProvider: string;
+  judgement: Judgement;
+  judgedAt: string;
+};
+
 export type Gap = {
   start: string;
   end: string;
