@@ -19,6 +19,12 @@ data class UploadPolicy(
   val maxRetries: Int = 6,
 )
 
+/**
+ * Sequential uploader: pending segments go up in start-time order; a retryable failure waits
+ * [UploadPolicy.retryDelayMs] and tries again up to [UploadPolicy.maxRetries] times. Segments that
+ * still fail stay pending on disk for the next service start; `forgetAbandoned` resets that
+ * session-local give-up set (e.g. after the user saves new server settings).
+ */
 class UploadQueue(
   private val store: SegmentStore,
   private val uploader: SegmentUploader,
@@ -26,7 +32,53 @@ class UploadQueue(
   private val sleeper: Sleeper = ThreadSleeper,
   private val onChanged: () -> Unit = {},
 ) {
-  fun processPending(): Int = 0
+  private val abandoned = mutableSetOf<String>()
+  private val lock = Any()
 
-  fun forgetAbandoned() {}
+  fun processPending(): Int {
+    var uploaded = 0
+    for (segment in store.pendingSegments()) {
+      val id = segment.info.segmentId
+      val skip = synchronized(lock) { id in abandoned }
+      if (skip) continue
+      when (uploadWithRetries(segment)) {
+        UploadOutcome.SUCCESS -> {
+          store.markUploaded(id)
+          uploaded += 1
+          onChanged()
+        }
+        UploadOutcome.TERMINAL_FAILURE, UploadOutcome.RETRYABLE_FAILURE -> {
+          synchronized(lock) { abandoned += id }
+          onChanged()
+        }
+        UploadOutcome.NOT_CONFIGURED -> return uploaded
+      }
+    }
+    return uploaded
+  }
+
+  fun forgetAbandoned() {
+    synchronized(lock) { abandoned.clear() }
+  }
+
+  private fun uploadWithRetries(segment: StoredSegment): UploadOutcome {
+    var retries = 0
+    while (true) {
+      val outcome = uploader.upload(segment.wavFile, segment.toUploadMeta())
+      if (outcome != UploadOutcome.RETRYABLE_FAILURE) return outcome
+      if (retries >= policy.maxRetries) return UploadOutcome.RETRYABLE_FAILURE
+      sleeper.sleep(policy.retryDelayMs)
+      if (Thread.currentThread().isInterrupted) return UploadOutcome.RETRYABLE_FAILURE
+      retries += 1
+    }
+  }
+
+  private fun StoredSegment.toUploadMeta() = UploadMeta(
+    deviceId = deviceId,
+    segmentId = info.segmentId,
+    startedAtMs = info.startedAtMs,
+    durationMs = info.durationMs,
+    prevGapMs = info.prevGapMs,
+    interruptionBefore = info.interruptionBefore,
+  )
 }
