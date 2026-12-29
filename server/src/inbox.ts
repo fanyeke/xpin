@@ -3,7 +3,11 @@ import { join } from 'node:path';
 import { ingestFile, type IngestDeps } from './ingest.ts';
 import type { SegmentRecord } from './types.ts';
 
-export type InboxWatcherDeps = IngestDeps & { pollIntervalMs: number };
+export type InboxWatcherDeps = IngestDeps & {
+  pollIntervalMs: number;
+  now?: () => Date;
+  settleMs?: number;
+};
 
 export type InboxWatcher = {
   scanOnce(): Promise<SegmentRecord[]>;

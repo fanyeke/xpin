@@ -5,7 +5,7 @@ import type { WavInfo } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import type { Logger } from './log.ts';
 import { localDay } from './log.ts';
-import type { SegmentFormat, SegmentRecord } from './types.ts';
+import type { SegmentFormat, SegmentRecord, SegmentTrigger } from './types.ts';
 
 export type Transcode = (input: { src: string; dest: string }) => Promise<WavInfo>;
 
@@ -14,8 +14,6 @@ export type IngestDeps = {
   db: XpinDb;
   transcode: Transcode;
   log: Logger;
-  now?: () => Date;
-  settleMs?: number;
 };
 
 /** Containers ffmpeg can decode for us. Phone uploads use opus-webm / m4a; drops are usually wav. */
@@ -29,6 +27,18 @@ const SUPPORTED_FORMATS = new Map<string, SegmentFormat>([
   ['.ogg', 'other'],
   ['.aac', 'other'],
 ]);
+
+export type StoreSegmentInput = {
+  segmentId: string;
+  srcFile: string;
+  startedAt: Date;
+  format: SegmentFormat;
+  sourceName: string;
+  trigger: SegmentTrigger;
+  deviceId: string;
+  interruptionBefore?: SegmentRecord['interruptionBefore'];
+  prevGapMs?: number;
+};
 
 function slugify(name: string): string {
   const slug = name
@@ -51,9 +61,52 @@ function sha256File(file: string): Promise<string> {
 }
 
 /**
- * A file dropped into data/inbox becomes one segment: transcoded to 16 kHz mono under
- * data/audio/<day>/ and indexed as "received" for the transcription queue (docs/04 §5.3, §5.4).
- * The segment id is content addressed, so re-dropping the same file is a no-op.
+ * Transcodes one source file to data/audio/<day>/<id>.wav and indexes it as "received".
+ * Returns undefined when the segment id is already indexed, so ingest stays idempotent (docs/04 §5.3, §5.4).
+ */
+export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): Promise<SegmentRecord | undefined> {
+  if (deps.db.getSegment(input.segmentId) !== undefined) {
+    deps.log.info('ingest.duplicate', { segmentId: input.segmentId });
+    return undefined;
+  }
+
+  const day = localDay(input.startedAt);
+  const relPath = `audio/${day}/${input.segmentId}.wav`;
+  const info = await deps.transcode({
+    src: input.srcFile,
+    dest: join(deps.dataDir, 'audio', day, `${input.segmentId}.wav`),
+  });
+
+  const record: SegmentRecord = {
+    id: input.segmentId,
+    day,
+    startedAt: input.startedAt.toISOString(),
+    durationMs: info.durationMs,
+    format: input.format,
+    sampleRate: info.sampleRate,
+    trigger: input.trigger,
+    deviceId: input.deviceId,
+    sourceName: input.sourceName,
+    state: 'received',
+    path: relPath,
+    ...(input.interruptionBefore === undefined ? {} : { interruptionBefore: input.interruptionBefore }),
+    ...(input.prevGapMs === undefined ? {} : { prevGapMs: input.prevGapMs }),
+  };
+
+  if (!deps.db.insertSegment(record)) return undefined;
+  deps.log.info('ingest.stored', {
+    segmentId: record.id,
+    day,
+    durationMs: info.durationMs,
+    source: input.sourceName,
+    trigger: input.trigger,
+  });
+  return record;
+}
+
+/**
+ * A file dropped into data/inbox becomes one segment, keyed by a content hash so re-dropping the
+ * same file is a no-op (docs/04 §5.3).
  */
 export async function ingestFile(deps: IngestDeps, file: string): Promise<SegmentRecord | undefined> {
   const ext = extname(file).toLowerCase();
@@ -67,34 +120,14 @@ export async function ingestFile(deps: IngestDeps, file: string): Promise<Segmen
   if (!stat.isFile()) return undefined;
 
   const digest = await sha256File(file);
-  const id = `inbox-${slugify(basename(file, ext))}-${digest.slice(0, 8)}`;
-  if (deps.db.getSegment(id) !== undefined) {
-    deps.log.info('inbox.duplicate', { segmentId: id });
-    return undefined;
-  }
-
   // A dropped file carries no recording time, so its own timestamp is the closest fact we have.
-  const startedAt = stat.mtime;
-  const day = localDay(startedAt);
-  const relPath = `audio/${day}/${id}.wav`;
-
-  const info = await deps.transcode({ src: file, dest: join(deps.dataDir, 'audio', day, `${id}.wav`) });
-
-  const record: SegmentRecord = {
-    id,
-    day,
-    startedAt: startedAt.toISOString(),
-    durationMs: info.durationMs,
+  return storeSegment(deps, {
+    segmentId: `inbox-${slugify(basename(file, ext))}-${digest.slice(0, 8)}`,
+    srcFile: file,
+    startedAt: stat.mtime,
     format,
-    sampleRate: info.sampleRate,
+    sourceName: basename(file),
     trigger: 'inbox',
     deviceId: 'local',
-    sourceName: basename(file),
-    state: 'received',
-    path: relPath,
-  };
-
-  if (!deps.db.insertSegment(record)) return undefined;
-  deps.log.info('ingest.stored', { segmentId: id, day, durationMs: info.durationMs, source: basename(file) });
-  return record;
+  });
 }
