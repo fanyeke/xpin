@@ -3,7 +3,8 @@ package com.xpin.recording
 /**
  * The values a self-check judges, gathered by the Android layer and injected here so the decision
  * is testable without a device. `lastSegmentAtMs` is the newest segment write, `null` when the
- * current session has not written one yet.
+ * current session has not written one yet; `lastSpeechAtMs` is the newest VAD speech trigger,
+ * `null` when nothing has been said since the last start.
  */
 data class SelfCheckInput(
   val nowMs: Long,
@@ -13,6 +14,8 @@ data class SelfCheckInput(
   val recording: Boolean,
   val lastSegmentAtMs: Long?,
   val batteryPct: Int?,
+  val vadEnabled: Boolean,
+  val lastSpeechAtMs: Long?,
 )
 
 /**
@@ -64,11 +67,21 @@ object SelfCheck {
     return SelfCheckResult(ts = input.nowMs, checks = checks)
   }
 
-  /** Only judged while recording: a paused or stopped service writes no segments by design. */
+  /**
+   * Only judged while recording: a paused or stopped service writes no segments by design.
+   *
+   * With VAD on, a quiet room is supposed to write nothing, so "no segment for twenty minutes" is
+   * only a fault once the gate actually heard something inside that window (module 3.6). With VAD
+   * off the recorder cuts a segment every [RecorderConfig.segmentDurationMs] regardless of speech,
+   * so twenty minutes without a write stays a fault there.
+   */
   private fun segmentIsFresh(input: SelfCheckInput): Boolean {
     if (!input.recording) return true
-    val last = input.lastSegmentAtMs ?: return true
-    return input.nowMs - last <= SEGMENT_STALE_MS
+    val lastWrite = input.lastSegmentAtMs ?: return true
+    if (input.nowMs - lastWrite <= SEGMENT_STALE_MS) return true
+    if (!input.vadEnabled) return false
+    val lastSpeech = input.lastSpeechAtMs ?: return true
+    return input.nowMs - lastSpeech > SEGMENT_STALE_MS
   }
 
   /** An unreadable battery level is not a failure; only a low reading is. */

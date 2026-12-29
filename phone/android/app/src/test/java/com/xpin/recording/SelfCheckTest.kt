@@ -15,6 +15,8 @@ internal fun selfCheckInput(
   recording: Boolean = true,
   lastSegmentAtMs: Long? = nowMs - 60_000L,
   batteryPct: Int? = 80,
+  vadEnabled: Boolean = false,
+  lastSpeechAtMs: Long? = null,
 ): SelfCheckInput = SelfCheckInput(
   nowMs = nowMs,
   serviceRunning = serviceRunning,
@@ -23,6 +25,8 @@ internal fun selfCheckInput(
   recording = recording,
   lastSegmentAtMs = lastSegmentAtMs,
   batteryPct = batteryPct,
+  vadEnabled = vadEnabled,
+  lastSpeechAtMs = lastSpeechAtMs,
 )
 
 class SelfCheckTest {
@@ -83,6 +87,61 @@ class SelfCheckTest {
     val fresh = selfCheckInput(lastSegmentAtMs = null, nowMs = 1_000_000L + 60 * 60 * 1000L)
 
     assertTrue(SelfCheck.evaluate(fresh).ok)
+  }
+
+  @Test
+  fun `a quiet VAD session writes no segment and is not reported as stale`() {
+    val quiet = selfCheckInput(
+      lastSegmentAtMs = 1_000_000L - 3 * 60 * 60 * 1000L,
+      vadEnabled = true,
+      lastSpeechAtMs = null,
+    )
+
+    val result = SelfCheck.evaluate(quiet)
+
+    assertTrue(result.ok)
+    assertEquals(emptyList<String>(), result.failures)
+  }
+
+  @Test
+  fun `VAD gated speech inside twenty minutes without a segment is stale`() {
+    val result = SelfCheck.evaluate(
+      selfCheckInput(
+        lastSegmentAtMs = 1_000_000L - 25 * 60 * 1000L,
+        vadEnabled = true,
+        lastSpeechAtMs = 1_000_000L - 5 * 60 * 1000L,
+      ),
+    )
+
+    assertFalse(result.ok)
+    assertEquals(listOf("recent_segment"), result.failures)
+  }
+
+  @Test
+  fun `with VAD off twenty quiet minutes are still stale`() {
+    val result = SelfCheck.evaluate(
+      selfCheckInput(
+        lastSegmentAtMs = 1_000_000L - 25 * 60 * 1000L,
+        vadEnabled = false,
+        lastSpeechAtMs = 1_000_000L - 5 * 60 * 1000L,
+      ),
+    )
+
+    assertEquals(listOf("recent_segment"), result.failures)
+  }
+
+  @Test
+  fun `speech older than twenty minutes is quiet enough to be normal`() {
+    val quiet = selfCheckInput(
+      lastSegmentAtMs = 1_000_000L - 3 * 60 * 60 * 1000L,
+      vadEnabled = true,
+      lastSpeechAtMs = 1_000_000L - 20 * 60 * 1000L - 1L,
+    )
+
+    assertTrue(SelfCheck.evaluate(quiet).ok)
+
+    val atEdge = quiet.copy(lastSpeechAtMs = 1_000_000L - 20 * 60 * 1000L)
+    assertEquals(listOf("recent_segment"), SelfCheck.evaluate(atEdge).failures)
   }
 
   @Test

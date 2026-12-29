@@ -24,6 +24,7 @@ MOCK_LOG="/tmp/xpin-mock-keepalive.log"
 METRO_LOG="/tmp/xpin-metro-keepalive.log"
 GUIDE_SCREENSHOT="/tmp/xpin-keepalive.png"
 STATUS_SCREENSHOT="/tmp/xpin-keepalive-status.png"
+KILLED_SCREENSHOT="/tmp/xpin-keepalive-killed.png"
 UI_XML="/tmp/xpin-ui-keepalive.xml"
 TOKEN="${XPIN_MOCK_TOKEN:-keepalive-token}"
 SERVER_URL="http://10.0.2.2:${PORT}"
@@ -312,7 +313,10 @@ adb shell pm grant com.xpin android.permission.RECORD_AUDIO
 adb shell pm grant com.xpin android.permission.POST_NOTIFICATIONS
 adb shell cmd deviceidle whitelist +com.xpin >/dev/null 2>&1 || true
 adb shell am start -n com.xpin/.MainActivity >/dev/null
-if wait_for_text 设置 90; then
+# The gate label has to sit above the fold: "设置" and "保活引导" are pushed below it by the
+# self-check card, so uiautomator never sees them before a scroll and waiting on them can only
+# time out. "录音" is at the top, and a cold Metro bundle after --reset-cache takes minutes.
+if wait_for_text 录音 300; then
   ok "首页已渲染"
 else
   bad "首页没有渲染出来"
@@ -413,6 +417,8 @@ if app_prefs | grep -q 'app-killed'; then
 else
   bad "GapLog 里没有 app-killed: $(app_prefs | grep gap_log | head -1)"
 fi
+adb exec-out screencap -p > "$KILLED_SCREENSHOT"
+echo "screenshot=$KILLED_SCREENSHOT"
 
 log "8/8 stop recording"
 ui_tap_scroll 停止
