@@ -103,6 +103,17 @@ export class AlreadyGeneratedError extends Error {
   }
 }
 
+/**
+ * The day's segments vanished while the run was in flight (docs/04 §7.9 retention). The message is
+ * the run's error code: a run that outlives its day must never write its cards back.
+ */
+export class DayDeletedError extends Error {
+  constructor() {
+    super('day_deleted');
+    this.name = 'DayDeletedError';
+  }
+}
+
 export function estimateTokens(text: string): number {
   const chars = text.replace(/\s+/g, '').length;
   return Math.ceil(chars * TOKENS_PER_CHAR);
@@ -275,6 +286,9 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           });
         }
 
+        // A model call takes minutes, so the day can be deleted (v0.1.8 retention) while we wait on it.
+        // Writing the cards back would show text of audio the user already deleted, so give the run up.
+        if (deps.db.listDaySegments(day).length === 0) throw new DayDeletedError();
         deps.db.replaceDayCards(day, cards);
 
         // docs/04 §7.6: the memory patch is the third call, and it must never cost us the day.

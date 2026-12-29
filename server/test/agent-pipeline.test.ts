@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   AlreadyGeneratedError,
   createCardPipeline,
+  DayDeletedError,
   DayEmptyError,
   estimateTokens,
   SUMMARY_THRESHOLD_TOKENS,
@@ -108,6 +110,16 @@ function seedDay(): void {
   ]);
 }
 
+/** Deletes the day the way retention does: its segments are gone, so nothing may be regenerated. */
+function deleteDaySegments(): void {
+  const raw = new DatabaseSync(join(dataDir, 'db', 'xpin.sqlite'));
+  try {
+    raw.prepare('DELETE FROM segments WHERE day = ?').run(DAY);
+  } finally {
+    raw.close();
+  }
+}
+
 const EXTRACT_REPLY = JSON.stringify({
   events: [
     {
@@ -158,7 +170,7 @@ const USAGE: LlmUsage = { promptTokens: 900, completionTokens: 150, totalTokens:
 /** The memory stage's reply when today adds nothing durable. */
 const NO_PATCHES = JSON.stringify({ patches: [] });
 
-type Step = { reply: string; usage?: LlmUsage | null } | { fail: Error };
+type Step = { reply: string; usage?: LlmUsage | null; before?: () => void } | { fail: Error };
 
 function scriptedLlm(steps: Step[]): { llm: LlmClient; calls: LlmRequest[] } {
   const calls: LlmRequest[] = [];
@@ -168,6 +180,7 @@ function scriptedLlm(steps: Step[]): { llm: LlmClient; calls: LlmRequest[] } {
     const step = queue.shift();
     if (step === undefined) throw new Error('the pipeline called the model more times than the test scripted');
     if ('fail' in step) throw step.fail;
+    step.before?.();
     const response: LlmResponse = {
       text: step.reply,
       model: 'group/cheap-models',
@@ -340,6 +353,30 @@ describe('card pipeline (docs/04 §7.x.2 two calls plus the memory patch: extrac
     expect(second.calls).toHaveLength(3);
     expect(db.listDayCards(DAY)).toHaveLength(2);
     expect(db.listDayRuns(DAY)).toHaveLength(2);
+  });
+
+  it('fails the run and keeps the old cards when the day was deleted while the cards were being written', async () => {
+    seedDay();
+    const first = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
+    const kept = (await pipeline(first.llm).generate(DAY)).cards;
+
+    // Retention deletes a day (segments and audio) while a regenerate is waiting on the model.
+    const second = JSON.parse(CARD_REPLY) as { cards: Array<Record<string, unknown>> };
+    second.cards[0]!.title = '第二遍的卡片';
+    second.cards[0]!.html = '<h4>第二遍的卡片</h4><p>这一张不该写回去</p>';
+    const deleted = scriptedLlm([
+      { reply: EXTRACT_REPLY },
+      { reply: JSON.stringify(second), before: () => deleteDaySegments() },
+      { reply: NO_PATCHES },
+    ]);
+    const error = await pipeline(deleted.llm).generate(DAY, { force: true }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DayDeletedError);
+    expect((error as Error).message).toBe('day_deleted');
+    expect(db.listDayCards(DAY)).toEqual(kept);
+    expect(db.listDayCards(DAY).map((card) => card.title)).not.toContain('第二遍的卡片');
+    expect(deleted.calls).toHaveLength(2);
+    expect(db.listDayRuns(DAY).at(-1)).toMatchObject({ day: DAY, status: 'failed', error: 'day_deleted', stage: 'cards' });
   });
 
   it('fails on a day without transcript instead of asking the model about nothing', async () => {
