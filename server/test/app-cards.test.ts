@@ -121,7 +121,7 @@ describe('app wiring for cards (v0.1.4)', () => {
     utimesSync(inboxFile, RECORDED_AT, RECORDED_AT);
     await waitFor(() => app?.db.listDayUtterances(DAY).length === 8);
 
-    const response = await fetch(`${app.url}/v1/inbox/${DAY}/generate`, { method: 'POST' });
+    const response = await fetch(`${app.url}/v1/inbox/${DAY}/generate?sync=1`, { method: 'POST' });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { cards: Array<{ id: string; title: string; evidence: unknown[] }> };
     expect(body.cards).toHaveLength(1);

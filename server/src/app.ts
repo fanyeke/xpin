@@ -116,6 +116,7 @@ export function createApp(options: AppOptions): App {
           db,
           log,
           transcode,
+          memory,
           onSegmentStored: kick,
           ...(now === undefined ? {} : { now }),
           ...(cards === undefined ? {} : { cards }),

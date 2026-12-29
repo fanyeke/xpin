@@ -5,7 +5,7 @@
  */
 
 import type { DaySummary } from '../db.ts';
-import type { CardFeedback, CardRecord } from '../types.ts';
+import type { CardFeedback, CardRecord, RunRecord } from '../types.ts';
 import type { Theme } from './theme.ts';
 
 export type InboxFilter = 'all' | 'feedback';
@@ -16,6 +16,8 @@ export type InboxPageInput = {
   days: DaySummary[];
   theme: Theme;
   filter: InboxFilter;
+  /** The runs of this day; the page shows their token and time subtotal at the bottom. */
+  runs?: RunRecord[];
 };
 
 const TEMPLATE_LABELS: Record<string, string> = {
@@ -117,6 +119,21 @@ ${renderFooter(card)}
 </article>`;
 }
 
+/** docs/04 §7.9 cost subtotal: unknown tokens are reported as unknown, never as zero. */
+function renderCost(runs: RunRecord[] | undefined): string {
+  if (runs === undefined || runs.length === 0) return '';
+  const unknown = runs.filter((run) => run.tokens === null).length;
+  const tokens = runs.reduce((sum, run) => sum + (run.tokens ?? 0), 0);
+  const tokenLabel =
+    unknown === runs.length ? 'tokens 未知' : unknown > 0 ? `${tokens} tokens（另有 ${unknown} 次未报 token）` : `${tokens} tokens`;
+  const durationMs = runs.reduce((sum, run) => {
+    const end = run.finished === null ? Date.parse(run.started) : Date.parse(run.finished);
+    return sum + Math.max(0, end - Date.parse(run.started));
+  }, 0);
+  const seconds = Math.round(durationMs / 1000);
+  return `<footer class="cost">这一天生成过 ${runs.length} 次 · 合计 ${tokenLabel} · 用时 ${seconds} 秒</footer>`;
+}
+
 function renderDays(days: DaySummary[], current: string): string {
   if (days.length === 0) return '';
   const links = days
@@ -148,6 +165,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);f
 .day[aria-current='page']{background:var(--accent);color:var(--paper)}
 .grid-cards{columns:3;column-gap:16px;padding:14px 32px 24px}
 .grid-cards .card{break-inside:avoid;margin:0 0 16px}
+.cost{margin:0 32px 28px;padding:10px 16px;border-radius:999px;background:var(--paper2);color:var(--muted);font:500 0.72rem var(--mono);text-align:center;font-variant-numeric:tabular-nums}
 .empty{margin:32px;padding:24px;border-radius:28px;background:var(--card);box-shadow:var(--shadow-card)}
 .empty h3{margin:0 0 8px;font:600 1.1rem var(--serif)}
 .empty p{margin:0 0 12px;color:var(--muted);font-size:0.85rem}
@@ -231,11 +249,54 @@ const SCRIPT = `
     }).catch(function () {});
   }
 
+  var STAGE_TEXT = {
+    queued: '排队中…',
+    summary: '在写小时摘要…',
+    extract: '在抽事件…',
+    cards: '在写卡片…',
+    memory: '在整理记忆…',
+    done: '写好了，正在刷新…'
+  };
+
+  function poll(runId, button) {
+    fetch('/v1/runs/' + encodeURIComponent(runId)).then(function (response) {
+      if (!response.ok) throw new Error('http ' + response.status);
+      return response.json();
+    }).then(function (body) {
+      var run = body && body.run;
+      if (!run) throw new Error('no run');
+      if (run.status === 'done') {
+        button.textContent = STAGE_TEXT.done;
+        location.reload();
+        return;
+      }
+      if (run.status === 'failed') {
+        button.disabled = false;
+        button.textContent = '没写成，再试一次';
+        return;
+      }
+      button.textContent = STAGE_TEXT[run.stage] || STAGE_TEXT.queued;
+      setTimeout(function () { poll(runId, button); }, 1000);
+    }).catch(function () {
+      setTimeout(function () { poll(runId, button); }, 2000);
+    });
+  }
+
   function generate(button) {
     button.disabled = true;
-    button.textContent = '在写卡片…';
-    fetch(button.dataset.generate, { method: 'POST' }).then(function () {
-      location.reload();
+    button.textContent = STAGE_TEXT.queued;
+    fetch(button.dataset.generate, { method: 'POST' }).then(function (response) {
+      if (response.status === 409) {
+        return response.json().then(function (body) {
+          if (body && body.error === 'already_generated') {
+            location.reload();
+            return;
+          }
+          throw new Error(body && body.error);
+        });
+      }
+      if (!response.ok) throw new Error('http ' + response.status);
+      return response.json().then(function (body) { poll(body.runId, button); });
     }).catch(function () {
       button.disabled = false;
       button.textContent = '再试一次';
@@ -297,6 +358,7 @@ ${renderDays(days, day)}
 <div class="grid-cards">
 ${body}
 </div>
+${renderCost(input.runs)}
 <audio id="player" preload="metadata"></audio>
 <script>${SCRIPT}</script>
 </body>

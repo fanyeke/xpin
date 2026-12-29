@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { loadThemes, pickTheme } from '../src/web/theme.ts';
 import { renderInboxPage } from '../src/web/inbox-page.ts';
-import type { CardEvidence, CardRecord } from '../src/types.ts';
+import type { CardEvidence, CardRecord, RunRecord } from '../src/types.ts';
 
 const DESIGN_DIR = join(import.meta.dirname, '..', '..', 'design');
 const DAY = '2026-12-29';
@@ -31,6 +31,22 @@ function card(over: Partial<CardRecord> = {}): CardRecord {
     feedback: null,
     createdAt: '2026-12-29T23:30:00.000Z',
     runId: 1,
+    ...over,
+  };
+}
+
+function run(over: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: 1,
+    day: DAY,
+    started: new Date(2026, 11, 29, 23, 30, 0).toISOString(),
+    finished: new Date(2026, 11, 29, 23, 31, 5).toISOString(),
+    tokens: 1500,
+    cost: null,
+    status: 'done',
+    stage: 'done',
+    error: null,
+    calls: [],
     ...over,
   };
 }
@@ -170,5 +186,47 @@ describe('inbox page (docs/04 §8.2 cover banner, three columns, per-card shell)
     });
     expect(html).toContain('href="/inbox/2026-12-28"');
     expect(html).toContain('href="/?day=2026-12-29"');
+  });
+});
+ 
+describe('inbox page cost subtotal and async generate (v0.1.6)', () => {
+  it('polls the run endpoint and shows the stage while the cards are being written', () => {
+    const html = render({ cards: [] });
+    expect(html).toContain('/v1/runs/');
+    expect(html).toContain('排队中');
+    expect(html).toContain('在抽事件');
+    expect(html).toContain('在写卡片');
+    expect(html).toContain('在整理记忆');
+    expect(html).toContain('data-generate="/v1/inbox/2026-12-29/generate"');
+  });
+
+  it('renders the day cost subtotal from the runs of that day', () => {
+    const html = render({
+      runs: [
+        run(),
+        run({
+          id: 2,
+          started: new Date(2026, 11, 29, 23, 40, 0).toISOString(),
+          finished: new Date(2026, 11, 29, 23, 42, 14).toISOString(),
+          tokens: 2100,
+        }),
+      ],
+    });
+    expect(html).toContain('class="cost"');
+    expect(html).toContain('这一天生成过 2 次');
+    expect(html).toContain('合计 3600 tokens');
+    expect(html).toContain('用时 199 秒');
+  });
+
+  it('says the token count is unknown when a run reported none, instead of calling it zero', () => {
+    const html = render({ runs: [run({ tokens: null })] });
+    expect(html).toContain('合计 tokens 未知');
+    expect(html).not.toContain('合计 0 tokens');
+  });
+
+  it('shows no cost line when the day has never been generated', () => {
+    const html = render({ runs: [] });
+    expect(html).not.toContain('class="cost"');
+    expect(html).not.toContain('tokens');
   });
 });

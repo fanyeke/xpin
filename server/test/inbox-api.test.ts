@@ -125,8 +125,12 @@ afterEach(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-const generate = (day: string, query = ''): Promise<Response> =>
-  fetch(`${server.url}/v1/inbox/${day}/generate${query}`, { method: 'POST' });
+// These cases cover the synchronous path; the async 202 flow lives in runs-api.test.ts.
+const generate = (day: string, query = ''): Promise<Response> => {
+  const params = new URLSearchParams(query.replace(/^\?/, ''));
+  params.set('sync', '1');
+  return fetch(`${server.url}/v1/inbox/${day}/generate?${params.toString()}`, { method: 'POST' });
+};
 
 describe('inbox API (docs/04 §4: generate, list, feedback)', () => {
   it('lists an empty inbox for a day that has none', async () => {
