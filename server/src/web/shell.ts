@@ -83,6 +83,39 @@ body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);f
 }
 `;
 
+/** How many cards the stagger covers before later ones join at the tail of the sequence. */
+const STAGGER_STEPS = 12;
+
+/**
+ * Motion from design/DESIGN.md: cards enter on the spring, 80 ms apart; pages fade in over 240 ms;
+ * a button presses down to 0.97 in 180 ms; the stars on the cover twinkle. The reduced motion block
+ * is the last word, and it switches the whole set off rather than shortening it.
+ */
+function motionStyles(): string {
+  const stagger = Array.from(
+    { length: STAGGER_STEPS },
+    (_unused, step) =>
+      `.card:nth-of-type(${step + 1}),.line:nth-of-type(${step + 1}){animation-delay:${step * 80}ms}`,
+  ).join('');
+  return `
+:root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.3,.64,1)}
+@keyframes fade-in{0%{opacity:0}100%{opacity:1}}
+@keyframes pop{0%{opacity:0;transform:scale(.92)}100%{opacity:1;transform:none}}
+@keyframes tw{0%,100%{opacity:.45}50%{opacity:.95}}
+body{animation:fade-in .24s var(--ease) both}
+.stars{animation:tw 3.4s ease-in-out infinite}
+.card,.line{animation:pop .6s var(--spring) both}
+${stagger}
+button,.pill,.theme,[data-feedback]{transition:transform .18s var(--ease)}
+button:active,.pill:active,.theme:active,[data-feedback]:active{transform:scale(.97)}
+@media (prefers-reduced-motion:reduce){
+  body,.card,.line,.stars{animation:none}
+  button,.pill,.theme,[data-feedback]{transition:none}
+  button:active,.pill:active,.theme:active,[data-feedback]:active{transform:none}
+}
+`;
+}
+
 /** Every entry in the manifest, in manifest order; the pack on screen is marked, not hidden. */
 function renderThemes(themes: Theme[], current: Theme, selfPath: string): string {
   const next = encodeURIComponent(selfPath === '' ? '/' : selfPath);
@@ -119,7 +152,7 @@ export function renderPage(input: PageShellInput): string {
   const documentTitle = escapeHtml(input.documentTitle ?? input.title);
   const subtitle =
     input.subtitle === undefined || input.subtitle === '' ? '' : `<p class="band-sub">${escapeHtml(input.subtitle)}</p>`;
-  const styles = `${themeVariables(input.theme)}${SHELL_STYLES}${input.styles ?? ''}`;
+  const styles = `${themeVariables(input.theme)}${SHELL_STYLES}${input.styles ?? ''}${motionStyles()}`;
 
   return `<!doctype html>
 <html lang="zh-CN">
