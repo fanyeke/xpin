@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { XpinDb } from './db.ts';
+import { deleteDay, type DayDeleteDeps } from './day-delete.ts';
 import type { Logger } from './log.ts';
 import { localDay } from './log.ts';
 import { dayAudioBytes, listAudioDayDirs } from './storage.ts';
@@ -29,11 +30,34 @@ export type AudioPurgePlan = {
   segments: number;
 };
 
+export type DayDeletePlan = {
+  day: string;
+  bytes: number | undefined;
+  segments: number;
+  utterances: number;
+  cards: number | 'unknown';
+};
+
 export type RetentionResult = {
   /** Local day the run was for. */
   today: string;
   purgedAudio: AudioPurgePlan[];
+  deletedDays: string[];
   bytesFreed: number;
+  errors: string[];
+};
+
+export type RetentionPlan = {
+  today: string;
+  audioDays: number;
+  transcriptDays: number;
+  /** Days that lose only their original audio; their transcripts stay. */
+  audioPurge: AudioPurgePlan[];
+  /** Days that lose everything left of them. */
+  dayDelete: DayDeletePlan[];
+  /** Days kept forever because they are starred (docs/04 §8.4). */
+  starred: string[];
+  /** Paths the run could not read or remove; empty means the plan is complete. */
   errors: string[];
 };
 
@@ -82,6 +106,42 @@ export function createRetention(deps: RetentionDeps): RetentionService {
     return { plans, errors };
   }
 
+  /**
+   * Days that go entirely: past the transcript window, because a transcript and its cards are worth
+   * more than the audio that produced them. Starred days are never among them.
+   */
+  function deletePlans(at: Date): DayDeletePlan[] {
+    const cutoff = cutoffDay(at, deps.transcriptDays);
+    const starred = new Set(deps.db.listStarredDays());
+    return deps
+      .db.listAdminDays()
+      .filter((summary) => summary.day < cutoff && !starred.has(summary.day))
+      .map((summary) => ({
+        day: summary.day,
+        bytes: dayAudioBytes(deps.dataDir, summary.day),
+        segments: summary.segmentCount,
+        utterances: deps.db.listDayUtterances(summary.day).length,
+        cards: summary.cardCount,
+      }))
+      .sort((a, b) => a.day.localeCompare(b.day));
+  }
+
+  /** The whole plan for one run: what loses only its audio, and what loses everything. */
+  function plan(at: Date): RetentionPlan {
+    const dayDelete = deletePlans(at);
+    const deleting = new Set(dayDelete.map((item) => item.day));
+    const { plans, errors } = audioPlans(at);
+    return {
+      today: localDay(at),
+      audioDays: deps.audioDays,
+      transcriptDays: deps.transcriptDays,
+      audioPurge: plans.filter((item) => !deleting.has(item.day)),
+      dayDelete,
+      starred: deps.db.listStarredDays(),
+      errors,
+    };
+  }
+
   /** Rows first, files after — the same order as deleteDay, so the index never points at nothing. */
   function purgeAudio(plan: AudioPurgePlan, errors: string[]): AudioPurgePlan {
     const marked = deps.db.markDayAudioPurged(plan.day);
@@ -101,27 +161,48 @@ export function createRetention(deps: RetentionDeps): RetentionService {
 
   function run(): RetentionResult {
     const at = now();
-    const today = localDay(at);
-    const { plans, errors } = audioPlans(at);
+    const ahead = plan(at);
     // The days about to lose data are written down before anything is touched (docs/04 §9.3).
     deps.log.info('retention.started', {
-      today,
-      audioDays: deps.audioDays,
-      transcriptDays: deps.transcriptDays,
-      audioPurge: plans.map((plan) => plan.day),
+      today: ahead.today,
+      audioDays: ahead.audioDays,
+      transcriptDays: ahead.transcriptDays,
+      audioPurge: ahead.audioPurge.map((item) => item.day),
+      dayDelete: ahead.dayDelete.map((item) => item.day),
+      starred: ahead.starred,
     });
 
-    const purgedAudio = plans.map((plan) => purgeAudio(plan, errors));
-    const bytesFreed = purgedAudio.reduce((sum, plan) => sum + (plan.bytes ?? 0), 0);
+    // Whole days first: a day that goes entirely must not also be listed as an audio purge.
+    const deletedDays: string[] = [];
+    let bytesFreed = 0;
+    for (const item of ahead.dayDelete) {
+      const outcome = deleteDay(deleteDeps, item.day, { source: 'retention' });
+      if (outcome.status !== 'deleted') continue;
+      deletedDays.push(item.day);
+      bytesFreed += outcome.bytes ?? 0;
+      if (outcome.fileErrors.length > 0) ahead.errors.push(...outcome.fileErrors);
+    }
+
+    const purgedAudio = ahead.audioPurge.map((item) => purgeAudio(item, ahead.errors));
+    bytesFreed += purgedAudio.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
 
     deps.log.info('retention.finished', {
-      today,
-      purgedDays: purgedAudio.map((plan) => plan.day),
+      today: ahead.today,
+      deletedDays,
+      purgedDays: purgedAudio.map((item) => item.day),
       bytesFreed,
-      errors,
+      errors: ahead.errors,
     });
-    return { today, purgedAudio, bytesFreed, errors };
+    return { today: ahead.today, purgedAudio, deletedDays, bytesFreed, errors: ahead.errors };
   }
+
+  const deleteDeps: DayDeleteDeps = {
+    dataDir: deps.dataDir,
+    db: deps.db,
+    log: deps.log,
+    now,
+    remove,
+  };
 
   return { run };
 }

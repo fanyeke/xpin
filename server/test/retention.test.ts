@@ -228,3 +228,61 @@ describe('audio retention (docs/04 §9.3)', () => {
     expect(second.bytesFreed).toBe(0);
   });
 });
+
+describe('transcript retention (docs/04 §9.3)', () => {
+  /** 366 days old: past the transcript window, so the whole day goes. */
+  const ANCIENT = '2025-12-30';
+  /** Exactly 365 days old: still inside the transcript window. */
+  const TRANSCRIPT_EDGE = '2025-12-31';
+
+  it('deletes whole days past the transcript window and only purges audio inside it', async () => {
+    const bytesAncient = seedDay(ANCIENT);
+    seedDay(TRANSCRIPT_EDGE);
+
+    const result = retention.run();
+
+    expect(result.deletedDays).toEqual([ANCIENT]);
+    expect(result.purgedAudio.map((plan) => plan.day)).toEqual([TRANSCRIPT_EDGE]);
+
+    // Everything the day held is gone: rows, audio, timeline.
+    expect(db.listDaySegments(ANCIENT)).toEqual([]);
+    expect(db.listDayUtterances(ANCIENT)).toEqual([]);
+    expect(existsSync(join(dataDir, 'audio', ANCIENT))).toBe(false);
+    expect((await fetch(`${server.url}/v1/days/${ANCIENT}/timeline`)).status).toBe(404);
+    expect(result.bytesFreed).toBeGreaterThan(0);
+    expect(bytesAncient).toBeGreaterThan(0);
+
+    // The boundary day keeps its transcript and loses only its audio.
+    expect(db.listDaySegments(TRANSCRIPT_EDGE)).toHaveLength(2);
+    expect(db.listDaySegments(TRANSCRIPT_EDGE).every((record) => record.state === 'purged')).toBe(true);
+    expect(existsSync(join(dataDir, 'audio', TRANSCRIPT_EDGE))).toBe(false);
+    expect((await fetch(`${server.url}/v1/days/${TRANSCRIPT_EDGE}/timeline`)).status).toBe(200);
+  });
+
+  it('never deletes a starred day, however old it is', async () => {
+    seedDay(ANCIENT, { starred: true });
+
+    const result = retention.run();
+
+    expect(result.deletedDays).toEqual([]);
+    expect(result.purgedAudio).toEqual([]);
+    expect(db.listDaySegments(ANCIENT)).toHaveLength(2);
+    expect(db.listDaySegments(ANCIENT).every((record) => record.state === 'transcribed')).toBe(true);
+    expect(existsSync(join(dataDir, 'audio', ANCIENT))).toBe(true);
+  });
+
+  it('names the whole days it will remove in the log before removing them', () => {
+    seedDay(ANCIENT);
+    retention.run();
+
+    const started = logLines().find((line) => line.event === 'retention.started');
+    expect(started?.dayDelete).toEqual([ANCIENT]);
+    expect(started?.audioPurge).toEqual([]);
+
+    const finished = logLines().find((line) => line.event === 'retention.finished');
+    expect(finished?.deletedDays).toEqual([ANCIENT]);
+    const deleted = logLines().find((line) => line.event === 'day.deleted');
+    expect(deleted?.source).toBe('retention');
+    expect(deleted?.day).toBe(ANCIENT);
+  });
+});
