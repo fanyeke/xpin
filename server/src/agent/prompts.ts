@@ -43,7 +43,22 @@ export const SUMMARY_SYSTEM = `你是 xpin 的小时摘要器。输入是一天�
 写清做了什么、答应了什么、和谁有关（不知道就写"有人说"）。不评价，不推断情绪。
 只输出 JSON：{"hours":[{"hour":9,"summary":"…"}]}`;
 
-export const CARD_SYSTEM = `你是 xpin 的卡片写手。输入是今天抽出的事件（JSON），产出早上给本人看的复盘卡片。
+/** The six built-in templates (design/index.html CARDS); a card may also invent its own. */
+export const BUILTIN_TEMPLATES = ['day', 'event', 'pattern', 'question', 'suggestion', 'quote'] as const;
+
+/**
+ * Which templates the card stage has to cover. With a suppression in place the six-template demand
+ * would contradict "do not write suppressed templates", so it only names the ones still wanted.
+ */
+function templateDemand(suppressed: readonly string[]): string {
+  if (suppressed.length === 0) {
+    return `六种模板都要用到，至少各一张（${BUILTIN_TEMPLATES.join(' / ')}）；`;
+  }
+  return `除了被抑制的模板（${suppressed.join('、')}）以外，其余模板都要用到，至少各一张，被抑制的模板这次一张都不写；`;
+}
+
+export function buildCardSystem(suppressed: readonly string[] = []): string {
+  return `你是 xpin 的卡片写手。输入是今天抽出的事件（JSON），产出早上给本人看的复盘卡片。
 
 只基于给出的事件写：不编造，没有证据的话不写；不诊断情绪、压力或健康；不说教、不写套话。
 每张卡片必须带 eventIds（输入的某个事件 id）和 evidence（听哪段原音）。每条 evidence 的 segmentId 和
@@ -61,11 +76,15 @@ ${CARD_TEMPLATES}
 只输出 JSON，不要解释，不要 markdown 围栏：
 {"cards":[{"template":"event","title":"≤ 20 字","html":"…","classes":[],"eventIds":["e1"],"evidence":[{"segmentId":"…","offsetMs":0,"durationMs":15000,"quote":"…"}]}]}
 
-数量：4 到 8 张，按对本人有用程度排序；六种模板都要用到，至少各一张（day / event / pattern / question / suggestion / quote）；
+数量：4 到 8 张，按对本人有用程度排序；${templateDemand(suppressed)}
 某一种今天确实没有合适素材时，就换一个角度写同一天的真实事实，不要编造。
 如果「卡片偏好」把某类标成「用户不想要的卡片类型」，这次就不要写那类模板，用别的模板写同一天的真实事实；
 标成「用户标记有用的类型」的可以多写一张。
 同一件事不要写两张卡；evidence 的 durationMs 是要听多久，一般 10 到 20 秒。`;
+}
+
+/** The card writer's system prompt when no template is suppressed. */
+export const CARD_SYSTEM = buildCardSystem();
 
 /** docs/04 §7.6: after the cards, one call proposes patches to the long-term memory files. */
 export const MEMORY_SYSTEM = `你是 xpin 的记忆整理器。输入是最近写入的长期记忆文件（USER / PEOPLE / PROJECTS / PATTERNS）、今天抽出的事件和今天写出的卡片。
@@ -157,9 +176,16 @@ export function buildCardsMessages(input: {
   memory: string;
   /** The 卡片偏好 lines aggregated from feedback (docs/04 §7.7); empty means no feedback yet. */
   preferences: string[];
+  /** Templates feedback suppressed for this run; the template demand and the prompt both respect it. */
+  suppressed?: readonly string[];
 }): Array<{ role: 'system' | 'user'; content: string }> {
   const summaries = input.summaries.length === 0 ? '没有小时摘要。' : input.summaries.map((item) => `${hourLabel(item.hour)}：${item.summary}`).join('\n');
   const preferences = input.preferences.length === 0 ? '（无）' : input.preferences.join('\n');
+  const suppressed = input.suppressed ?? [];
+  const demand =
+    suppressed.length === 0
+      ? `请确认六种模板（${BUILTIN_TEMPLATES.join(' ')}）各至少出现一次。`
+      : `请确认除 ${suppressed.join('、')} 外其余模板（${BUILTIN_TEMPLATES.filter((template) => !suppressed.includes(template)).join(' ')}）各至少出现一次，被抑制的模板一张都不要写。`;
   const user = `日期：${input.day}
 
 用户记忆（长期，可能为空）：
@@ -172,12 +198,12 @@ ${preferences}
 小时摘要：
 ${summaries}
 
-请确认六种模板（day event pattern question suggestion quote）各至少出现一次。
+${demand}
 
 今天的事件（JSON）：
 ${JSON.stringify(input.events, null, 2)}`;
   return [
-    { role: 'system', content: CARD_SYSTEM },
+    { role: 'system', content: buildCardSystem(suppressed) },
     { role: 'user', content: user },
   ];
 }

@@ -234,6 +234,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
                 summaries,
                 memory: memoryText,
                 preferences: preferencesLines(aggregate),
+                suppressed: aggregate.suppressed,
               }),
             ),
           ),
