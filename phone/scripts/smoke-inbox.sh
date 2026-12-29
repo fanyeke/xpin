@@ -14,11 +14,12 @@ export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 
-# Own ports: other checkouts on this Mac run their own smoke on 8790 / 8081 at the same time.
+# Own port: other checkouts on this Mac run their own smoke on 8790 at the same time.
 PORT="${XPIN_MOCK_PORT:-8791}"
-# Own Metro port: another checkout on this Mac may already be serving 8081. The device still asks
-# for 8081, so adb reverse forwards it to ours.
-METRO_PORT="${XPIN_SMOKE_METRO_PORT:-8085}"
+# The app under test is a release build with the JS bundle baked in: dev builds load their bundle
+# from a metro server on the device's localhost:8081, and `adb reverse` on that port is shared with
+# every other checkout running a smoke at the same time (a parallel branch would feed its own JS).
+METRO_PORT=""
 TOKEN="${XPIN_MOCK_TOKEN:-inbox-token}"
 MOCK_DIR="/tmp/xpin-mock-inbox"
 MOCK_LOG="/tmp/xpin-mock-inbox.log"
@@ -163,8 +164,6 @@ ensure_device() {
     [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
     sleep 2
   done
-  adb reverse tcp:8081 tcp:"$METRO_PORT" >/dev/null 2>&1
-  adb reverse tcp:8081 tcp:8081 >/dev/null 2>&1
   adb shell am start -n com.xpin/.MainActivity >/dev/null 2>&1
   sleep 10
 }
@@ -213,12 +212,12 @@ for _ in $(seq 1 60); do
 done
 echo "boot_completed=$(adb shell getprop sys.boot_completed | tr -d '\r')"
 
-log "2/10 build APK"
-(cd "$PHONE_DIR/android" && ./gradlew -q :app:assembleDebug) || bad "assembleDebug failed"
-APK="$PHONE_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
+log "2/10 build APK (release, bundle baked in)"
+(cd "$PHONE_DIR/android" && ./gradlew -q :app:assembleRelease) || bad "assembleRelease failed"
+APK="$PHONE_DIR/android/app/build/outputs/apk/release/app-release.apk"
 echo "apk=$(ls -lh "$APK" | awk '{print $5}')"
 
-log "3/10 mock server + Metro"
+log "3/10 mock server"
 adb shell am force-stop com.xpin >/dev/null 2>&1 || true
 kill_pid_file /tmp/xpin-mock-inbox.pid
 kill_pid_file /tmp/xpin-metro-inbox.pid
@@ -233,19 +232,7 @@ done
 grep -aq "mock server listening" "$MOCK_LOG" \
   && ok "mock: $(head -1 "$MOCK_LOG")" \
   || bad "mock server did not start: $(head -1 "$MOCK_LOG")"
-(cd "$PHONE_DIR" && nohup npx react-native start --port "$METRO_PORT" --reset-cache > "$METRO_LOG" 2>&1 & echo $! > /tmp/xpin-metro-inbox.pid)
-for _ in $(seq 1 60); do
-  [ "$(curl -s -m 1 "http://127.0.0.1:${METRO_PORT}/status" 2>/dev/null)" = "packager-status:running" ] && break
-  sleep 1
-done
-metro_status=$(curl -s -m 1 "http://127.0.0.1:${METRO_PORT}/status")
-if [ "$metro_status" = "packager-status:running" ]; then
-  ok "Metro 在 ${METRO_PORT} 上就绪"
-else
-  bad "Metro 没起来（端口 ${METRO_PORT}）：$(tail -2 "$METRO_LOG")"
-fi
-adb reverse tcp:8081 tcp:"$METRO_PORT" >/dev/null
-echo "device 8081 -> host ${METRO_PORT}"
+metro_status="not used (release bundle)"
 
 log "4/10 mock contract: 6 cards, themes, audio slice, async generate"
 cards=$(curl -s -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${PORT}/v1/inbox/2026-12-29" \
