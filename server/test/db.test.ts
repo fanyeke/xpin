@@ -52,7 +52,7 @@ describe('sqlite index (docs/04 §5.4)', () => {
       .all()
       .map((row) => String(row.name));
     raw.close();
-    expect(tables).toEqual(['events', 'feedback', 'gaps', 'reviews', 'segments', 'utterances']);
+    expect(tables).toEqual(['cards', 'events', 'feedback', 'gaps', 'reviews', 'runs', 'segments', 'utterances']);
   });
 
   it('stores a segment once, keyed by id, and survives reopening the file', () => {
