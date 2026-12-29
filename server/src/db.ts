@@ -39,7 +39,7 @@ export type XpinDb = {
   listDayCards(day: string): CardRecord[];
   getCard(id: string): CardRecord | undefined;
   /** Returns the updated card, or undefined when the id is unknown. */
-  setCardFeedback(id: string, feedback: CardFeedback, at?: string): CardRecord | undefined;
+  setCardFeedback(id: string, feedback: CardFeedback): CardRecord | undefined;
   /** Inserts a run in state `running` and returns its row id. */
   insertRun(run: { day: string; started: string; status: RunStatus }): number;
   finishRun(

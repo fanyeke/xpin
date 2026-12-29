@@ -3,12 +3,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { AlreadyGeneratedError, DayEmptyError, type CardPipeline } from './agent/pipeline.ts';
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import type { Logger } from './log.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
-import type { SegmentRecord } from './types.ts';
+import type { CardFeedback, SegmentRecord } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
@@ -20,6 +21,8 @@ export type ServerDeps = {
   now?: () => Date;
   /** Called after an upload lands so the caller can wake the transcription queue. */
   onSegmentStored?: (record: SegmentRecord) => void;
+  /** Card pipeline; without it the generate endpoint answers 503 instead of pretending. */
+  cards?: CardPipeline;
 };
 
 export type StartOptions = { host?: string; port?: number };
@@ -34,6 +37,8 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** Segment ids end up in file paths, so the shape is checked instead of repaired. */
 const SEGMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 16 * 1024;
+const FEEDBACK_VALUES = new Set<string>(['useful', 'not_useful', 'dont_show_again']);
 
 class HttpError extends Error {
   status: number;
@@ -84,6 +89,23 @@ function decodePart(part: string): string | undefined {
     return decodeURIComponent(part);
   } catch {
     return undefined;
+  }
+}
+
+/** Reads a small JSON body (feedback); anything unreadable is a 400, never a silent default. */
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+    size += buffer.length;
+    if (size > MAX_JSON_BODY_BYTES) throw new HttpError(413, 'body_too_large');
+    chunks.push(buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new HttpError(400, 'invalid_body');
   }
 }
 
@@ -241,6 +263,52 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   };
 
   const inboxPath = join(deps.dataDir, 'inbox');
+  /** Days with a generate in flight (docs/04 §7.8): a second request waits for the first instead of racing it. */
+  const generating = new Set<string>();
+
+  /** POST /v1/inbox/{day}/generate — runs the whole card pipeline and answers with the cards (docs/04 §4). */
+  const handleGenerate = async (req: IncomingMessage, res: ServerResponse, day: string, force: boolean): Promise<void> => {
+    if (!DAY_PATTERN.test(day)) {
+      sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+      return;
+    }
+    if (deps.cards === undefined) {
+      sendJson(res, 503, { error: 'agent_not_configured' });
+      return;
+    }
+    if (generating.has(day)) {
+      sendJson(res, 409, { error: 'generating', day });
+      return;
+    }
+
+    generating.add(day);
+    try {
+      const result = await deps.cards.generate(day, { force });
+      deps.log.info('inbox.generated', { day, cards: result.cards.length, runId: result.run.id, force });
+      sendJson(res, 200, {
+        day,
+        cards: result.cards,
+        run: result.run,
+        events: result.events.length,
+        dropped: result.dropped,
+        degraded: result.degraded,
+      });
+    } catch (error) {
+      if (error instanceof AlreadyGeneratedError) {
+        sendJson(res, 409, { error: 'already_generated', day });
+        return;
+      }
+      if (error instanceof DayEmptyError) {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      deps.log.error('inbox.generate_failed', { day, reason: detail });
+      sendJson(res, 502, { error: 'agent_failed', detail });
+    } finally {
+      generating.delete(day);
+    }
+  };
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://xpin.local');
@@ -306,6 +374,50 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       // Compatibility alias for the first phone build, removed in v0.1.2 (docs/dev/server.md).
       const id = req.headers['x-xpin-segment-id'];
       await handleUpload(req, res, Array.isArray(id) ? id[0] : id, 'X-Xpin-Segment-Id');
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'inbox' && parts[3] === 'generate' && parts.length === 4) {
+      const force = url.searchParams.get('force');
+      await handleGenerate(req, res, decodePart(parts[2]!) ?? '', force === '1' || force === 'true');
+      return;
+    }
+
+    if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'inbox' && parts.length === 3) {
+      const day = decodePart(parts[2]!) ?? '';
+      if (!DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const cards = deps.db.listDayCards(day);
+      sendJson(res, 200, { day, cards });
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'cards' && parts[3] === 'feedback' && parts.length === 4) {
+      const cardId = decodePart(parts[2]!) ?? '';
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: error.message });
+          return;
+        }
+        throw error;
+      }
+      const feedback = (body as { feedback?: unknown } | null)?.feedback;
+      if (typeof feedback !== 'string' || !FEEDBACK_VALUES.has(feedback)) {
+        sendJson(res, 400, { error: 'invalid_feedback', detail: 'feedback must be useful|not_useful|dont_show_again' });
+        return;
+      }
+      const card = deps.db.setCardFeedback(cardId, feedback as CardFeedback);
+      if (card === undefined) {
+        sendJson(res, 404, { error: 'unknown_card' });
+        return;
+      }
+      deps.log.info('card.feedback', { cardId, day: card.day, template: card.template, feedback });
+      sendJson(res, 200, { card });
       return;
     }
 
