@@ -16,6 +16,10 @@ export type SegmentRecord = {
   deviceId: string;
   /** Original file name, kept for provenance only. */
   sourceName: string;
+  /** Phone reported reason for the silence right before this segment (docs/04 §3 SegmentMeta). */
+  interruptionBefore?: 'call' | 'focus-loss' | 'pause' | 'app-killed' | 'none';
+  /** Phone reported distance from the previous segment, in milliseconds. */
+  prevGapMs?: number;
   state: SegmentState;
   /** Path of the 16 kHz mono WAV relative to the data directory. */
   path: string;
