@@ -9,6 +9,7 @@ import type { AsrProvider } from './asr/provider.ts';
 import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './asr/quality.ts';
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
+import { deleteDay, type DayDeleteDeps } from './day-delete.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import { localDay, type Logger } from './log.ts';
 import { refreshPreferences } from './memory/preferences.ts';
@@ -20,6 +21,7 @@ import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { dayAudioBytes } from './storage.ts';
 import { serverVersion } from './version.ts';
 import { renderAdminPage } from './web/admin-page.ts';
+import type { RetentionService } from './retention.ts';
 import { renderAsrPage } from './web/asr-page.ts';
 import { renderInboxPage, type InboxFilter } from './web/inbox-page.ts';
 import { renderPairPage } from './web/pair-page.ts';
@@ -39,6 +41,11 @@ export type ServerDeps = {
    * no comparison: the dashboard still renders stored lines, only POST /admin/asr/compare is closed.
    */
   quality?: { left: AsrProvider; right: AsrProvider };
+  /**
+   * Retention policy (docs/04 §9.3). Absent in servers that were not given one: the admin page then
+   * shows no retention controls and the retention endpoints answer 503.
+   */
+  retention?: RetentionService;
   now?: () => Date;
   /** Called after an upload lands so the caller can wake the transcription queue. */
   onSegmentStored?: (record: SegmentRecord) => void;
@@ -137,6 +144,7 @@ export function needsToken(method: string, parts: string[], auth: ServerAuth): b
   if (method === 'POST' && section === 'v1/segments') return true;
   if (section === 'v1/status') return true;
   if (section === 'v1/inbox') return true;
+  if (method === 'DELETE' && section === 'v1/days') return true;
   if (section === 'v1/pair' || parts[0] === 'pair') return false;
   return auth.lan;
 }
@@ -242,10 +250,33 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     log: deps.log,
   };
 
+  const deleteDeps: DayDeleteDeps = {
+    dataDir: deps.dataDir,
+    db: deps.db,
+    log: deps.log,
+    ...(deps.now === undefined ? {} : { now: deps.now }),
+  };
+
+  /** A page form body; an oversized body is a client error and the caller stops handling the request. */
+  const readForm = async (req: IncomingMessage, res: ServerResponse): Promise<URLSearchParams | undefined> => {
+    try {
+      return new URLSearchParams(await readBodyText(req));
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      sendJson(res, error.status, { error: error.message });
+      return undefined;
+    }
+  };
+
   const handleAudio = (req: IncomingMessage, res: ServerResponse, segmentId: string): void => {
     const segment = deps.db.getSegment(segmentId);
     if (segment === undefined) {
       sendJson(res, 404, { error: 'unknown_segment' });
+      return;
+    }
+    // Retention deleted the original audio on purpose: gone for good, not missing by accident (docs/04 §9.3).
+    if (segment.state === 'purged') {
+      sendJson(res, 410, { error: 'audio_purged' });
       return;
     }
     const file = join(deps.dataDir, segment.path);
@@ -688,15 +719,122 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       return;
     }
 
+    // --- v0.1.8: delete one day (docs/04 §5.5) ---
+    if (method === 'DELETE' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 3) {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      // Deleting is irreversible, so the caller has to say it twice: once with DELETE, once with ?confirm=1.
+      if (url.searchParams.get('confirm') !== '1') {
+        sendJson(res, 400, { error: 'confirm_required', detail: 'pass ?confirm=1 to delete a day' });
+        return;
+      }
+      const outcome = deleteDay(deleteDeps, day, { source: 'api', force: url.searchParams.get('force') === '1' });
+      if (outcome.status === 'not_found') {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      if (outcome.status === 'starred') {
+        sendJson(res, 409, { error: 'day_starred', day, detail: 'unstar the day or pass ?force=1' });
+        return;
+      }
+      sendJson(res, 200, outcome);
+      return;
+    }
+    // --- end v0.1.8 delete route ---
+
     // --- v0.1.3: admin (docs/04 §8.5 基础) ---
     if ((method === 'GET' || method === 'HEAD') && parts.length === 1 && parts[0] === 'admin') {
       const days = deps.db.listAdminDays().map((summary) => ({
         ...summary,
         bytes: dayAudioBytes(deps.dataDir, summary.day),
       }));
-      sendHtml(res, method, renderAdminPage({ days }));
+      const retention =
+        deps.retention === undefined
+          ? undefined
+          : {
+              audioDays: deps.retention.policy.audioDays,
+              transcriptDays: deps.retention.policy.transcriptDays,
+              runAt: deps.retention.policy.runAt,
+              preview: deps.retention.preview(),
+            };
+      sendHtml(res, method, renderAdminPage({ days, ...(retention === undefined ? {} : { retention }) }));
       return;
     }
+
+    // --- v0.1.8: admin page star toggle and day delete (docs/04 §8.4) ---
+    if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'days' && parts.length === 4 && parts[3] === 'star') {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const form = await readForm(req, res);
+      if (form === undefined) return;
+      if (deps.db.listDaySegments(day).length === 0) {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      const starred = form.get('starred') === '1';
+      deps.db.setDayStarred(day, starred);
+      deps.log.info(starred ? 'day.starred' : 'day.unstarred', { day, source: 'admin' });
+      res.writeHead(303, { location: '/admin' });
+      res.end();
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'days' && parts.length === 4 && parts[3] === 'delete') {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const form = await readForm(req, res);
+      if (form === undefined) return;
+      // Second confirmation (docs/04 §8.4): the typed day has to match the row being deleted.
+      if ((form.get('confirmDay') ?? '').trim() !== day) {
+        sendJson(res, 400, { error: 'confirm_mismatch', day, detail: 'type the day into confirmDay to delete it' });
+        return;
+      }
+      const outcome = deleteDay(deleteDeps, day, { source: 'admin', force: form.get('force') === '1' });
+      if (outcome.status === 'not_found') {
+        sendJson(res, 404, { error: 'unknown_day', day });
+        return;
+      }
+      if (outcome.status === 'starred') {
+        sendJson(res, 409, { error: 'day_starred', day, detail: 'unstar the day first' });
+        return;
+      }
+      res.writeHead(303, { location: '/admin' });
+      res.end();
+      return;
+    }
+    // --- end v0.1.8 admin day routes ---
+
+    // --- v0.1.8: retention preview and manual run (docs/04 §9.3) ---
+    if (method === 'GET' && parts[0] === 'admin' && parts[1] === 'retention' && parts.length === 3 && parts[2] === 'preview') {
+      const retention = deps.retention;
+      if (retention === undefined) {
+        sendJson(res, 503, { error: 'retention_not_configured' });
+        return;
+      }
+      sendJson(res, 200, retention.preview());
+      return;
+    }
+
+    if (method === 'POST' && parts[0] === 'admin' && parts[1] === 'retention' && parts.length === 3 && parts[2] === 'run') {
+      const retention = deps.retention;
+      if (retention === undefined) {
+        sendJson(res, 503, { error: 'retention_not_configured' });
+        return;
+      }
+      // Synchronous on purpose: the admin page reloads with the result in hand (docs/04 §9.3).
+      sendJson(res, 200, retention.run());
+      return;
+    }
+    // --- end v0.1.8 retention routes ---
 
     // --- v0.1.3: transcription quality dashboard (docs/04 §6.7) ---
     if ((method === 'GET' || method === 'HEAD') && parts.length === 2 && parts[0] === 'admin' && parts[1] === 'asr') {
@@ -728,14 +866,8 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
 
     if (method === 'POST' && parts.length === 3 && parts[0] === 'admin' && parts[1] === 'asr' && parts[2] === 'judge') {
-      let form: URLSearchParams;
-      try {
-        form = new URLSearchParams(await readBodyText(req));
-      } catch (error) {
-        if (!(error instanceof HttpError)) throw error;
-        sendJson(res, error.status, { error: error.message });
-        return;
-      }
+      const form = await readForm(req, res);
+      if (form === undefined) return;
       const day = form.get('day') ?? '';
       const segmentId = form.get('segmentId') ?? '';
       const offsetMs = Number(form.get('offsetMs') ?? '');

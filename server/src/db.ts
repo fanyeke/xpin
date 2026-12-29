@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import type {
   AsrJudgement,
   CardEvidence,
@@ -26,9 +26,15 @@ export type DayAdminSummary = {
   segmentCount: number;
   transcribed: number;
   failed: number;
+  /** Segments whose original audio retention already deleted (docs/04 §9.3). */
+  purged: number;
   recordedMs: number;
   /** Cards the review Agent wrote for the day; 'unknown' when a stored review cannot be read. */
   cardCount: number | 'unknown';
+  /** Feedback rows the phone left for the day's cards (docs/04 §3 Feedback). */
+  feedbackCount: number;
+  /** Starred days are kept forever and are never cleaned by retention. */
+  starred: boolean;
 };
 
 export type ReviewInput = {
@@ -56,6 +62,8 @@ export type XpinDb = {
   getSegment(id: string): SegmentRecord | undefined;
   listSegmentsByState(state: SegmentState): SegmentRecord[];
   listDaySegments(day: string): SegmentRecord[];
+  /** Source file name of every inbox-dropped segment, per day: what a day's delete may remove (docs/04 §6.1). */
+  listInboxSources(): { day: string; sourceName: string }[];
   /** Replaces every utterance of the segment, so a retranscription never leaves stale lines. */
   saveUtterances(segmentId: string, utterances: Utterance[]): void;
   listDayUtterances(day: string): Utterance[];
@@ -104,6 +112,18 @@ export type XpinDb = {
   getRun(id: number): RunRecord | undefined;
   latestRun(day: string): RunRecord | undefined;
   listDayRuns(day: string): RunRecord[];
+  /**
+   * Deletes every row of one day and returns the count per table (docs/04 §5.5). Only tables that
+   * actually exist are touched, so a table another version owns (cards, runs) never turns a delete
+   * into a crash.
+   */
+  deleteDay(day: string): Record<string, number>;
+  /** Starring a day keeps it forever: retention skips it, deleting it needs ?force=1 (docs/04 §8.4, §9.3). */
+  setDayStarred(day: string, starred: boolean): void;
+  isDayStarred(day: string): boolean;
+  listStarredDays(): string[];
+  /** Marks every segment of the day purged, keeping its transcript; returns how many rows changed. */
+  markDayAudioPurged(day: string): number;
   close(): void;
 };
 
@@ -238,6 +258,12 @@ CREATE TABLE IF NOT EXISTS runs (
   calls TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_runs_day ON runs(day, id);
+
+-- Starred days are kept forever (docs/04 §8.4, §9.3).
+CREATE TABLE IF NOT EXISTS days (
+  day TEXT PRIMARY KEY,
+  starred INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 /** Columns added after v0.1.4; an older database file gets them via ALTER TABLE on open. */
@@ -254,6 +280,25 @@ function addMissingColumns(db: DatabaseSync): void {
 }
 
 type Row = Record<string, unknown>;
+
+/**
+ * Every table that carries a day column, in the order a day's data is dropped (docs/04 §5.5).
+ * `cards`, `feedback` and `runs` belong to the card and review lines; deleteDay only touches the
+ * ones sqlite reports as present, so a database without them deletes cleanly.
+ */
+const DAY_TABLES = [
+  'segments',
+  'utterances',
+  'gaps',
+  'asr_transcripts',
+  'asr_judgements',
+  'events',
+  'reviews',
+  'cards',
+  'feedback',
+  'runs',
+  'days',
+] as const;
 
 const str = (row: Row, column: string): string => String(row[column]);
 const optStr = (row: Row, column: string): string | undefined =>
@@ -395,6 +440,7 @@ export function openDb(file: string): XpinDb {
   const getSegmentStmt = db.prepare('SELECT * FROM segments WHERE id = ?');
   const byStateStmt = db.prepare('SELECT * FROM segments WHERE state = ? ORDER BY started_at, id');
   const daySegmentsStmt = db.prepare('SELECT * FROM segments WHERE day = ? ORDER BY started_at, id');
+  const inboxSourcesStmt = db.prepare("SELECT day, source_name FROM segments WHERE trigger = 'inbox'");
   const insertUtteranceStmt = db.prepare(
     `INSERT INTO utterances (id, day, segment_id, start, "end", text, offset_ms, asr_provider)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -413,7 +459,9 @@ export function openDb(file: string): XpinDb {
             COUNT(*) AS segment_count,
             SUM(CASE WHEN s.state = 'transcribed' THEN 1 ELSE 0 END) AS transcribed_count,
             SUM(CASE WHEN s.state = 'failed' THEN 1 ELSE 0 END) AS failed_count,
-            SUM(s.duration_ms) AS recorded_ms
+            SUM(CASE WHEN s.state = 'purged' THEN 1 ELSE 0 END) AS purged_count,
+            SUM(s.duration_ms) AS recorded_ms,
+            (SELECT COUNT(*) FROM feedback f WHERE f.day = s.day) AS feedback_count
        FROM segments s
       GROUP BY s.day
       ORDER BY s.day DESC`,
@@ -441,6 +489,23 @@ export function openDb(file: string): XpinDb {
       GROUP BY s.day
       ORDER BY s.day DESC`,
   );
+  const tablesStmt = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'");
+  const setStarStmt = db.prepare(
+    'INSERT INTO days (day, starred) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET starred = excluded.starred',
+  );
+  const starStmt = db.prepare('SELECT starred FROM days WHERE day = ?');
+  const starredDaysStmt = db.prepare('SELECT day FROM days WHERE starred = 1 ORDER BY day');
+  const markPurgedStmt = db.prepare("UPDATE segments SET state = 'purged' WHERE day = ? AND state <> 'purged'");
+  // Optional: the cards table belongs to the card line, so a database without it (or one that
+  // shapes it differently) must not stop the server from opening.
+  let cardsByDayStmt: StatementSync | undefined;
+  if ((tablesStmt.all() as Row[]).some((row) => str(row, 'name') === 'cards')) {
+    try {
+      cardsByDayStmt = db.prepare('SELECT day, COUNT(*) AS cards FROM cards GROUP BY day');
+    } catch {
+      cardsByDayStmt = undefined;
+    }
+  }
 
   const deleteDayCardsStmt = db.prepare('DELETE FROM cards WHERE day = ?');
   const insertCardStmt = db.prepare(
@@ -506,6 +571,13 @@ export function openDb(file: string): XpinDb {
       return (daySegmentsStmt.all(day) as Row[]).map(toSegment);
     },
 
+    listInboxSources() {
+      return (inboxSourcesStmt.all() as Row[]).map((row) => ({
+        day: str(row, 'day'),
+        sourceName: str(row, 'source_name'),
+      }));
+    },
+
     saveUtterances(segmentId, utterances) {
       db.exec('BEGIN');
       try {
@@ -551,24 +623,35 @@ export function openDb(file: string): XpinDb {
 
     listAdminDays() {
       const cardCounts = new Map<string, number | 'unknown'>();
+      // The card line (v0.1.6) may keep cards in their own table; when it does, its rows are the
+      // truth for the count. Without that table the review's cards array is all there is.
+      for (const row of cardsByDayStmt?.all() ?? []) {
+        cardCounts.set(str(row, 'day'), num(row, 'cards'));
+      }
       for (const row of reviewsStmt.all() as Row[]) {
+        const day = str(row, 'day');
+        if (cardCounts.has(day)) continue;
         let cards: unknown;
         try {
           cards = JSON.parse(String(row.cards)) as unknown;
         } catch {
-          cardCounts.set(str(row, 'day'), 'unknown');
+          cardCounts.set(day, 'unknown');
           continue;
         }
-        cardCounts.set(str(row, 'day'), Array.isArray(cards) ? cards.length : 'unknown');
+        cardCounts.set(day, Array.isArray(cards) ? cards.length : 'unknown');
       }
 
+      const starred = new Set((starredDaysStmt.all() as Row[]).map((row) => str(row, 'day')));
       return (adminDaysStmt.all() as Row[]).map((row) => ({
         day: str(row, 'day'),
         segmentCount: num(row, 'segment_count'),
         transcribed: num(row, 'transcribed_count'),
         failed: num(row, 'failed_count'),
+        purged: num(row, 'purged_count'),
         recordedMs: num(row, 'recorded_ms'),
         cardCount: cardCounts.get(str(row, 'day')) ?? 0,
+        feedbackCount: num(row, 'feedback_count'),
+        starred: starred.has(str(row, 'day')),
       }));
     },
 
@@ -731,6 +814,41 @@ export function openDb(file: string): XpinDb {
     listDayRuns(day) {
       return (dayRunsStmt.all(day) as Row[]).map(toRun);
     },
+
+    deleteDay(day) {
+      const present = new Set((tablesStmt.all() as Row[]).map((row) => str(row, 'name')));
+      const counts: Record<string, number> = {};
+      db.exec('BEGIN');
+      try {
+        for (const table of DAY_TABLES) {
+          if (!present.has(table)) continue;
+          // The table names come from DAY_TABLES, never from the caller, so this stays parameterised.
+          counts[table] = Number(db.prepare(`DELETE FROM ${table} WHERE day = ?`).run(day).changes);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return counts;
+    },
+
+    setDayStarred(day, starred) {
+      setStarStmt.run(day, starred ? 1 : 0);
+    },
+
+    isDayStarred(day) {
+      const row = starStmt.get(day) as Row | undefined;
+      return row !== undefined && num(row, 'starred') === 1;
+    },
+
+    listStarredDays() {
+      return (starredDaysStmt.all() as Row[]).map((row) => str(row, 'day'));
+    },
+
+    markDayAudioPurged(day) {
+      return Number(markPurgedStmt.run(day).changes);
+     },
 
     close() {
       db.close();

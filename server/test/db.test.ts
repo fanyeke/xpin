@@ -52,12 +52,14 @@ describe('sqlite index (docs/04 §5.4)', () => {
       .all()
       .map((row) => String(row.name));
     raw.close();
-    // Six from docs/04 §5.4 (segments..feedback), two for the v0.1.4 inbox (cards, runs) and two for
-    // the v0.1.3 transcription quality dashboard (§6.7).
+    // Six from docs/04 §5.4 (segments..feedback), two for the v0.1.4 inbox (cards, runs), two for
+    // the v0.1.3 transcription quality dashboard (§6.7) and the v0.1.8 star table that keeps a day
+    // out of retention (§9.3).
     expect(tables).toEqual([
       'asr_judgements',
       'asr_transcripts',
       'cards',
+      'days',
       'events',
       'feedback',
       'gaps',
@@ -125,6 +127,77 @@ describe('sqlite index (docs/04 §5.4)', () => {
       { day: '2026-12-29', segmentCount: 1, utteranceCount: 1, recordedMs: 30_000 },
       { day: '2026-12-28', segmentCount: 1, utteranceCount: 0, recordedMs: 60_000 },
     ]);
+    db.close();
+  });
+});
+
+describe('admin day summary (docs/04 §8.4)', () => {
+  it('counts purged segments, feedback rows and the star flag for each day', () => {
+    const file = join(dir, 'db', 'xpin.sqlite');
+    const db = openDb(file);
+    db.insertSegment({ ...segment, state: 'transcribed' });
+    db.insertSegment({ ...segment, id: 'inbox-demo-purged', state: 'purged' });
+    db.setDayStarred('2026-12-29', true);
+    const raw = new DatabaseSync(file);
+    const insertFeedback = raw.prepare(
+      'INSERT INTO feedback (review_id, card_id, day, value, category, at) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    insertFeedback.run('r1', 'c1', '2026-12-29', 'useful', '上午', '2026-12-29T10:00:00.000Z');
+    insertFeedback.run('r1', 'c2', '2026-12-29', 'not_useful', '下午', '2026-12-29T11:00:00.000Z');
+    raw.close();
+    db.close();
+
+    const reopened = openDb(file);
+    expect(reopened.listAdminDays()).toEqual([
+      {
+        day: '2026-12-29',
+        segmentCount: 2,
+        transcribed: 1,
+        failed: 0,
+        purged: 1,
+        recordedMs: 60_000,
+        cardCount: 0,
+        feedbackCount: 2,
+        starred: true,
+      },
+    ]);
+    reopened.close();
+  });
+
+  it('keeps the star in the days table across a reopen and drops it with the day', () => {
+    const file = join(dir, 'db', 'xpin.sqlite');
+    const db = openDb(file);
+    db.setDayStarred('2026-12-29', true);
+    db.setDayStarred('2026-12-28', true);
+    db.setDayStarred('2026-12-28', false);
+    db.close();
+
+    const reopened = openDb(file);
+    expect(reopened.listStarredDays()).toEqual(['2026-12-29']);
+    expect(reopened.isDayStarred('2026-12-29')).toBe(true);
+    expect(reopened.isDayStarred('2026-12-28')).toBe(false);
+    expect(reopened.isDayStarred('2026-12-27')).toBe(false);
+
+    reopened.deleteDay('2026-12-29');
+    expect(reopened.listStarredDays()).toEqual([]);
+    reopened.close();
+  });
+
+  it('deletes a day across the tables that exist while keeping other days intact', () => {
+    const file = join(dir, 'db', 'xpin.sqlite');
+    const db = openDb(file);
+    db.insertSegment(segment);
+    db.insertSegment({ ...segment, id: 'inbox-yesterday', day: '2026-12-28' });
+    db.saveUtterances(segment.id, [utterance]);
+    db.saveGap('2026-12-29', { start: '2026-12-29T10:00:00.000Z', end: '2026-12-29T10:01:00.000Z', reason: 'call' });
+
+    const counts = db.deleteDay('2026-12-29');
+
+    expect(counts).toMatchObject({ segments: 1, utterances: 1, gaps: 1, reviews: 0 });
+    expect(db.listDaySegments('2026-12-29')).toEqual([]);
+    expect(db.listDayUtterances('2026-12-29')).toEqual([]);
+    expect(db.listDayGaps('2026-12-29')).toEqual([]);
+    expect(db.listDaySegments('2026-12-28')).toHaveLength(1);
     db.close();
   });
 });

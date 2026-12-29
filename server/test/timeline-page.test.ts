@@ -192,3 +192,22 @@ describe('timeline page through the shared shell (v0.1.7)', () => {
     expect(html).toContain('<p class="band-sub">2026-12-29 · 已录 2 分 · 1 句 · 缺口 0 秒</p>');
   });
 });
+
+describe('timeline page after retention (docs/04 §9.3)', () => {
+  it('marks a line whose original audio was purged and keeps its text', () => {
+    const purged: SegmentRecord = { ...segment, state: 'purged' };
+    const html = page({ timeline: timeline([utterance('u0', at(9, 59, 30), 60, '这句的原音已经清掉')], [purged]) });
+
+    expect(html).toContain('data-purged="1"');
+    expect(html).toContain('原音已清理');
+    expect(html).toContain('这句的原音已经清掉');
+  });
+
+  it('leaves a line inside the retention window playable as before', () => {
+    const html = page({ timeline: timeline([utterance('u0', at(9, 59, 30), 60, '这段还能听')]) });
+
+    expect(html).not.toContain('data-purged=');
+    expect(html).not.toContain('原音已清理');
+    expect(html).toContain('data-offset="60"');
+  });
+});

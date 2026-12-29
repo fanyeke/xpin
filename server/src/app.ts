@@ -15,6 +15,7 @@ import { createLogger, type Logger } from './log.ts';
 import { createMemoryStore, type MemoryLimits, type MemoryStore } from './memory/store.ts';
 import { createPairing, type PairingService } from './pairing.ts';
 import { createPipeline, type Pipeline } from './pipeline.ts';
+import { createRetention, type RetentionDeps, type RetentionService } from './retention.ts';
 import { isLoopback, startServer, type HttpServer } from './server.ts';
 
 export type AppOptions = {
@@ -22,6 +23,8 @@ export type AppOptions = {
   /** Test seams: real ffmpeg, ASR providers and model gateway are used when these are omitted. */
   transcode?: Transcode;
   providers?: AsrProvider[];
+  /** Test seam for the retention schedule; without it the config's windows and time are used. */
+  retention?: RetentionService;
   now?: () => Date;
   /** Model settings from the local env file; without them the card endpoints answer 503. */
   llmConfig?: LlmConfig;
@@ -38,6 +41,8 @@ export type App = {
   db: XpinDb;
   log: Logger;
   memory: MemoryStore;
+  /** The retention schedule this app runs (docs/04 §9.3). */
+  retention: RetentionService;
   url: string;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -76,6 +81,17 @@ export function createApp(options: AppOptions): App {
     configPath: join(config.dataDir, 'config.json'),
     ...(now === undefined ? {} : { now }),
   });
+  const retention: RetentionService =
+    options.retention ??
+    createRetention({
+      dataDir: config.dataDir,
+      db,
+      log,
+      audioDays: config.retentionDays,
+      transcriptDays: config.transcriptRetentionDays,
+      runAt: config.retentionAt,
+      ...(now === undefined ? {} : { now }),
+    } satisfies RetentionDeps);
   let watcher: InboxWatcher | undefined;
   let server: HttpServer | undefined;
   let queueTimer: NodeJS.Timeout | undefined;
@@ -96,6 +112,7 @@ export function createApp(options: AppOptions): App {
     db,
     log,
     memory,
+    retention,
     url: '',
 
     async start() {
@@ -134,6 +151,7 @@ export function createApp(options: AppOptions): App {
               }
             : {}),
           memory,
+          retention,
           ...(now === undefined ? {} : { now }),
           ...(cards === undefined ? {} : { cards }),
           onSegmentStored: kick,
@@ -141,6 +159,7 @@ export function createApp(options: AppOptions): App {
         { host: config.host, port: config.port },
       );
       this.url = server.url;
+      retention.start();
 
       // Anything already queued (a previous run, or an upload) is picked up on the next tick.
       queueTimer = setInterval(kick, config.pollIntervalMs);
@@ -153,6 +172,7 @@ export function createApp(options: AppOptions): App {
       stopped = true;
       if (queueTimer !== undefined) clearInterval(queueTimer);
       queueTimer = undefined;
+      retention.stop();
       watcher?.stop();
       await queue;
       await server?.close();

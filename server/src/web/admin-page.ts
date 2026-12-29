@@ -1,8 +1,19 @@
 import type { DayAdminSummary } from '../db.ts';
+import type { RetentionPlan } from '../retention.ts';
 
 export type AdminPageInput = {
   /** One row per day, newest first. */
   days: (DayAdminSummary & { bytes: number | undefined })[];
+  /**
+   * Retention policy and what a clean would do right now (docs/04 §8.4, §9.3). Absent in servers
+   * built without a retention service: the page then shows the days alone.
+   */
+  retention?: {
+    audioDays: number;
+    transcriptDays: number;
+    runAt: string;
+    preview: RetentionPlan;
+  };
 };
 
 function escapeHtml(value: string): string {
@@ -58,7 +69,7 @@ body {
 .banner-inner { padding-bottom: 20px; }
 h1 { margin: 0; font-family: var(--serif); font-size: 1.5rem; font-weight: 600; letter-spacing: 0.08em; }
 .banner-sub { margin: 4px 0 0; color: var(--muted); font-family: var(--mono); font-size: 0.74rem; }
-main { max-width: 900px; margin: 0 auto; padding: 24px 24px 96px; }
+main { max-width: 1040px; margin: 0 auto; padding: 24px 24px 96px; }
 .sheet {
   padding: 8px 20px 20px;
   border-radius: var(--radius-sheet);
@@ -66,9 +77,10 @@ main { max-width: 900px; margin: 0 auto; padding: 24px 24px 96px; }
   box-shadow: 0 8px 24px oklch(0.3 0.05 262 / 0.1);
   overflow-x: auto;
 }
+.sheet h2 { margin: 16px 0 4px; font-family: var(--serif); font-size: 1.05rem; font-weight: 600; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid var(--line); }
-th { color: var(--muted); font-size: 0.75rem; font-weight: 500; letter-spacing: 0.04em; }
+th { color: var(--muted); font-size: 0.75rem; font-weight: 500; letter-spacing: 0.04em; white-space: nowrap; }
 th:first-child, td:first-child { text-align: left; }
 tr:last-child td { border-bottom: 0; }
 a { color: var(--accent); text-decoration: none; }
@@ -84,34 +96,114 @@ a.day { font-family: var(--mono); font-size: 0.8125rem; }
 }
 .empty h2 { margin: 0 0 8px; font-family: var(--serif); font-size: 1.1rem; font-weight: 600; }
 .muted { color: var(--muted); font-size: 0.8125rem; }
+form.inline { display: inline; }
+button, a.btn {
+  display: inline-block;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  cursor: pointer;
+}
+button:hover, a.btn:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+button.danger { color: var(--accent); }
+input[type=text] {
+  width: 9.5rem;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+}
+.starred { color: var(--accent); }
+.actions { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 `;
 
-/** One row per day: what arrived, what came out, how many cards, how much disk it takes (docs/04 §8.5). */
-export function renderAdminPage(input: AdminPageInput): string {
-  const rows = input.days
-    .map(
-      (day) => `<tr data-day="${escapeHtml(day.day)}" data-received="${day.segmentCount}" data-transcribed="${day.transcribed}" data-failed="${day.failed}" data-cards="${escapeHtml(String(day.cardCount))}" data-bytes="${day.bytes ?? ''}">
-<td><a class="day" href="/?day=${encodeURIComponent(day.day)}">${escapeHtml(day.day)}</a></td>
+/** The retention policy in one line, plus what a clean right now would touch (docs/04 §8.4, §9.3). */
+function renderRetention(input: NonNullable<AdminPageInput['retention']>): string {
+  const { preview } = input;
+  const purge = preview.audioPurge.length;
+  const purgeList = preview.audioPurge.map((plan) => plan.day).join('、');
+  const del = preview.dayDelete.length;
+  const delList = preview.dayDelete.map((plan) => plan.day).join('、');
+  const starred = preview.starred.length;
+
+  return `<section class="sheet retention" data-retention="1">
+<h2>保留策略</h2>
+<p>原音保留 <strong>${input.audioDays}</strong> 天，转写与卡片保留 <strong>${input.transcriptDays}</strong> 天，每天 <strong>${escapeHtml(input.runAt)}</strong> 自动清理。标星的天永久保留，不参与自动清理。</p>
+<p class="muted" data-preview-purge="${purge}" data-preview-delete="${del}" data-preview-starred="${starred}">此刻预览：会清掉 ${purge} 天的原音${purge === 0 ? '' : `（${escapeHtml(purgeList)}）`}，整天删除 ${del} 天${del === 0 ? '' : `（${escapeHtml(delList)}）`}，标星保留 ${starred} 天。${
+    preview.errors.length === 0 ? '' : `有 ${preview.errors.length} 处读不出，这次预览可能不完整。`
+  }</p>
+<div class="actions">
+<form id="retention-run" method="post" action="/admin/retention/run"><button type="submit">立即清理</button></form>
+<a class="btn" href="/admin/retention/preview">预览清理</a>
+</div>
+</section>`;
+}
+
+const SCRIPT = `
+(function () {
+  var form = document.getElementById('retention-run');
+  if (!form) return;
+  form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var button = form.querySelector('button');
+    if (button) button.disabled = true;
+    // The endpoint answers JSON; the page reloads so the table shows what the clean did.
+    fetch('/admin/retention/run', { method: 'POST' }).then(function () { location.reload(); }, function () { location.reload(); });
+  });
+})();
+`;
+
+function renderDayRow(day: DayAdminSummary & { bytes: number | undefined }): string {
+  const name = escapeHtml(day.day);
+  const encoded = encodeURIComponent(day.day);
+  const starLabel = day.starred ? '取消标星' : '标星';
+  const starValue = day.starred ? '0' : '1';
+  // A starred day is kept on purpose: the page makes the owner unstar it instead of offering a force delete.
+  const deleteForm = day.starred
+    ? `<span class="muted">已标星，先取消标星再删</span>`
+    : `<form class="inline" method="post" action="/admin/days/${name}/delete">
+<input type="text" name="confirmDay" placeholder="输入 ${name}" aria-label="输入日期确认删除" pattern="\\d{4}-\\d{2}-\\d{2}" required>
+<button class="danger" type="submit">删除</button>
+</form>`;
+
+  return `<tr data-day="${name}" data-received="${day.segmentCount}" data-transcribed="${day.transcribed}" data-failed="${day.failed}" data-purged="${day.purged}" data-cards="${escapeHtml(String(day.cardCount))}" data-feedback="${day.feedbackCount}" data-starred="${day.starred}" data-bytes="${day.bytes ?? ''}">
+<td><a class="day" href="/?day=${encoded}">${name}</a></td>
 <td>${day.segmentCount}</td>
 <td>${day.transcribed}</td>
 <td>${day.failed}</td>
+<td>${day.purged}</td>
 <td>${escapeHtml(String(day.cardCount))}</td>
+<td>${day.feedbackCount}</td>
 <td>${escapeHtml(humanBytes(day.bytes))}</td>
-<td><span class="links"><a href="/admin/asr?day=${encodeURIComponent(day.day)}">转写质量</a></span></td>
-</tr>`,
-    )
-    .join('\n');
+<td>${day.starred ? '<span class="starred" title="标星永久保留">★</span>' : '☆'}<form class="inline" method="post" action="/admin/days/${name}/star"><input type="hidden" name="starred" value="${starValue}"><button type="submit">${starLabel}</button></form></td>
+<td><div class="actions">${deleteForm}<span class="links"><a href="/admin/asr?day=${encoded}">转写质量</a></span></div></td>
+</tr>`;
+}
+
+/** One row per day: what arrived, what came out, how many cards and feedback, disk, star and delete (docs/04 §8.4). */
+export function renderAdminPage(input: AdminPageInput): string {
+  const rows = input.days.map(renderDayRow).join('\n');
 
   const body =
     input.days.length === 0
       ? `<section class="empty"><h2>还没有收到音频</h2><p>把音频放进 <code>data/inbox/</code>，或者用手机上传；这里会按天列出收到、已转写、失败的数和占用。</p></section>`
       : `<section class="sheet"><table>
-<thead><tr><th>日期</th><th>收到</th><th>已转写</th><th>失败</th><th>卡片</th><th>占用</th><th></th></tr></thead>
+<thead><tr><th>日期</th><th>收到</th><th>已转写</th><th>失败</th><th>已清理</th><th>卡片</th><th>反馈</th><th>占用</th><th>标星</th><th></th></tr></thead>
 <tbody>
 ${rows}
 </tbody>
 </table></section>
-<p class="muted">收到 = 这一天索引里的分段总数；已转写 / 失败 = 分段当前状态；卡片来自当天复盘，还没有复盘时是 0。</p>`;
+<p class="muted">收到 = 这一天索引里的分段总数；已转写 / 失败 / 已清理 = 分段当前状态（已清理 = 原音被保留策略删除，转写还在）；卡片来自当天复盘，还没有复盘时是 0；反馈来自手机对卡片表的反馈。删除某天需要先在输入框里敲一遍当天日期。</p>`;
+
+  const retention = input.retention === undefined ? '' : renderRetention(input.retention);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -122,10 +214,12 @@ ${rows}
 <style>${STYLES}</style>
 </head>
 <body>
-<header class="banner"><div class="banner-inner"><h1>管理</h1><p class="banner-sub">按天：收到 / 已转写 / 失败 / 卡片 / 占用</p></div></header>
+<header class="banner"><div class="banner-inner"><h1>管理</h1><p class="banner-sub">按天：收到 / 已转写 / 失败 / 已清理 / 卡片 / 反馈 / 占用</p></div></header>
 <main>
+${retention}
 ${body}
 </main>
+<script>${SCRIPT}</script>
 </body>
 </html>
 `;
