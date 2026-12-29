@@ -9,6 +9,44 @@ export const MAX_CARD_HTML_BYTES = 16 * 1024;
 /** Body classes of the six built-in templates (design/index.html `.tl .bars .hot .chips .q .ctx .mini .big`). */
 export const CARD_HTML_CLASSES: readonly string[] = ['big', 'bars', 'chips', 'ctx', 'hot', 'mini', 'q', 'tl'];
 
+/**
+ * Class names the page shell owns (banner, card frame, feedback row, timeline lines, theme dots).
+ * The model may not declare one in `classes`: a card body reusing `cover` or `card` would inherit
+ * the shell's layout and the feedback controls' look.
+ */
+export const SHELL_CLASSES: readonly string[] = [
+  'band',
+  'band-bar',
+  'band-sub',
+  'band-title',
+  'card',
+  'chip',
+  'cost',
+  'cover',
+  'day',
+  'days',
+  'empty',
+  'ev',
+  'fb',
+  'filters',
+  'gap',
+  'gap-reason',
+  'gap-time',
+  'grid-cards',
+  'hour',
+  'line',
+  'on',
+  'pill',
+  'play',
+  'stars',
+  'text',
+  'theme',
+  'themes',
+  'time',
+  'topnav',
+  'when',
+];
+
 const ALLOWED_TAGS = new Set([
   'h4',
   'p',
@@ -216,7 +254,9 @@ function tokenize(html: string, removed: string[]): Token[] {
 
 function allowedClasses(declared: readonly string[] | undefined): Set<string> {
   const allowed = new Set(CARD_HTML_CLASSES);
-  for (const name of declared ?? []) if (CLASS_NAME.test(name)) allowed.add(name);
+  for (const name of declared ?? []) {
+    if (CLASS_NAME.test(name) && !SHELL_CLASSES.includes(name)) allowed.add(name);
+  }
   return allowed;
 }
 

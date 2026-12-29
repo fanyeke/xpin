@@ -241,6 +241,14 @@ describe('card shape (docs/04 §3 Card)', () => {
     expect(result.cards[0]!.classes).toEqual(['meeting-grid', 'tl']);
   });
 
+  it('drops a declared class name that belongs to the page shell', () => {
+    const result = parseGenerationCards(
+      { cards: [{ ...base, classes: ['cover', 'play', 'fb', 'meeting-grid'] }] },
+      context(),
+    );
+    expect(result.cards[0]!.classes).toEqual(['meeting-grid']);
+  });
+
   it('truncates a runaway title at a code point instead of cutting a surrogate pair in half', () => {
     const title = `${'一'.repeat(18)}😀二二三`;
     const result = parseGenerationCards({ cards: [{ ...base, title }] }, context());
