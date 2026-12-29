@@ -1,7 +1,17 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { Gap, SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
+import type {
+  AsrJudgement,
+  Gap,
+  SegmentFormat,
+  SegmentRecord,
+  SegmentState,
+  SegmentTrigger,
+  StoredTranscriptLine,
+  TranscriptLine,
+  Utterance,
+} from './types.ts';
 
 export type DayAdminSummary = {
   day: string;
@@ -47,6 +57,12 @@ export type XpinDb = {
   /** Writes the day's review row (the Agent fills it in v0.1.4; the admin page only reads it). */
   saveReview(review: ReviewInput): void;
   listAdminDays(): DayAdminSummary[];
+  /** Replaces one provider's lines for a segment; the dashboard compares whole segments (docs/04 §6.7). */
+  saveTranscriptLines(input: { segmentId: string; day: string; provider: string; lines: TranscriptLine[] }): void;
+  listDayTranscriptLines(day: string, provider: string): StoredTranscriptLine[];
+  /** One answer per pair: judging the same pair again replaces the earlier verdict. */
+  saveJudgement(judgement: AsrJudgement): void;
+  listDayJudgements(day: string): AsrJudgement[];
   listDays(): DaySummary[];
   close(): void;
 };
@@ -107,6 +123,30 @@ CREATE TABLE IF NOT EXISTS events (
   summary TEXT NOT NULL,
   salience INTEGER NOT NULL,
   evidence_utterance_ids TEXT NOT NULL
+);
+
+-- Provider transcripts kept side by side for the quality dashboard (docs/04 §6.7).
+CREATE TABLE IF NOT EXISTS asr_transcripts (
+  segment_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  day TEXT NOT NULL,
+  offset_ms INTEGER NOT NULL,
+  end_offset_ms INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (segment_id, provider, offset_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_asr_transcripts_day ON asr_transcripts(day, provider, offset_ms);
+
+-- One verdict per sentence pair from the dashboard (docs/04 §6.7).
+CREATE TABLE IF NOT EXISTS asr_judgements (
+  day TEXT NOT NULL,
+  segment_id TEXT NOT NULL,
+  offset_ms INTEGER NOT NULL,
+  left_provider TEXT NOT NULL,
+  right_provider TEXT NOT NULL,
+  judgement TEXT NOT NULL,
+  judged_at TEXT NOT NULL,
+  PRIMARY KEY (day, segment_id, offset_ms)
 );
 
 CREATE TABLE IF NOT EXISTS reviews (
@@ -230,6 +270,19 @@ export function openDb(file: string): XpinDb {
       ORDER BY s.day DESC`,
   );
   const reviewsStmt = db.prepare('SELECT day, cards FROM reviews');
+  const deleteTranscriptLinesStmt = db.prepare('DELETE FROM asr_transcripts WHERE segment_id = ? AND provider = ?');
+  const insertTranscriptLineStmt = db.prepare(
+    'INSERT INTO asr_transcripts (segment_id, provider, day, offset_ms, end_offset_ms, text) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const dayTranscriptLinesStmt = db.prepare(
+    'SELECT segment_id, offset_ms, end_offset_ms, text FROM asr_transcripts WHERE day = ? AND provider = ? ORDER BY segment_id, offset_ms',
+  );
+  const saveJudgementStmt = db.prepare(
+    'INSERT OR REPLACE INTO asr_judgements (day, segment_id, offset_ms, left_provider, right_provider, judgement, judged_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  );
+  const dayJudgementsStmt = db.prepare(
+    'SELECT * FROM asr_judgements WHERE day = ? ORDER BY segment_id, offset_ms',
+  );
   const daysStmt = db.prepare(
     `SELECT s.day AS day,
             COUNT(DISTINCT s.id) AS segment_count,
@@ -338,6 +391,53 @@ export function openDb(file: string): XpinDb {
         failed: num(row, 'failed_count'),
         recordedMs: num(row, 'recorded_ms'),
         cardCount: cardCounts.get(str(row, 'day')) ?? 0,
+      }));
+    },
+
+    saveTranscriptLines({ segmentId, day, provider, lines }) {
+      db.exec('BEGIN');
+      try {
+        deleteTranscriptLinesStmt.run(segmentId, provider);
+        for (const line of lines) {
+          insertTranscriptLineStmt.run(segmentId, provider, day, line.offsetMs, line.endOffsetMs, line.text);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    listDayTranscriptLines(day, provider) {
+      return (dayTranscriptLinesStmt.all(day, provider) as Row[]).map((row) => ({
+        segmentId: str(row, 'segment_id'),
+        offsetMs: num(row, 'offset_ms'),
+        endOffsetMs: num(row, 'end_offset_ms'),
+        text: str(row, 'text'),
+      }));
+    },
+
+    saveJudgement(judgement) {
+      saveJudgementStmt.run(
+        judgement.day,
+        judgement.segmentId,
+        judgement.offsetMs,
+        judgement.leftProvider,
+        judgement.rightProvider,
+        judgement.judgement,
+        judgement.judgedAt,
+      );
+    },
+
+    listDayJudgements(day) {
+      return (dayJudgementsStmt.all(day) as Row[]).map((row) => ({
+        day: str(row, 'day'),
+        segmentId: str(row, 'segment_id'),
+        offsetMs: num(row, 'offset_ms'),
+        leftProvider: str(row, 'left_provider'),
+        rightProvider: str(row, 'right_provider'),
+        judgement: str(row, 'judgement') as AsrJudgement['judgement'],
+        judgedAt: str(row, 'judged_at'),
       }));
     },
 

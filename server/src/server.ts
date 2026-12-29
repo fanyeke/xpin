@@ -4,17 +4,20 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import type { AsrProvider } from './asr/provider.ts';
+import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './asr/quality.ts';
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import type { Logger } from './log.ts';
 import type { PairingService } from './pairing.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
-import type { SegmentRecord } from './types.ts';
+import type { Judgement, SegmentRecord, TranscriptLine } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { dayAudioBytes } from './storage.ts';
 import { serverVersion } from './version.ts';
 import { renderAdminPage } from './web/admin-page.ts';
+import { renderAsrPage } from './web/asr-page.ts';
 import { renderPairPage } from './web/pair-page.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
@@ -26,6 +29,11 @@ export type ServerDeps = {
   /** Token plus the one pairing code currently on screen (docs/04 §5.2, §5.6). */
   pairing: PairingService;
   auth: ServerAuth;
+  /**
+   * The two providers the quality dashboard compares (docs/04 §6.7). Absent in servers that carry
+   * no comparison: the dashboard still renders stored lines, only POST /admin/asr/compare is closed.
+   */
+  quality?: { left: AsrProvider; right: AsrProvider };
   now?: () => Date;
   /** Called after an upload lands so the caller can wake the transcription queue. */
   onSegmentStored?: (record: SegmentRecord) => void;
@@ -87,8 +95,8 @@ function sendHtml(res: ServerResponse, method: string, html: string): void {
   else res.end(payload);
 }
 
-/** Reads a small JSON body; anything larger or unparseable is a client error, never a silent {} */
-async function readJsonBody(req: IncomingMessage, limitBytes = 8_192): Promise<unknown> {
+/** Reads a small request body as text; anything larger is a client error. */
+async function readBodyText(req: IncomingMessage, limitBytes = 8_192): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -97,7 +105,12 @@ async function readJsonBody(req: IncomingMessage, limitBytes = 8_192): Promise<u
     if (size > limitBytes) throw new HttpError(413, 'request_too_large');
     chunks.push(buffer);
   }
-  const text = Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** Reads a small JSON body; anything larger or unparseable is a client error, never a silent {} */
+async function readJsonBody(req: IncomingMessage, limitBytes = 8_192): Promise<unknown> {
+  const text = await readBodyText(req, limitBytes);
   if (text.trim() === '') throw new HttpError(400, 'invalid_body');
   try {
     return JSON.parse(text) as unknown;
@@ -105,6 +118,8 @@ async function readJsonBody(req: IncomingMessage, limitBytes = 8_192): Promise<u
     throw new HttpError(400, 'invalid_json');
   }
 }
+
+const JUDGEMENTS: readonly Judgement[] = ['left', 'right', 'both-wrong'];
 
 /**
  * Which requests must carry `Authorization: Bearer <token>` (docs/04 §4.2, §8.5). The phone's own
@@ -394,6 +409,109 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       sendHtml(res, method, renderAdminPage({ days }));
       return;
     }
+
+    // --- v0.1.3: transcription quality dashboard (docs/04 §6.7) ---
+    if ((method === 'GET' || method === 'HEAD') && parts.length === 2 && parts[0] === 'admin' && parts[1] === 'asr') {
+      const requested = url.searchParams.get('day');
+      const days = deps.db.listDays().map((summary) => summary.day);
+      const day = requested !== null && DAY_PATTERN.test(requested) ? requested : days[0];
+      const judgements = day === undefined ? [] : deps.db.listDayJudgements(day);
+      const pairs =
+        day === undefined
+          ? []
+          : samplePairs({
+              left: deps.db.listDayTranscriptLines(day, LEFT_PROVIDER),
+              right: deps.db.listDayTranscriptLines(day, RIGHT_PROVIDER),
+              judgements: new Map(judgements.map((row) => [`${row.segmentId}|${row.offsetMs}`, row.judgement])),
+            });
+      sendHtml(
+        res,
+        method,
+        renderAsrPage({
+          day,
+          days,
+          pairs,
+          tally: tallyJudgements(judgements),
+          leftProvider: LEFT_PROVIDER,
+          rightProvider: RIGHT_PROVIDER,
+        }),
+      );
+      return;
+    }
+
+    if (method === 'POST' && parts.length === 3 && parts[0] === 'admin' && parts[1] === 'asr' && parts[2] === 'judge') {
+      let form: URLSearchParams;
+      try {
+        form = new URLSearchParams(await readBodyText(req));
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
+      const day = form.get('day') ?? '';
+      const segmentId = form.get('segmentId') ?? '';
+      const offsetMs = Number(form.get('offsetMs') ?? '');
+      const judgement = JUDGEMENTS.find((value) => value === form.get('judgement'));
+      if (!DAY_PATTERN.test(day) || segmentId === '' || !Number.isSafeInteger(offsetMs) || offsetMs < 0 || judgement === undefined) {
+        sendJson(res, 400, { error: 'invalid_judgement', detail: 'day, segmentId, offsetMs and left|right|both-wrong are required' });
+        return;
+      }
+      deps.db.saveJudgement({
+        day,
+        segmentId,
+        offsetMs,
+        leftProvider: LEFT_PROVIDER,
+        rightProvider: RIGHT_PROVIDER,
+        judgement,
+        judgedAt: (deps.now ?? ((): Date => new Date()))().toISOString(),
+      });
+      deps.log.info('asr.judged', { day, segmentId, offsetMs, judgement });
+      // Post/redirect/get, so a reload of the page does not re-submit the verdict.
+      res.writeHead(303, { location: `/admin/asr?day=${encodeURIComponent(day)}` });
+      res.end();
+      return;
+    }
+
+    if (method === 'POST' && parts.length === 3 && parts[0] === 'admin' && parts[1] === 'asr' && parts[2] === 'compare') {
+      const requested = url.searchParams.get('day');
+      if (requested === null || !DAY_PATTERN.test(requested)) {
+        sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
+        return;
+      }
+      const quality = deps.quality;
+      if (quality === undefined) {
+        sendJson(res, 503, { error: 'quality_not_configured' });
+        return;
+      }
+      for (const segment of deps.db.listDaySegments(requested)) {
+        for (const provider of [quality.left, quality.right]) {
+          const already = deps.db.listDayTranscriptLines(requested, provider.id).some((line) => line.segmentId === segment.id);
+          if (already) continue;
+          try {
+            const utterances = await provider.transcribe(join(deps.dataDir, segment.path), {
+              segmentId: segment.id,
+              startedAt: segment.startedAt,
+            });
+            const lines: TranscriptLine[] = utterances.map((utterance) => ({
+              offsetMs: utterance.offsetMs,
+              endOffsetMs: utterance.offsetMs + (Date.parse(utterance.end) - Date.parse(utterance.start)),
+              text: utterance.text,
+            }));
+            deps.db.saveTranscriptLines({ segmentId: segment.id, day: requested, provider: provider.id, lines });
+          } catch (error) {
+            deps.log.warn('asr.compare_failed', {
+              segmentId: segment.id,
+              provider: provider.id,
+              reason: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
+      res.writeHead(303, { location: `/admin/asr?day=${encodeURIComponent(requested)}` });
+      res.end();
+      return;
+    }
+    // --- end v0.1.3 quality routes ---
 
     // --- v0.1.3: pairing, status (docs/04 §5.2, §5.5, §5.6) ---
     if ((method === 'GET' || method === 'HEAD') && parts.length === 1 && parts[0] === 'pair') {

@@ -49,6 +49,18 @@ export function createPipeline(deps: PipelineDeps): Pipeline {
             startedAt: segment.startedAt,
           });
           deps.db.saveUtterances(segment.id, result.utterances);
+          // Keep the winning provider's lines for the quality dashboard: it compares providers on
+          // the same audio and needs at least one side stored here (docs/04 §6.7).
+          deps.db.saveTranscriptLines({
+            segmentId: segment.id,
+            day: segment.day,
+            provider: result.providerId,
+            lines: result.utterances.map((utterance) => ({
+              offsetMs: utterance.offsetMs,
+              endOffsetMs: utterance.offsetMs + (Date.parse(utterance.end) - Date.parse(utterance.start)),
+              text: utterance.text,
+            })),
+          });
           deps.db.updateSegmentState(segment.id, 'transcribed');
           deps.log.info('asr.transcribed', {
             segmentId: segment.id,

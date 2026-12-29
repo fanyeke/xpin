@@ -33,7 +33,12 @@ export type ProviderOverrides = {
 
 /** Builds the configured provider chain in order; the first one listed is the default (docs/04 §6.2). */
 export function buildProviders(config: Config, overrides: ProviderOverrides = {}): AsrProvider[] {
-  return config.asrProviders.map((id) => {
+  return config.asrProviders.map((id) => buildProvider(id, config, overrides));
+}
+
+/** One provider by canonical id, whether or not it is in the configured chain (the dashboard needs both). */
+export function buildProvider(id: string, config: Config, overrides: ProviderOverrides = {}): AsrProvider {
+  {
     switch (id) {
       case 'sensevoice':
         return createSenseVoiceProvider({
@@ -66,5 +71,5 @@ export function buildProviders(config: Config, overrides: ProviderOverrides = {}
       default:
         throw new Error(`unknown ASR provider: ${JSON.stringify(id)}`);
     }
-  });
+  }
 }

@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AsrProvider } from './asr/provider.ts';
-import { buildProviders } from './asr/providers.ts';
+import { buildProvider, buildProviders } from './asr/providers.ts';
+import { LEFT_PROVIDER, RIGHT_PROVIDER } from './asr/quality.ts';
 import { transcodeToWav } from './audio.ts';
 import type { Config } from './config.ts';
 import { openDb, type XpinDb } from './db.ts';
@@ -100,6 +101,15 @@ export function createApp(options: AppOptions): App {
           transcode,
           pairing,
           auth: { token: pairing.token(), skip: config.skipAuth, lan: !isLoopback(config.host) },
+          // The dashboard compares these two whether or not they are the configured chain.
+          ...(options.providers === undefined
+            ? {
+                quality: {
+                  left: buildProvider(LEFT_PROVIDER, config),
+                  right: buildProvider(RIGHT_PROVIDER, config),
+                },
+              }
+            : {}),
           onSegmentStored: kick,
         },
         { host: config.host, port: config.port },
