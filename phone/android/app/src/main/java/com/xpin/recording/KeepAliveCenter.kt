@@ -109,6 +109,8 @@ class KeepAliveCenter(context: Context) {
       recording = state == RecorderState.RECORDING,
       lastSegmentAtMs = lastSegmentAtMs(),
       batteryPct = batteryPct(),
+      vadEnabled = settings.vadEnabled(),
+      lastSpeechAtMs = RecorderStats(kv).lastSpeechAtMs(),
     )
   }
 

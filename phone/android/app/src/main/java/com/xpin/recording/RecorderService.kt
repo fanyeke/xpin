@@ -94,6 +94,9 @@ class RecorderService : Service() {
 
   private val sink = object : SegmentSink {
     override fun onSegmentStarted(info: SegmentInfo) {
+      // A segment opens on VAD speech (or on the first frame with VAD off): the self-check reads
+      // this to tell "nothing to write" from "speech but nothing written".
+      stats.markSpeechAt(System.currentTimeMillis())
       try {
         currentWriter = WavWriter(
           store.tempFile(info.segmentId),
