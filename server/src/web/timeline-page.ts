@@ -189,17 +189,22 @@ const SCRIPT = `
     if (active) active.classList.remove('is-playing');
     active = line;
     line.classList.add('is-playing');
-    if (player.getAttribute('data-url') === url) {
-      player.currentTime = from;
-      player.play();
-      return;
+
+    if (player.getAttribute('data-url') !== url) {
+      player.setAttribute('data-url', url);
+      player.src = url;
+      // Seeking has to wait for the duration; the seek target is remembered per source.
+      player.addEventListener('loadedmetadata', function () {
+        // A faster click on another segment may have replaced the source in the meantime.
+        if (player.getAttribute('data-url') === url) player.currentTime = from;
+      }, { once: true });
     }
-    player.setAttribute('data-url', url);
-    player.src = url;
-    player.addEventListener('loadedmetadata', function () {
-      player.currentTime = from;
-      player.play();
-    }, { once: true });
+    if (player.readyState >= 1) player.currentTime = from;
+
+    // play() runs inside the click, so browsers allow it as a user gesture; a promise rejected
+    // by the autoplay policy is swallowed instead of throwing at the user.
+    var started = player.play();
+    if (started && started.catch) started.catch(function () {});
   });
 })();
 `;
@@ -280,7 +285,7 @@ export function renderTimelinePage(input: TimelinePageInput): string {
 ${renderDays(days, timeline?.day)}
 ${body}
 </main>
-<audio id="player" preload="none"></audio>
+<audio id="player" preload="metadata"></audio>
 <script>${SCRIPT}</script>
 </body>
 </html>
