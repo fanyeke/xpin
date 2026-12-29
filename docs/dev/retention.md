@@ -33,7 +33,18 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 
 为什么文件删除失败不回滚：索引是"这一天还剩什么"的权威，行已经删了而文件删不掉时回滚会让行指向可能已经不在的音频。所以单文件失败只写 `day.file_failed` 警告日志，列进响应的 `fileErrors`，其余照删。删库与文件之间进程被杀同理：留下孤儿文件，下次清理按天目录年龄兜底（见下）。
 
-删除后写一条 `day.deleted` 日志，字段：`day`、`source`（`api` / `admin` / `retention`）、`forced`、`rows`、`bytes`、`files`、`fileErrors`。
+删除后写一条 `day.deleted` 日志，字段：`day`、`source`（`api` / `admin` / `retention`）、`forced`、`rows`、`bytes`、`files`、`fileErrors`、`deletedAt`。
+
+### 删除墓碑（`deleted_days`）
+
+删掉一天会在 `deleted_days(day TEXT PRIMARY KEY, deleted_at INTEGER)` 留一条墓碑，`deleted_at` 是毫秒时间戳（`deleteDay` 用注入的 `now`，默认是当时时钟）。它解决的是"电脑上删了天，手机 10 分钟内核对又把同一天传回来"。手机 v0.1.9 的 Reconciler 按这个契约读 `GET /v1/status?day=` 的 `deletedAt` 并停手。
+
+- `GET /v1/status?day=YYYY-MM-DD` 多返回一个 `deletedAt`：有墓碑就是那一天的毫秒时间戳，没有就是 `null`。
+- 新分段到达时（上传或 inbox 落库，`storeSegment`），先同步读这一天在转码完成后是否已有墓碑：
+  - 分段的 `startedAt` **不晚于** `deletedAt`（录制于删除之前）：**不落库**，删掉刚转码出的音频，写 `ingest.dropped_deleted_day`；走 HTTP 上传时回 `204`（手机记为成功，不会反复重传），墓碑保留。转码期间这一天被删也是同一条规则，所以 inbox 转码中删天不会把那天重新 insert 回来。
+  - 分段的 `startedAt` **晚于** `deletedAt`（删除之后录的新数据）：正常落库，并清掉墓碑。
+- 一条墓碑不随重启丢失（在 sqlite 里），也不随"删除没删到东西"（`404 unknown_day`）写入。
+- 删除一天本身（`DELETE /v1/days/{day}` 或保留策略的整天删除）照旧级联删行与文件，`deleted_days` 不在 `DAY_TABLES` 里，不会被自己删掉。
 
 ## 保留策略
 

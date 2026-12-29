@@ -53,11 +53,13 @@ describe('sqlite index (docs/04 §5.4)', () => {
       .map((row) => String(row.name));
     raw.close();
     // Six from docs/04 §5.4 (segments..feedback), two for the transcription quality dashboard (§6.7),
-    // the v0.1.8 star table that keeps a day out of retention (§9.3), and the phone health events.
+    // the v0.1.8 star table that keeps a day out of retention (§9.3), the phone health events and
+    // the tombstone of deleted days.
     expect(tables).toEqual([
       'asr_judgements',
       'asr_transcripts',
       'days',
+      'deleted_days',
       'events',
       'feedback',
       'gaps',

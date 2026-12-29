@@ -100,6 +100,13 @@ export type XpinDb = {
   deleteDay(day: string): Record<string, number>;
   /** Starring a day keeps it forever: retention skips it, deleting it needs ?force=1 (docs/04 §8.4, §9.3). */
   setDayStarred(day: string, starred: boolean): void;
+  /**
+   * Tombstone of a deleted day: the phone reconciler reads it from /v1/status and stops re-uploading
+   * the day (docs/dev/retention.md). A recording made after the delete clears it again.
+   */
+  markDayDeleted(day: string, deletedAt: number): void;
+  getDeletedDay(day: string): number | undefined;
+  clearDeletedDay(day: string): void;
   isDayStarred(day: string): boolean;
   listStarredDays(): string[];
   /** Marks every segment of the day purged, keeping its transcript; returns how many rows changed. */
@@ -225,6 +232,12 @@ CREATE TABLE IF NOT EXISTS health_events (
   gap_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_health_events_ts ON health_events(ts, id);
+
+-- Deleted days stay marked so the phone stops re-uploading them (docs/dev/retention.md).
+CREATE TABLE IF NOT EXISTS deleted_days (
+  day TEXT PRIMARY KEY,
+  deleted_at INTEGER NOT NULL
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -430,6 +443,11 @@ export function openDb(file: string): XpinDb {
   );
   const starStmt = db.prepare('SELECT starred FROM days WHERE day = ?');
   const starredDaysStmt = db.prepare('SELECT day FROM days WHERE starred = 1 ORDER BY day');
+  const markDeletedStmt = db.prepare(
+    'INSERT INTO deleted_days (day, deleted_at) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET deleted_at = excluded.deleted_at',
+  );
+  const deletedDayStmt = db.prepare('SELECT deleted_at FROM deleted_days WHERE day = ?');
+  const clearDeletedStmt = db.prepare('DELETE FROM deleted_days WHERE day = ?');
   // A segment being transcribed keeps its row: marking it purged would make the provider's result
   // land on a row that points at audio the clean just deleted (docs/dev/retention.md).
   const markPurgedStmt = db.prepare(
@@ -660,6 +678,19 @@ export function openDb(file: string): XpinDb {
 
     setDayStarred(day, starred) {
       setStarStmt.run(day, starred ? 1 : 0);
+    },
+
+    markDayDeleted(day, deletedAt) {
+      markDeletedStmt.run(day, deletedAt);
+    },
+
+    getDeletedDay(day) {
+      const row = deletedDayStmt.get(day) as Row | undefined;
+      return row === undefined ? undefined : num(row, 'deleted_at');
+    },
+
+    clearDeletedDay(day) {
+      clearDeletedStmt.run(day);
     },
 
     isDayStarred(day) {

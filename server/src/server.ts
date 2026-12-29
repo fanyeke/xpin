@@ -335,7 +335,7 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       // A body that already is 16 kHz mono is moved into place; everything else goes through ffmpeg,
       // then the row joins the same transcription queue as a dropped file.
       const transcode: Transcode = async (input) => adoptCanonicalWav(input) ?? deps.transcode(input);
-      const record = await storeSegment({ ...ingestDeps, transcode }, {
+      const stored = await storeSegment({ ...ingestDeps, transcode }, {
         segmentId,
         srcFile: tmpPath,
         startedAt: meta.startedAt,
@@ -347,7 +347,22 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         ...(meta.interruptionBefore === undefined ? {} : { interruptionBefore: meta.interruptionBefore }),
         ...(meta.prevGapMs === undefined ? {} : { prevGapMs: meta.prevGapMs }),
       });
-      if (record === undefined) throw new Error(`storeSegment refused to replace ${segmentId}`);
+
+      if (stored.status === 'day_deleted') {
+        // The owner deleted this day while the body was arriving: a segment recorded before that
+        // delete is not new data, and the phone is told "success" so it stops re-sending it.
+        deps.log.info('upload.dropped_deleted_day', {
+          segmentId,
+          day: stored.day,
+          startedAt: meta.startedAt.toISOString(),
+          deletedAt: stored.deletedAt,
+        });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (stored.status === 'already_indexed') throw new Error(`storeSegment refused to replace ${segmentId}`);
+      const record = stored.record;
 
       deps.onSegmentStored?.(record);
       deps.log.info('upload.accepted', {
@@ -696,12 +711,14 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       }
       const segments = deps.db.listDaySegments(requested);
       // `received` counts every segment the server holds for the day, not just the untranscribed
-      // ones: the phone uses it to check that its uploads arrived (docs/04 §5.5).
+      // ones: the phone uses it to check that its uploads arrived (docs/04 §5.5). `deletedAt` tells
+      // the reconciler the owner deleted this day, so it stops re-uploading it (docs/dev/retention.md).
       sendJson(res, 200, {
         day: requested,
         received: segments.length,
         transcribed: segments.filter((segment) => segment.state === 'transcribed').length,
         segmentIds: segments.map((segment) => segment.id),
+        deletedAt: deps.db.getDeletedDay(requested) ?? null,
       });
       return;
     }

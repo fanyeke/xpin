@@ -124,10 +124,10 @@ curl -X POST http://127.0.0.1:8787/v1/pair -H 'content-type: application/json' -
 
 ```bash
 curl -H 'Authorization: Bearer <token>' 'http://127.0.0.1:8787/v1/status?day=2026-12-29'
-# 200 {"day":"2026-12-29","received":3,"transcribed":1,"segmentIds":["…0007","…0008","…0009"]}
+# 200 {"day":"2026-12-29","received":3,"transcribed":1,"segmentIds":["…0007","…0008","…0009"],"deletedAt":null}
 ```
 
-- `received` 是**当天索引里的分段总数**（不是"待转写"），手机用它核对上传是否到达；`transcribed` 是状态为 `transcribed` 的数量；`segmentIds` 是当天的全部分段 id。失败和待转写的分辨留给后续版本。
+- `received` 是**当天索引里的分段总数**（不是"待转写"），手机用它核对上传是否到达；`transcribed` 是状态为 `transcribed` 的数量；`segmentIds` 是当天的全部分段 id；`deletedAt` 是这一天被按天删除时的时间（毫秒时间戳），没被删过是 `null`——手机据此停止重传（见 [retention.md](retention.md) 的"删除墓碑"）。失败和待转写的分辨留给后续版本。
 - `day` 不是 `YYYY-MM-DD` 或没给 → `400 {"error":"invalid_day"}`；这一天没有音频 → 200 且三个计数都是 0 和空数组。
 
 ## 缺口记录（6.6、5.4）

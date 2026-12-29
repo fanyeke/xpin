@@ -168,6 +168,7 @@ describe('bearer token on the phone endpoints (docs/04 §4.2, §8.5)', () => {
       received: 1,
       transcribed: 1,
       segmentIds: ['pixel8-20261229-0007'],
+      deletedAt: null,
     });
   });
 
@@ -236,6 +237,7 @@ describe('GET /v1/status (docs/04 §4, §5.5)', () => {
       received: 3,
       transcribed: 1,
       segmentIds: ['pixel8-20261229-0007', 'pixel8-20261229-0008', 'pixel8-20261229-0009'],
+      deletedAt: null,
     });
   });
 
@@ -243,7 +245,7 @@ describe('GET /v1/status (docs/04 §4, §5.5)', () => {
     await boot({ skip: true });
 
     const empty = await fetch(`${server.url}/v1/status?day=2026-01-01`);
-    expect(await empty.json()).toEqual({ day: '2026-01-01', received: 0, transcribed: 0, segmentIds: [] });
+    expect(await empty.json()).toEqual({ day: '2026-01-01', received: 0, transcribed: 0, segmentIds: [], deletedAt: null });
 
     const bad = await fetch(`${server.url}/v1/status?day=yesterday`);
     expect(bad.status).toBe(400);
