@@ -49,6 +49,7 @@ v0.1.6 让反馈真的生效：卡片打分写进 `feedback` 表，最近 7 天�
 - `file`：`USER.md` / `PEOPLE.md` / `PROJECTS.md` / `PATTERNS.md`（大小写、带不带 `.md` 都认，路径跳转和未知名字一律 `unknown_file`）。
 - `op = append`：把条目追加到同名段末尾；段不存在就新建。段里已有的原样条目会被跳过（`reason = duplicate`）。
 - `op = replace_section`：整段替换同名段的条目；**段不存在时新建该段**，不报错，也不动别的段。
+- 标题是存储自己写的，模型只能写条目：`section` 含换行或以 `#` 开头 → `invalid_section`，`text` 里有 `^#{1,6}\s` 开头的行 → `invalid_text`（`parseMemoryPatches()` 按序号拒收、`applyPatch()` 写盘前再拦一次），所以模型没法用换行把 `## 卡片偏好` 塞进 `USER.md`。
 - `PREFERENCES.md` 被拒（`reason = preferences_reserved`）：只有反馈聚合能以 `source: 'feedback'` 写它，模型补丁改不了。
 - 写盘前按文件上限裁剪：超了就删**最旧的条目**（文档顺序里的第一个条目），一直删到不超；连标题都超上限时截尾，保证 `charCount ≤ 上限` 恒成立（`truncated` 标记在结果和日志里）。
 - 日志：每个补丁应用前写 `memory.patch_before`（file / op / section / chars），应用后写 `memory.patch_after`（file / op / section / applied / reason / truncated / charsBefore / charsAfter）；模型回答没有可读 JSON 或调用报错只写 `memory.patch_failed` 警告，卡片照常留下、run 仍是 `done`。
