@@ -1,0 +1,50 @@
+# Project instructions
+
+## Purpose and boundary
+
+xpin is a personal "life context recorder": an Android phone captures audio all day (VAD-gated, heart rate optional), a home computer transcribes and aligns it into one timeline, and a nightly agent writes feedback-driven review cards. It is a phone-only counterpart to the Yunjue AgentOS wearable demo; there is no hardware, no camera, no real-time processing and no medical or emotion diagnosis.
+
+- Sole user and owner: the repository owner (self-use first). Chinese for human-facing docs, English for agent instructions.
+- This checkout owns planning docs and, later, both the phone app and the computer service. There is no separate implementation repo.
+- Current state (2026-12-29): research and planning only. No code, no Git checkout yet.
+
+## Stack and layout (planned, not yet present)
+
+- Phone: Android only (no iOS, no HarmonyOS NEXT). React Native app (TypeScript). Recording, VAD, chunking and LAN upload must live in a native Kotlin module driven by a `microphone` foreground service, never in the RN JS thread.
+- Versions start at v0.1.0 and iterate as v0.1.x; each version is an end-to-end runnable increment.
+- Computer: Node >= 20, TypeScript, agents built on `@earendil-works/pi-agent-core` (the `@mariozechner/*` packages are deprecated). Local ASR via whisper.cpp; the `ggml-large-v3-turbo` model lives at `~/.cache/whisper/` on the owner's Mac.
+- Docs: `README.md` (one page), `docs/01-03` (research, feasibility, plan), `docs/04` (architecture, module list, data shapes, version sequence — the execution plan), `docs/appendix/` (sources and transcripts).
+- Design: `design/index.html` is the high-fidelity mockup (6 phone screens, 3 web pages) in the "light-novel cover + paper sheet" style; `design/DESIGN.md` holds the OKLCH tokens and typography, `design/PRODUCT.md` the product truth. Themes are plugin packs under `design/themes/<id>/` (`theme.json` + `cover.webp`), indexed by `design/themes/themes.json`; the mascot lives at `design/themes/mascot.webp`. Reuse these tokens, covers and theme manifests when building the RN app and the web pages.
+
+## Product and research contracts
+
+- Before designing or changing anything, read [the technical breakdown](docs/04-架构与技术拆解.md) for the layer map, module requirements, data shapes, API and the version sequence.- Before designing or changing anything, read [the plan](docs/03-规划-架构与里程碑.md) for scope, architecture, milestones and the open decisions in section 6.
+- When touching the phone capture path, read [the feasibility report](docs/02-可行性-手机端与音频理解.md) for Android foreground-service rules, OEM kill behaviour, VAD, storage and the device test checklist (section 11).
+- When touching analysis or card generation, read [the research report](docs/01-调研-视频与云玦.md) for what the reference product really does and which audio claims are weak signals.
+- Treat `.agents/scratch/` as temporary research: exclude it from routine searches, implementation, review and durable links. It carries no requirement or decision authority.
+- Reference implementation for the phone side is the open-source app TaoSheng (0xCoach/TaoSheng, Kotlin, FSL-1.1-MIT). Learn its foreground-service and OEM-survival approach; do not copy its code into this repository.
+
+## Working commands
+
+- There is no build yet. Do not document commands that have not been run.
+- After changing guidance or docs, run from the root: `node .agents/scripts/verify-docs.mjs --root .`
+- Planned local ASR check once audio exists: `whisper-cli -m ~/.cache/whisper/ggml-large-v3-turbo.bin -f <16k-mono.wav> -l zh -otxt -osrt -of <out>` (verified 2026-12-29 on the owner's Mac).
+
+## Delivery
+
+- No tracker binding and no remote yet. Do not create a GitHub or Codeup repository, push, or open a tracker item without explicit user authorization.
+- Parallel writers must use OVNFS via `dev-workspace` once code lands.
+
+<!-- dev-init:start -->
+## Project guidance
+- Use the Alma Skill tool for `dev-mode` and `dev-stage`. Resolve references from the Skill Directory. Prefer OVNFS via `dev-workspace`. Use `dev-dispatch` for authorized Alma Task roles (scout, research, task, test, verify, review).
+- Use Ego as the only browser and concise Markdown by default. Require explicit user authorization separately for push, MR/PR, tracker writes, merge, deployment and any other external write.
+
+- For purpose and setup, start with [README.md](README.md).
+- When planning, implementing or reviewing a change, each contributor checks [recent lessons](LESSONS.md) and the applicable [engineering standards](docs/code-standards.md).
+- When an earlier choice constrains the work, consult the relevant implemented [decision notes](.agents/notes/README.md). Treat proposals as open and archives as history.
+- Exclude `.agents/scratch/` from routine searches, implementation, review and durable links. Temporary research carries no requirements or decision authority.
+- During intake, reproduce the symptom and agree on examples. At implementation, trace the cause. For deterministic changes, start with a failing behavior test, verify the fix and check a nearby case that should remain unchanged.
+- For independent work, give each agent the project root, its scope and a check it can run. The lead verifies the combined result.
+- Run project checks from the documented directory. After changing guidance or before pushing, run `node .agents/scripts/verify-docs.mjs` from the root ([validator](.agents/scripts/verify-docs.mjs)). Report actual results and remaining gaps.
+<!-- dev-init:end -->

@@ -1,0 +1,24 @@
+# secrets & local
+.env.local
+.env*.local
+.DS_Store
+*.log
+# build
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+# runtime data (audio, transcripts, db) never committed
+data/
+# android
+phone/android/.gradle/
+phone/android/app/build/
+phone/android/build/
+phone/android/local.properties
+phone/android/.idea/
+*.keystore
+# design exploration scratch (keep locally, not in repo)
+.ui-explore/
+# agent scratch
+.agents/scratch/
