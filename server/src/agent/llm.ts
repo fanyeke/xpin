@@ -1,0 +1,250 @@
+/**
+ * OpenAI compatible chat client for the card Agent (docs/04 §7.x.2). Node's built-in fetch, no SDK:
+ * the pipeline only needs one call shape, and a recorded request/response is enough to test it.
+ */
+
+export type LlmMessage = { role: 'system' | 'user' | 'assistant'; content: string };
+
+export type LlmUsage = { promptTokens: number; completionTokens: number; totalTokens: number };
+
+export type LlmRequest = {
+  messages: LlmMessage[];
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+};
+
+export type LlmResponse = {
+  text: string;
+  model: string;
+  /** `null` when the provider reported no usage: unknown, never a fabricated zero. */
+  usage: LlmUsage | null;
+  /** HTTP attempts it took, 1 when the first call answered. */
+  attempts: number;
+};
+
+export type LlmClient = (request: LlmRequest) => Promise<LlmResponse>;
+
+export type LlmClientOptions = {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  /** Per-attempt deadline. Default 60 s. */
+  timeoutMs?: number;
+  /** Retries after the first attempt. Default 3. */
+  maxRetries?: number;
+  /** First backoff step; doubles per retry, capped at MAX_BACKOFF_MS. Default 500 ms. */
+  baseDelayMs?: number;
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+const DEFAULT_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_BASE_DELAY_MS = 500;
+const MAX_BACKOFF_MS = 10_000;
+const MAX_BODY_EXCERPT = 300;
+
+export class LlmError extends Error {
+  status?: number;
+  attempts: number;
+  /** True for transport failures and 429/5xx; a 400 or an unreadable body is not worth repeating. */
+  retryable: boolean;
+  /** Server asked for this wait, in ms, instead of the computed backoff. */
+  retryAfterMs?: number;
+  constructor(message: string, status?: number, attempts = 1, retryable = false, retryAfterMs?: number) {
+    super(message);
+    this.name = 'LlmError';
+    this.attempts = attempts;
+    this.retryable = retryable;
+    if (status !== undefined) this.status = status;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** A reply we could not read as JSON. Carries the head of the text for the run log. */
+export class LlmJsonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LlmJsonError';
+  }
+}
+
+type Payload = {
+  model?: unknown;
+  choices?: Array<{ message?: { content?: unknown } }>;
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown };
+};
+
+function retryable(status: number): boolean {
+  return status === 429 || status === 408 || status >= 500;
+}
+
+/** Waits `ms` between attempts; tests inject a recorder so no wall-clock sleep is needed. */
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function readUsage(payload: Payload): LlmUsage | null {
+  const usage = payload.usage;
+  if (usage === undefined || usage === null) return null;
+  const prompt = Number(usage.prompt_tokens ?? 0);
+  const completion = Number(usage.completion_tokens ?? 0);
+  const total = Number(usage.total_tokens ?? prompt + completion);
+  if (!Number.isFinite(prompt) || !Number.isFinite(completion) || !Number.isFinite(total)) return null;
+  return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
+}
+
+function retryAfterMs(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const seconds = Number(header.trim());
+  if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+  return Math.min(seconds * 1000, MAX_BACKOFF_MS);
+}
+
+/**
+ * Chat completion against an OpenAI compatible gateway. Retries 429/5xx and dropped connections with
+ * exponential backoff; a timeout is reported at once because it already spent the whole deadline.
+ */
+export function createLlmClient(options: LlmClientOptions): LlmClient {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const sleep = options.sleep ?? defaultSleep;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
+  const endpoint = `${options.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const redact = (value: string): string => (options.apiKey === '' ? value : value.split(options.apiKey).join('<redacted>'));
+
+  const once = async (request: LlmRequest, attempt: number): Promise<LlmResponse> => {
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new LlmError(`llm request timed out after ${timeoutMs} ms`, undefined, attempt));
+      }, timeoutMs);
+    });
+
+    const body: Record<string, unknown> = {
+      model: request.model ?? options.model,
+      messages: request.messages,
+      stream: false,
+    };
+    if (request.temperature !== undefined) body.temperature = request.temperature;
+    if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
+
+    let response: Response;
+    try {
+      response = await Promise.race([
+        fetchImpl(endpoint, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${options.apiKey}`,
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        }),
+        deadline,
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+
+    const raw = await response.text().catch(() => '');
+    if (!response.ok) {
+      const excerpt = redact(raw).slice(0, MAX_BODY_EXCERPT);
+      throw new LlmError(
+        `llm http ${response.status}: ${excerpt}`,
+        response.status,
+        attempt,
+        retryable(response.status),
+        retryAfterMs(response.headers.get('retry-after')),
+      );
+    }
+
+    let payload: Payload;
+    try {
+      payload = JSON.parse(raw) as Payload;
+    } catch {
+      throw new LlmError(`llm returned a non-json body: ${redact(raw).slice(0, 80)}`, response.status, attempt);
+    }
+
+    const content = payload.choices?.[0]?.message?.content;
+    if (typeof content !== 'string') throw new LlmError('llm returned a malformed completion (no message content)', response.status, attempt);
+
+    return {
+      text: content,
+      model: typeof payload.model === 'string' ? payload.model : (request.model ?? options.model),
+      usage: readUsage(payload),
+      attempts: attempt,
+    };
+  };
+
+  return async (request) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await once(request, attempt);
+      } catch (error) {
+        const failure =
+          error instanceof LlmError ? error : new LlmError(`llm request failed: ${redact(String(error))}`, undefined, attempt, true);
+        if (!failure.retryable || attempt > maxRetries) {
+          failure.attempts = attempt;
+          throw failure;
+        }
+        await sleep(failure.retryAfterMs ?? Math.min(MAX_BACKOFF_MS, baseDelayMs * 2 ** (attempt - 1)));
+      }
+    }
+  };
+}
+
+/** Index of the bracket that closes the one at `start`, honouring json strings. -1 when unbalanced. */
+function matchBracket(text: string, start: number): number {
+  const open = text[start]!;
+  const close = open === '{' ? '}' : ']';
+  let depth = 0;
+  let inString = false;
+
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i]!;
+    if (inString) {
+      if (char === '\\') i += 1;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === open) depth += 1;
+    else if (char === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Reads the JSON the model meant, even when it wrapped it in ```json fences or a sentence of prose.
+ * A reply with no readable JSON is an error: guessing would silently corrupt a day's cards.
+ */
+export function extractJson(text: string): unknown {
+  const candidates: string[] = [];
+  const trimmed = text.trim();
+  candidates.push(trimmed);
+
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (fence !== null) candidates.push(fence[1]!.trim());
+
+  for (const start of [trimmed.indexOf('{'), trimmed.indexOf('[')]) {
+    if (start === -1) continue;
+    const end = matchBracket(trimmed, start);
+    if (end !== -1) candidates.push(trimmed.slice(start, end + 1));
+  }
+
+  for (const candidate of candidates) {
+    if (candidate === '') continue;
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try the next candidate
+    }
+  }
+  throw new LlmJsonError(`no json found in the model reply: ${text.slice(0, 120)}`);
+}
