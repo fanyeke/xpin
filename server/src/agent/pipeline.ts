@@ -114,6 +114,18 @@ export class DayDeletedError extends Error {
   }
 }
 
+/**
+ * The extractor found nothing worth a card (docs/04 §7.4: salience ≥ 4 or repeated across days).
+ * The message is the run's error code: the card stage has no material, so it is not called and the
+ * day's existing cards stay as they are.
+ */
+export class NoEventsError extends Error {
+  constructor() {
+    super('no_events');
+    this.name = 'NoEventsError';
+  }
+}
+
 export function estimateTokens(text: string): number {
   const chars = text.replace(/\s+/g, '').length;
   return Math.ceil(chars * TOKENS_PER_CHAR);
@@ -204,7 +216,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           segments: segmentMap,
           utteranceIds: new Set(timeline.utterances.map((utterance) => utterance.id)),
         });
-        if (extracted.events.length === 0) deps.log.warn('agent.no_events', { day, runId: activeRunId });
+        if (extracted.events.length === 0) throw new NoEventsError();
 
         const utteranceById = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs, text: utterance.text }]));
         const utteranceLocations = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs }]));

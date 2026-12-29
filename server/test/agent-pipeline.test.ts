@@ -8,6 +8,7 @@ import {
   createCardPipeline,
   DayDeletedError,
   DayEmptyError,
+  NoEventsError,
   estimateTokens,
   SUMMARY_THRESHOLD_TOKENS,
   type CardPipeline,
@@ -377,6 +378,26 @@ describe('card pipeline (docs/04 §7.x.2 two calls plus the memory patch: extrac
     expect(db.listDayCards(DAY).map((card) => card.title)).not.toContain('第二遍的卡片');
     expect(deleted.calls).toHaveLength(2);
     expect(db.listDayRuns(DAY).at(-1)).toMatchObject({ day: DAY, status: 'failed', error: 'day_deleted', stage: 'cards' });
+  });
+
+  it('fails the run instead of writing an empty day when the extractor found no events', async () => {
+    seedDay();
+    const first = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
+    const kept = (await pipeline(first.llm).generate(DAY)).cards;
+
+    const empty = scriptedLlm([
+      { reply: JSON.stringify({ events: [] }) },
+      { reply: JSON.stringify({ cards: [] }) },
+      { reply: NO_PATCHES },
+    ]);
+    const error = await pipeline(empty.llm).generate(DAY, { force: true }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NoEventsError);
+    expect((error as Error).message).toBe('no_events');
+    // The card stage has nothing to write, so it is not called at all.
+    expect(empty.calls).toHaveLength(1);
+    expect(db.listDayCards(DAY)).toEqual(kept);
+    expect(db.listDayRuns(DAY).at(-1)).toMatchObject({ day: DAY, status: 'failed', error: 'no_events', stage: 'extract' });
   });
 
   it('fails on a day without transcript instead of asking the model about nothing', async () => {

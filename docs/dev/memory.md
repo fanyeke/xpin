@@ -100,6 +100,7 @@ v0.1.6 让反馈真的生效：卡片打分写进 `feedback` 表，最近 7 天�
 | DELETE | `/v1/cards/{id}/feedback` | 清掉这张卡的打分并重算偏好（解除 `dont_show_again`） |
 
 - `status`：`queued`（已入队）→ `running`（后台已接手）→ `done` / `failed`。异步请求里的失败发生在后台，只能从 `GET /v1/runs/{id}` 的 `status` + `error` 读到。
+- `error` 除了模型/网络失败的原因文本，还有两个固定码：`day_deleted`（生成期间这一天被删掉了，卡片不写回，免得收件箱读到已删音频的派生文本）、`no_events`（抽取阶段一条事件都没抽到，不再调卡片阶段，当天旧卡片原样保留）。
 - `stage`：`queued` / `summary` / `extract` / `cards` / `memory` / `done`。每次模型调用前先写库，所以轮询能看到当前阶段；失败时保留出错时的阶段（例如 `cards`）。
 - `calls`：本次 run 每次模型调用的 `stage / model / attempts / durationMs / usage`，`usage` 是提供商报的 tokens（没报就是 `null`，未知不是 0）。
 - `durationMs`：`finished - started`；还在跑时是 `now - started`，由接口现算，不另存一份。
