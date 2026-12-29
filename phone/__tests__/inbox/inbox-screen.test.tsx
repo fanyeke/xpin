@@ -15,7 +15,7 @@ async function setup(
   }
   const fake = makeFakePlayer();
   const onUnauthorized = jest.fn();
-  await render(
+  const view = await render(
     <InboxScreen
       client={client}
       day={DAY}
@@ -25,7 +25,7 @@ async function setup(
       onUnauthorized={onUnauthorized}
     />,
   );
-  return {client, fake, onUnauthorized};
+  return {client, fake, onUnauthorized, unmount: () => view.unmount()};
 }
 
 describe('收件箱页 · 卡片堆叠', () => {
@@ -290,6 +290,19 @@ describe('收件箱页 · 听原音', () => {
     });
 
     expect(await screen.findByText('听原音')).toBeOnTheScreen();
+  });
+
+  test('离开收件箱时停掉还在播的原音，不让证据窗口继续外放', async () => {
+    const {fake, unmount} = await setup();
+    await screen.findByTestId('deck-top');
+    await fireEvent.press(screen.getByTestId('play-c-01'));
+    expect(await screen.findByText('停止')).toBeOnTheScreen();
+
+    await act(async () => {
+      unmount();
+    });
+
+    expect(fake.stopped).toBe(1);
   });
 
   test('播放出错时回到听原音并提示', async () => {

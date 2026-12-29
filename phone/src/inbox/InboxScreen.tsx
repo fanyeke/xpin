@@ -104,6 +104,15 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
     [player],
   );
 
+  // The native player lives on the module, so leaving this screen would otherwise keep the
+  // evidence window talking: stop it on the way out.
+  useEffect(
+    () => () => {
+      player.stop().catch(() => {});
+    },
+    [player],
+  );
+
   const cards = state.cards;
   const topCards = useMemo(() => deckCards(state), [state]);
   const entries = useMemo(() => feedCards(state, state.filter), [state]);
