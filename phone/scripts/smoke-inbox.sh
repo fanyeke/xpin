@@ -230,6 +230,17 @@ log "2/10 build APK (release, bundle baked in)"
 (cd "$PHONE_DIR/android" && ./gradlew -q :app:assembleRelease) || bad "assembleRelease failed"
 APK="$PHONE_DIR/android/app/build/outputs/apk/release/app-release.apk"
 echo "apk=$(ls -lh "$APK" | awk '{print $5}')"
+# The release build is what this smoke installs, and React Native's gradle plugin pins the
+# `usesCleartextTraffic` placeholder to false for release. A release APK that blocks cleartext
+# cannot reach the LAN computer at all (every request dies as UnknownServiceException), which read
+# as "配对没有到达 mock" much further down. Fail here, on the merged manifest of the real artifact.
+aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+cleartext=$("$aapt2" dump xmltree "$APK" --file AndroidManifest.xml 2>/dev/null \
+  | grep -o 'usesCleartextTraffic([^)]*)=[a-z]*' | head -1)
+case "$cleartext" in
+  *true) ok "release 包允许明文 HTTP（${cleartext}）：能连电脑端的 LAN HTTP" ;;
+  *) bad "release 包禁止明文 HTTP（${cleartext:-aapt2 读不出 manifest}）：配对和收件箱请求都会被系统拦掉" ;;
+esac
 
 log "3/10 mock server"
 adb shell am force-stop com.xpin >/dev/null 2>&1 || true

@@ -8,6 +8,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!--
+      The phone only talks to the user's own computer over LAN HTTP (docs/04 §4, token in the
+      Authorization header); the computer has no TLS endpoint, so cleartext has to stay allowed in
+      release builds too. React Native's gradle plugin pins the `usesCleartextTraffic` placeholder
+      to false for release, which made every request fail with UnknownServiceException, so the
+      value is set here instead of through the placeholder.
+    -->
     <application
       android:name=".MainApplication"
       android:label="@string/app_name"
@@ -15,7 +22,7 @@
       android:roundIcon="@mipmap/ic_launcher_round"
       android:allowBackup="false"
       android:theme="@style/AppTheme"
-      android:usesCleartextTraffic="${usesCleartextTraffic}"
+      android:usesCleartextTraffic="true"
       android:supportsRtl="true">
       <activity
         android:name=".MainActivity"
