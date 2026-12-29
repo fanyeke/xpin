@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fanyeke/xpin/blob/main/compat/oem-guides.schema.json",
+  "title": "xpin OEM keep-alive guide data",
+  "description": "Machine-readable guide data for the Android keep-alive onboarding screen (module 1.5). Placeholders {packageName} and {appLabel} are replaced at runtime. Every intent is best-effort and must fall back to ACTION_APPLICATION_DETAILS_SETTINGS.",
+  "type": "object",
+  "required": ["schemaVersion", "generatedAt", "brands"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "brands": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/brand" }
+    }
+  },
+  "$defs": {
+    "brand": {
+      "type": "object",
+      "required": ["id", "displayNames", "manufacturerAliases", "osNames", "steps", "sources"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "displayNames": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "manufacturerAliases": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^[a-z0-9._-]+$" },
+          "description": "Lowercase values compared against Build.MANUFACTURER."
+        },
+        "brandAliases": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9._-]+$" },
+          "description": "Lowercase values compared against Build.BRAND; checked before manufacturer aliases."
+        },
+        "osNames": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "fallback": {
+          "type": "boolean",
+          "description": "True for the entry used when no manufacturer or brand alias matches."
+        },
+        "notes": { "type": "string" },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/step" }
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "format": "uri" }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["id", "title", "path", "intent", "confidence", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "title": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "intent": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/intent" }
+          ]
+        },
+        "confidence": { "enum": ["docs", "tested"] },
+        "notes": { "type": "string" }
+      }
+    },
+    "intent": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["action"] },
+        { "required": ["component"] }
+      ],
+      "properties": {
+        "action": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.]*$" },
+        "component": { "type": "string", "pattern": "^[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$" },
+        "data": {
+          "type": "string",
+          "description": "Intent data URI, e.g. package:{packageName}."
+        },
+        "extras": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}
