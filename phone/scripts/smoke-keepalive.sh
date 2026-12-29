@@ -6,8 +6,8 @@
 # with `am force-stop` being reported as a type=killed health event with reason=app-killed on the
 # next start.
 #
-# Environment overrides: XPIN_MOCK_PORT (8790), XPIN_SMOKE_KEEP_EMULATOR (1 keeps the AVD),
-# XPIN_MOCK_TOKEN (token the mock hands out).
+# Environment overrides: XPIN_MOCK_PORT (8791), XPIN_SMOKE_EMU_PORT (5558),
+# XPIN_SMOKE_KEEP_EMULATOR (1 keeps the AVD), XPIN_MOCK_TOKEN (token the mock hands out).
 set -uo pipefail
 
 PHONE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,10 @@ export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 
-PORT="${XPIN_MOCK_PORT:-8790}"
+# 8791 by default: the v0.1.5 inbox line (PR #21) runs its own mock on 8790 at the same time.
+PORT="${XPIN_MOCK_PORT:-8791}"
+EMU_PORT="${XPIN_SMOKE_EMU_PORT:-5558}"
+export ANDROID_SERIAL="emulator-${EMU_PORT}"
 MOCK_DIR="/tmp/xpin-mock-keepalive"
 MOCK_LOG="/tmp/xpin-mock-keepalive.log"
 METRO_LOG="/tmp/xpin-metro-keepalive.log"
@@ -101,6 +104,27 @@ ui_tap_text() {
   return 1
 }
 
+# Scrolling to find a label on long screens (the guide is a ScrollView; uiautomator only sees
+# what is on screen right now).
+ui_find_text() {
+  local label="$1" tries="${2:-6}"
+  for _ in $(seq 1 "$tries"); do
+    if ui_has_text "$label"; then
+      return 0
+    fi
+    adb shell input swipe 540 1700 540 700 300
+    sleep 1
+  done
+  return 1
+}
+
+ui_scroll_top() {
+  for _ in 1 2 3; do
+    adb shell input swipe 540 700 540 1900 200
+    sleep 1
+  done
+}
+
 ui_has_text() {
   ui_dump || return 1
   python3 - "$1" <<'PY'
@@ -179,6 +203,10 @@ hide_keyboard() {
   return 0
 }
 
+short_texts() {
+  edittext_values
+}
+
 edittext_values() {
   ui_dump || return 0
   python3 - <<'PY'
@@ -223,8 +251,9 @@ wait_for_health() {
 }
 
 log "1/8 emulator"
-if ! adb devices | tail -n +2 | grep -q 'emulator'; then
-  "$ANDROID_HOME/emulator/emulator" -avd xpin-api36 \
+if ! adb devices | grep -q "^emulator-${EMU_PORT}"; then
+  # -port + -read-only: a parallel writer may be running the same AVD on 5554.
+  "$ANDROID_HOME/emulator/emulator" -avd xpin-api36 -port "$EMU_PORT" -read-only \
     -no-audio -no-boot-anim -no-window -no-snapshot -gpu swiftshader_indirect \
     > /tmp/xpin-emulator.log 2>&1 &
 fi
@@ -303,12 +332,14 @@ log "5/8 brand detection and the guide screen"
 ui_tap_text 保活引导 20
 sleep 2
 ui_dump || bad "uiautomator dump failed on the guide screen"
+ui_scroll_top
 for label in 自启动 电池 后台锁定 去应用详情; do
-  if ui_has_text "$label"; then
+  if ui_find_text "$label"; then
     ok "引导页出现「${label}」"
   else
     bad "引导页缺少「${label}」"
   fi
+  ui_scroll_top
 done
 adb exec-out screencap -p > "$GUIDE_SCREENSHOT"
 echo "screenshot=$GUIDE_SCREENSHOT"
@@ -317,6 +348,8 @@ log "6/8 立即自查 → selfcheck 写入本地并 POST /v1/health"
 ui_tap_text 返回
 sleep 2
 ui_tap_text 立即自查
+sleep 3
+echo "home after self-check: $(short_texts)"
 if wait_for_health '"type":"selfcheck"' 20; then
   ok "mock 收到 selfcheck 事件：$(curl -s "http://127.0.0.1:${PORT}/__health" | head -c 300)"
 else
@@ -326,6 +359,7 @@ if app_prefs | grep -q 'name="selfcheck_latest">1'; then
   ok "selfcheck_latest 已落盘：$(app_prefs | grep -o 'name="selfcheck_latest">[^<]*')"
 else
   bad "本地没有 selfcheck_latest：$(app_prefs | grep selfcheck | head -2)"
+  dump_react_errors
 fi
 sleep 2
 adb exec-out screencap -p > "$STATUS_SCREENSHOT"

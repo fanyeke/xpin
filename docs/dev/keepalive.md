@@ -136,7 +136,7 @@ cd phone/android && ./gradlew assembleDebug
 bash phone/scripts/smoke-keepalive.sh
 ```
 
-脚本做的事：起 `xpin-api36` AVD → 构建 debug APK → 起带 token 校验的 `mock-server.mjs`（8790）与 Metro → 装包、授权、走配对页拿 token → 进保活引导页核对模拟器（Google）走的是 fallback 的 Pixel 条目（出现"自启动""电池""后台锁定"与"去应用详情"）→ 截图 `/tmp/xpin-keepalive.png` → 首页点"立即自查"，核对 mock 的 `HEALTH 200` 与 `/__health` 里的 `selfcheck` 事件、prefs 里的 `selfcheck_latest` → 点开始让服务跑起来，`adb shell am force-stop com.xpin` 杀进程，重新打开再点开始，核对 `/__health` 多了一条 `type=killed` 且 `gap.reason=app-killed`、prefs 的 `gap_log` 里有同一个缺口 → 截图 `/tmp/xpin-keepalive-status.png` → 结束前关掉 mock、Metro 与模拟器。
+脚本做的事：起 `xpin-api36` AVD（`-port 5558 -read-only`，`ANDROID_SERIAL` 固定到这一台，不会撞到并行工作区的模拟器） → 构建 debug APK → 起带 token 校验的 `mock-server.mjs`（默认 8791，避开 v0.1.5 那条线的 8790）与 Metro → 装包、授权、走配对页拿 token → 进保活引导页（长页面会滚动查找）核对模拟器（Google）走的是 fallback 的 Pixel 条目（出现"自启动""电池""后台锁定"与"去应用详情"）→ 截图 `/tmp/xpin-keepalive.png` → 首页点"立即自查"，核对 mock 的 `HEALTH 200` 与 `/__health` 里的 `selfcheck` 事件、prefs 里的 `selfcheck_latest` → 点开始让服务跑起来，`adb shell am force-stop com.xpin` 杀进程，重新打开再点开始，核对 `/__health` 多了一条 `type=killed` 且 `gap.reason=app-killed`、prefs 的 `gap_log` 里有同一个缺口 → 截图 `/tmp/xpin-keepalive-status.png` → 结束前关掉 mock、Metro 与模拟器。
 
 `GET /__health` 是冒烟用的测试口，不属于电脑端契约。
 
