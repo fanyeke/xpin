@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
@@ -87,6 +88,8 @@ class RecorderService : Service() {
   private var uploadRequested = false
   private var lastAliveAtMs = 0L
   private var lastReconcileAtMs = 0L
+  private var connectivity: ConnectivityManager? = null
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   private val sink = object : SegmentSink {
     override fun onSegmentStarted(info: SegmentInfo) {
@@ -213,6 +216,7 @@ class RecorderService : Service() {
     statusClient = StatusClient({ settings.serverUrl() }, { settings.token() }, client)
     reconciler = Reconciler(queue, SystemWallClock, log = { message -> Log.d(TAG, message) })
     QueueRecovery.recover(queue, store)
+    registerNetworkCallback()
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     createNotificationChannel()
@@ -246,6 +250,7 @@ class RecorderService : Service() {
     releaseWakeLock()
     uploadExecutor.shutdownNow()
     mainHandler.removeCallbacksAndMessages(null)
+    unregisterNetworkCallback()
     if (::queueDb.isInitialized) {
       try {
         queueDb.close()
@@ -540,6 +545,44 @@ class RecorderService : Service() {
     mainHandler.removeCallbacks(ticker)
   }
 
+  /**
+   * When the network comes back, backed-off rows become due at once so a segment recorded offline
+   * goes up as soon as the phone is online again instead of waiting out a 10 minute backoff.
+   */
+  private fun registerNetworkCallback() {
+    val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+    connectivity = manager
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: android.net.Network) {
+        try {
+          val now = System.currentTimeMillis()
+          queue.acceleratePending(now)
+          lastReconcileAtMs = 0L
+          scheduleUpload()
+        } catch (e: Exception) {
+          Log.w(TAG, "network callback failed", e)
+        }
+      }
+    }
+    networkCallback = callback
+    try {
+      manager.registerDefaultNetworkCallback(callback)
+    } catch (e: Exception) {
+      Log.w(TAG, "cannot register the network callback", e)
+    }
+  }
+
+  private fun unregisterNetworkCallback() {
+    val manager = connectivity ?: return
+    val callback = networkCallback ?: return
+    try {
+      manager.unregisterNetworkCallback(callback)
+    } catch (e: Exception) {
+      Log.w(TAG, "unregistering the network callback failed", e)
+    }
+    networkCallback = null
+  }
+
   private fun scheduleUpload() {
     synchronized(uploadLock) {
       uploadRequested = true
@@ -625,7 +668,8 @@ class RecorderService : Service() {
       todayRecordedMs = stats.todayRecordedMs(now) + openMs,
       pendingUploads = queue.pendingCount(),
       uploadedCount = store.uploadedCount(),
-      needsPairing = !settings.isPaired() || queueUploader.unauthorized,
+      needsPairing = (settings.serverUrl().isNotBlank() && !settings.isPaired()) ||
+        queueUploader.unauthorized,
       recentGaps = gapLog.recent(5),
     )
   }

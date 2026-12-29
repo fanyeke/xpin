@@ -29,7 +29,7 @@ object RecorderRuntime {
       todayRecordedMs = stats.todayRecordedMs(System.currentTimeMillis()),
       pendingUploads = store.pendingCount(),
       uploadedCount = store.uploadedCount(),
-      needsPairing = !settings.isPaired(),
+      needsPairing = settings.serverUrl().isNotBlank() && !settings.isPaired(),
       recentGaps = GapLog(kv).recent(5),
     )
   }

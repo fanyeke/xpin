@@ -193,4 +193,30 @@ class SegmentQueueTest {
     assertNull(queue.get("missing"))
     assertNotNull(queue.get("missing") ?: "null-is-expected")
   }
+
+  @Test
+  fun `a stale uploading row goes back to pending on recovery`() {
+    queue.enqueue(entry("dev-1-1-1"))
+    queue.markUploading("dev-1-1-1")
+
+    assertEquals(1, queue.resetStaleUploads())
+
+    assertEquals(QueueStatus.PENDING, queue.get("dev-1-1-1")!!.status)
+    assertEquals(0, queue.resetStaleUploads())
+  }
+
+  @Test
+  fun `network coming back makes backed-off rows due without resetting attempts`() {
+    queue.enqueue(entry("dev-1-1-1"))
+    queue.enqueue(entry("dev-1-1-2"))
+    queue.markRetry("dev-1-1-1", attempts = 3, nextAttemptAtMs = 900_000L, error = "offline")
+    queue.markRetry("dev-1-1-2", attempts = 2, nextAttemptAtMs = 500L, error = "offline")
+
+    assertEquals(1, queue.acceleratePending(1_000L))
+
+    assertEquals(1_000L, queue.get("dev-1-1-1")!!.nextAttemptAtMs)
+    assertEquals(3, queue.get("dev-1-1-1")!!.attempts)
+    assertEquals(500L, queue.get("dev-1-1-2")!!.nextAttemptAtMs)
+    assertEquals(2, queue.due(1_000L).size)
+  }
 }

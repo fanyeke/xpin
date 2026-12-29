@@ -251,6 +251,10 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
         onSave={handleSaveSettings}
         onUnpair={handleUnpair}
         onToggleVad={handleVadToggle}
+        onOpenPairing={() => {
+          setPairingOutcome(null);
+          setScreen('pairing');
+        }}
         onBack={() => setScreen('home')}
       />
     );

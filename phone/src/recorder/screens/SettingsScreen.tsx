@@ -13,6 +13,7 @@ type Props = {
   onSave: () => Promise<void>;
   onUnpair: () => Promise<void>;
   onToggleVad: (enabled: boolean) => Promise<void>;
+  onOpenPairing: () => void;
   onBack: () => void;
 };
 
@@ -25,6 +26,7 @@ export function SettingsScreen({
   onSave,
   onUnpair,
   onToggleVad,
+  onOpenPairing,
   onBack,
 }: Props) {
   const [saved, setSaved] = useState(false);
@@ -99,6 +101,12 @@ export function SettingsScreen({
         onPress={() => {
           handleSave();
         }}
+      />
+      <PillButton
+        testID="settings-pair"
+        label={settings?.paired ? '重新配对' : '配对'}
+        variant="glass"
+        onPress={onOpenPairing}
       />
       <PillButton
         testID="settings-unpair"

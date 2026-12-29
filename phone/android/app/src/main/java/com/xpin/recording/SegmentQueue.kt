@@ -161,6 +161,16 @@ class SegmentQueue(private val db: SqlDatabase) {
       listOf(QueueStatus.PENDING.wire, QueueStatus.UPLOADING.wire),
     )
 
+  /**
+   * Network is back: rows that were waiting out a backoff become due now. Attempt counts stay,
+   * so a segment that already failed a lot still runs into the [UploadBackoff] limit.
+   */
+  fun acceleratePending(nowMs: Long): Int =
+    db.update(
+      "UPDATE segments SET next_attempt_at_ms = ? WHERE status = ? AND next_attempt_at_ms > ?",
+      listOf(nowMs, QueueStatus.PENDING.wire, nowMs),
+    )
+
   fun requeue(segmentId: String) {
     db.update(
       "UPDATE segments SET status = ?, attempts = 0, next_attempt_at_ms = 0, last_error = NULL " +

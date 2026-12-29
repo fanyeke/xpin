@@ -109,4 +109,23 @@ describe('配对页', () => {
 
     await waitFor(() => expect(bridge.unpair).toHaveBeenCalled());
   });
+
+  test('设置页的配对入口也能进入配对页', async () => {
+    const bridge = makeFakeBridge();
+    await render(<RecorderApp bridge={bridge} />);
+    await fireEvent.press(await screen.findByTestId('nav-settings'));
+    await fireEvent.press(await screen.findByTestId('settings-pair'));
+
+    expect(await screen.findByTestId('pairing-code')).toBeOnTheScreen();
+  });
+
+  test('VAD 开关关掉后调用原生 setVadEnabled', async () => {
+    const bridge = makeFakeBridge();
+    await render(<RecorderApp bridge={bridge} />);
+    await fireEvent.press(await screen.findByTestId('nav-settings'));
+
+    await fireEvent(await screen.findByTestId('settings-vad'), 'valueChange', false);
+
+    await waitFor(() => expect(bridge.setVadEnabled).toHaveBeenCalledWith(false));
+  });
 });
