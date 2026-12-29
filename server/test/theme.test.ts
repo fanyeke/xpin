@@ -130,6 +130,18 @@ describe('theme manifest reading (design/themes/themes.json + <id>/theme.json)',
     expect(manifest.default).toBe('hoshizora');
     expect(manifest.themes).toEqual([BUILTIN_THEME]);
   });
+
+  it('hands the reason a broken manifest fell back, so it reaches the log instead of vanishing', () => {
+    const dir = copyOfDesign(undefined);
+    patchPack(dir, 'yukiyo', (pack) => {
+      delete pack.paper;
+    });
+    const reasons: string[] = [];
+    const manifest = loadThemes(dir, (reason) => reasons.push(reason));
+    expect(manifest.themes).toEqual([BUILTIN_THEME]);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(/yukiyo\/theme\.json.*missing field "paper"/);
+  });
 });
 
 describe('choosing the theme on a request (cookie > query > manifest default)', () => {

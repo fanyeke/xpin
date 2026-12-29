@@ -15,7 +15,7 @@ design/themes/
 - **索引和包两份都读，字段逐个比对**。索引里一项与 `<id>/theme.json` 必须一致（`id`、`name`、封面解析后的路径、十个色值）；任一处缺失或不一致都抛 `ThemeManifestError`，报错信息带文件名、主题 id 和字段名，例如 `shinkai/theme.json: missing field "accent3"`、`themes.json theme "yukiyo": field "glow" must be an oklch colour`。两份漂移正是「网页和手机同一主题不同颜色」的成因，所以这里判错而不是挑一个赢。
 - 校验规则：`id` 匹配 `[a-z0-9-]+`；`name` 非空；`cover` 是 `design/themes` 下的相对路径（不含 `..`）；十个色值必须是 `oklch(...)` 形态（DESIGN.md：颜色一律 OKLCH）。这条同时挡住把 CSS 片段塞进色值。
 - 索引 `default` 不在 `themes` 里、`themes` 为空、两个包用同一个 `id`，都是错。
-- 服务边界上失败不放行，但也不让页面变成无主题：抛错时记 `themes.manifest_failed`（带原因），页面回落到内置的 `FALLBACK_MANIFEST`（星夜列车一份）。`loadThemes()` 是这个「读不到就用内置」的宽松版本，测试和单页渲染仍用它。
+- 服务边界上失败不放行，但也不让页面变成无主题：`loadThemes(designDir, onProblem)`（严格版 + 回落）在启动时被调用，读不通就记 `themes.manifest_failed`（带原因）并回落到内置的 `FALLBACK_MANIFEST`（星夜列车一份）。
 - `theme.json` 里的 `motion` 字段本版不消费（留给手机端动效），网页的动效步调写死在 `shell.ts`。
 
 ## 当前主题的优先级

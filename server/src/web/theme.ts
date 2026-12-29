@@ -185,11 +185,18 @@ export function readThemeManifest(designDir: string = DEFAULT_DESIGN_DIR): Theme
   return { schemaVersion, default: wanted, themes };
 }
 
-/** Reads the manifest, falling back to the built-in default pack when it cannot be trusted. */
-export function loadThemes(designDir: string = DEFAULT_DESIGN_DIR): ThemeManifest {
+/**
+ * Reads the manifest, falling back to the built-in default pack when it cannot be trusted. The
+ * reason is handed to `onProblem` instead of being swallowed, so a broken pack reaches the log.
+ */
+export function loadThemes(
+  designDir: string = DEFAULT_DESIGN_DIR,
+  onProblem?: (reason: string) => void,
+): ThemeManifest {
   try {
     return readThemeManifest(designDir);
-  } catch {
+  } catch (error) {
+    onProblem?.(error instanceof Error ? error.message : String(error));
     return FALLBACK_MANIFEST;
   }
 }

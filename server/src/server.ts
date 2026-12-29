@@ -14,7 +14,7 @@ import { buildDayTimeline } from './timeline/day-timeline.ts';
 import type { CardFeedback, RunRecord, SegmentRecord } from './types.ts';
 import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { renderInboxPage, type InboxFilter } from './web/inbox-page.ts';
-import { DEFAULT_DESIGN_DIR, designDirFromEnv, FALLBACK_MANIFEST, pickTheme, readThemeManifest, selectTheme, themeCookie, themeFromCookieHeader, themeFromQuery, type Theme, type ThemeManifest } from './web/theme.ts';
+import { DEFAULT_DESIGN_DIR, designDirFromEnv, loadThemes, pickTheme, selectTheme, themeCookie, themeFromCookieHeader, themeFromQuery, type Theme } from './web/theme.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
 export type ServerDeps = {
@@ -123,7 +123,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
  * scheme, a protocol-relative url, a backslash (browsers read it as a slash) or a control character
  * lands on the root instead of being repaired.
  */
-export function redirectTarget(value: string | null | undefined): string {
+function redirectTarget(value: string | null | undefined): string {
   if (value === null || value === undefined || value === '') return '/';
   if (!value.startsWith('/') || value.startsWith('//')) return '/';
   if (value.includes('\\') || /[\r\n]/.test(value)) return '/';
@@ -290,17 +290,9 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
    * The packs are read once at startup, not per request. A manifest that cannot be trusted falls
    * back to the built-in default pack and is reported here, so a broken pack is visible in the log.
    */
-  const manifest = ((): ThemeManifest => {
-    try {
-      return readThemeManifest(designDir);
-    } catch (error) {
-      deps.log.error('themes.manifest_failed', {
-        designDir,
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      return FALLBACK_MANIFEST;
-    }
-  })();
+  const manifest = loadThemes(designDir, (reason) => {
+    deps.log.error('themes.manifest_failed', { designDir, reason });
+  });
   /** Days with a generate in flight (docs/04 §7.8): a second request waits for the first instead of racing it. */
   const generating = new Set<string>();
 
