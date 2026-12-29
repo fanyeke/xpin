@@ -17,5 +17,11 @@ object TimeFormats {
       .apply { this.timeZone = timeZone }
       .format(Date(ms))
 
-  fun formatDuration(ms: Long): String = ""
+  fun formatDuration(ms: Long): String {
+    val totalSeconds = maxOf(0L, ms) / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return "%d:%02d:%02d".format(Locale.US, hours, minutes, seconds)
+  }
 }
