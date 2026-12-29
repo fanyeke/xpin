@@ -1,16 +1,24 @@
 import React from 'react';
 import {StyleSheet, Text, View} from 'react-native';
+import {SelfCheckCard} from '../../keepalive/SelfCheckCard';
 import {Card, Notice, PillButton, Screen} from '../components';
 import {controlEnabled} from '../controls';
 import {formatDuration, gapReasonLabel, statusLabel} from '../format';
 import {colors, fonts, radii, spacing} from '../theme';
-import type {PermissionStatus, RecorderSettings, RecorderStatus} from '../types';
+import type {
+  KeepAliveStatus,
+  PermissionStatus,
+  RecorderSettings,
+  RecorderStatus,
+} from '../types';
 
 type Props = {
   status: RecorderStatus;
   permissions: PermissionStatus | null;
   settings: RecorderSettings | null;
   error: string | null;
+  keepAlive: KeepAliveStatus;
+  onRunSelfCheck: () => void;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -26,6 +34,8 @@ export function HomeScreen({
   permissions,
   settings,
   error,
+  keepAlive,
+  onRunSelfCheck,
   onStart,
   onPause,
   onResume,
@@ -91,6 +101,8 @@ export function HomeScreen({
           <Text testID="control-error">{error}</Text>
         </Notice>
       ) : null}
+
+      <SelfCheckCard keepAlive={keepAlive} onRunSelfCheck={onRunSelfCheck} />
 
       {gaps.length > 0 ? (
         <Card>

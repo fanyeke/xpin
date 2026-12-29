@@ -21,8 +21,8 @@ async function openGuide(bridge: ReturnType<typeof makeFakeBridge>) {
 
 describe('引导数据', () => {
   test('未知品牌回退到 Pixel / 原生的 fallback 条目', () => {
-    expect(guideFor('').id).toBe('google');
-    expect(guideFor('unknown-oem').id).toBe('google');
+    expect(guideFor('')?.id).toBe('google');
+    expect(guideFor('unknown-oem')?.id).toBe('google');
   });
 
   test('已知品牌取自己的条目，vivo 多一步后台高耗电', () => {
@@ -37,12 +37,12 @@ describe('引导数据', () => {
 
   test('有 intent 的步骤是去设置，没有 intent 的步骤退化成应用详情或电池优化', () => {
     const google = guideFor('google');
-    expect(stepActionLabel(google.steps.find(step => step.id === 'autostart')!)).toBe(
-      '去应用详情',
-    );
-    expect(stepActionLabel(google.steps.find(step => step.id === 'notifications')!)).toBe(
-      '去设置',
-    );
+    expect(
+      stepActionLabel(google?.steps.find(step => step.id === 'autostart')!),
+    ).toBe('去应用详情');
+    expect(
+      stepActionLabel(google?.steps.find(step => step.id === 'notifications')!),
+    ).toBe('去设置');
   });
 });
 

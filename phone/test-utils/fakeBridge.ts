@@ -139,7 +139,7 @@ export function makeFakeBridge(
         guideProgress.set(brandId, [...current]);
       },
     ),
-    openGuideStepIntent: jest.fn(async () => true),
+    openGuideStepIntent: jest.fn(async (_brandId: string, _stepId: string) => true),
     getKeepAliveStatus: jest.fn(async () => keepAlive),
     runSelfCheckNow: jest.fn(async () => keepAlive),
     onStatus: jest.fn((listener: (status: RecorderStatus) => void) => {

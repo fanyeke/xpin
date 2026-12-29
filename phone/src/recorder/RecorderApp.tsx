@@ -8,9 +8,10 @@ import {HomeScreen} from './screens/HomeScreen';
 import {PairingScreen} from './screens/PairingScreen';
 import {PermissionsScreen} from './screens/PermissionsScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
-import {INITIAL_STATUS} from './types';
+import {INITIAL_KEEP_ALIVE, INITIAL_STATUS} from './types';
 import type {
   DeviceProfile,
+  KeepAliveStatus,
   PairOutcome,
   PermissionStatus,
   RecorderSettings,
@@ -35,6 +36,7 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
   const [error, setError] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceProfile | null>(null);
   const [guideDone, setGuideDone] = useState<string[]>([]);
+  const [keepAlive, setKeepAlive] = useState<KeepAliveStatus>(INITIAL_KEEP_ALIVE);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -76,11 +78,20 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
     }
   }, [activeBridge]);
 
+  const refreshKeepAlive = useCallback(async () => {
+    try {
+      setKeepAlive(await activeBridge.getKeepAliveStatus());
+    } catch {
+      // Keep the last snapshot; the next self-check refreshes it.
+    }
+  }, [activeBridge]);
+
   useEffect(() => {
     refreshStatus();
     refreshPermissions();
     refreshSettings();
     refreshDevice();
+    refreshKeepAlive();
     const unsubscribe = activeBridge.onStatus(next => setStatus(next));
     return () => {
       unsubscribe();
@@ -91,6 +102,7 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
     refreshPermissions,
     refreshSettings,
     refreshDevice,
+    refreshKeepAlive,
   ]);
 
   const run = useCallback(
@@ -209,6 +221,17 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
     },
     [activeBridge, brand],
   );
+
+  const handleRunSelfCheck = useCallback(async () => {
+    setError(null);
+    try {
+      setKeepAlive(await activeBridge.runSelfCheckNow());
+    } catch (e) {
+      setError(`自查失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    await refreshStatus();
+    await refreshPermissions();
+  }, [activeBridge, refreshStatus, refreshPermissions]);
 
   const handleTestConnection = useCallback(async () => {
     setPairingOutcome(null);
@@ -333,6 +356,8 @@ export function RecorderApp({bridge}: {bridge?: RecorderBridge}) {
       permissions={permissions}
       settings={settings}
       error={error}
+      keepAlive={keepAlive}
+      onRunSelfCheck={handleRunSelfCheck}
       onOpenGuide={() => setScreen('keepalive')}
       onStart={handleStart}
       onPause={handlePause}
