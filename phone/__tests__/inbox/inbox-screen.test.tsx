@@ -211,6 +211,39 @@ describe('收件箱页 · 列表模式', () => {
     expect(screen.queryByTestId('feed-card-c-02')).toBeNull();
   });
 
+  test('列表里把已反馈的有用改成没用，界面跟着变', async () => {
+    const cards = inboxCards(DAY).map(card =>
+      card.id === 'c-05' ? {...card, feedback: 'useful' as const} : card,
+    );
+    const {client} = await setup({cards});
+    await screen.findByTestId('deck-top');
+    await fireEvent.press(screen.getByTestId('inbox-mode-feed'));
+
+    expect(await screen.findByText('已记下 · 有用')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('fb-not-useful-c-05'));
+
+    await waitFor(() => expect(client.sendFeedback).toHaveBeenCalledWith('c-05', 'not_useful'));
+    expect(await screen.findByText('已记下 · 没用')).toBeOnTheScreen();
+    expect(screen.getByTestId('feed-card-c-05')).toHaveStyle({opacity: 0.55});
+  });
+
+  test('列表里改反馈保存失败时回到原来的反馈', async () => {
+    const cards = inboxCards(DAY).map(card =>
+      card.id === 'c-05' ? {...card, feedback: 'useful' as const} : card,
+    );
+    const {client} = await setup({cards});
+    client.sendFeedback.mockRejectedValueOnce(new Error('电脑端没有响应'));
+    await screen.findByTestId('deck-top');
+    await fireEvent.press(screen.getByTestId('inbox-mode-feed'));
+    expect(await screen.findByText('已记下 · 有用')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('fb-not-useful-c-05'));
+
+    expect(await screen.findByTestId('inbox-error')).toBeOnTheScreen();
+    expect(await screen.findByText('已记下 · 有用')).toBeOnTheScreen();
+    expect(screen.queryByText('已记下 · 没用')).toBeNull();
+  });
+
   test('列表卡片也能听原音与反馈', async () => {
     const {client, fake} = await setup();
     await screen.findByTestId('deck-top');

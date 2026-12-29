@@ -32,6 +32,11 @@ export type InboxAction =
   | {type: 'mode'; mode: InboxMode}
   | {type: 'filter'; filter: FeedFilter}
   | {type: 'swipe'; id: string; dir: SwipeDirection}
+  /**
+   * Writes a verdict on any card, in the deck or in the feed. A card that is still in the deck
+   * leaves it (and can be undone); one that is not only gets its feedback changed.
+   */
+  | {type: 'decide'; id: string; feedback: FeedbackValue}
   /** Undo the verdict of the card the undo bar belongs to; a stale cardId is a no-op. */
   | {type: 'undo'; cardId: string}
   /**
@@ -47,6 +52,13 @@ export const SWIPE_FEEDBACK: Record<SwipeDirection, FeedbackValue> = {
   left: 'not_useful',
   right: 'useful',
   dont: 'dont_show_again',
+};
+
+/** The gesture each verdict corresponds to, so a footer link can keep the undo bar consistent. */
+export const FEEDBACK_SWIPE: Record<FeedbackValue, SwipeDirection> = {
+  useful: 'right',
+  not_useful: 'left',
+  dont_show_again: 'dont',
 };
 
 export function initialInboxState(day: string): InboxState {
@@ -109,6 +121,20 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         deck: state.deck.filter(id => id !== action.id),
         decisions: {...state.decisions, [action.id]: SWIPE_FEEDBACK[action.dir]},
         undo: {cardId: action.id, dir: action.dir, prevFeedback: previous},
+      };
+    }
+
+    case 'decide': {
+      if (!state.cards.some(card => card.id === action.id)) return state;
+      if (!state.deck.includes(action.id)) {
+        return {...state, decisions: {...state.decisions, [action.id]: action.feedback}};
+      }
+      const previous = feedbackOf(state, action.id);
+      return {
+        ...state,
+        deck: state.deck.filter(id => id !== action.id),
+        decisions: {...state.decisions, [action.id]: action.feedback},
+        undo: {cardId: action.id, dir: FEEDBACK_SWIPE[action.feedback], prevFeedback: previous},
       };
     }
 

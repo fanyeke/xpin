@@ -91,10 +91,14 @@ describe('inboxReducer 滑动与反馈', () => {
     expect(state.deck).not.toContain('c1');
   });
 
-  test('不在堆叠里的卡片滑动不改变状态', () => {
+  test('不在堆叠里的卡片不走 swipe（手势只作用于堆叠），改反馈走 decide', () => {
     const state = loaded();
     expect(inboxReducer(state, {type: 'swipe', id: 'c5', dir: 'left'})).toBe(state);
     expect(inboxReducer(state, {type: 'swipe', id: 'nope', dir: 'left'})).toBe(state);
+
+    const decided = inboxReducer(state, {type: 'decide', id: 'c5', feedback: 'not_useful'});
+    expect(effectiveFeedback(decided, 'c5')).toBe('not_useful');
+    expect(effectiveFeedback(state, 'c5')).toBe('useful');
   });
 
   test('连续滑动后撤销只回退最后一张', () => {
@@ -182,6 +186,55 @@ describe('inboxReducer 反馈失败回滚', () => {
   test('未知卡片的失败回滚是空操作', () => {
     const state = loaded();
     expect(inboxReducer(state, {type: 'swipe/failed', id: 'nope'})).toBe(state);
+  });
+});
+
+describe('inboxReducer 列表里的反馈', () => {
+  test('已反馈（不在堆叠里）的卡片改反馈只写 decisions，堆叠不动', () => {
+    const state = loaded();
+    const next = inboxReducer(state, {type: 'decide', id: 'c5', feedback: 'not_useful'});
+
+    expect(effectiveFeedback(next, 'c5')).toBe('not_useful');
+    expect(next.deck).toEqual(state.deck);
+    expect(next.undo).toBeNull();
+  });
+
+  test('滑走的卡片在列表里也能改反馈，已反馈筛选跟着更新', () => {
+    const swiped = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
+    const decided = inboxReducer(swiped, {type: 'decide', id: 'c1', feedback: 'useful'});
+
+    expect(effectiveFeedback(decided, 'c1')).toBe('useful');
+    expect(feedCards(decided, 'answered').map(entry => entry.card.id)).toEqual(['c1', 'c5']);
+  });
+
+  test('decide 落在堆叠里的卡片时把它移出堆叠，仍可撤销', () => {
+    const next = inboxReducer(loaded(), {type: 'decide', id: 'c1', feedback: 'dont_show_again'});
+
+    expect(effectiveFeedback(next, 'c1')).toBe('dont_show_again');
+    expect(next.deck).toEqual(['c2', 'c3', 'c4', 'c6']);
+    expect(next.undo?.cardId).toBe('c1');
+
+    const undone = inboxReducer(next, {type: 'undo', cardId: 'c1'});
+    expect(effectiveFeedback(undone, 'c1')).toBeNull();
+    expect(undone.deck[0]).toBe('c1');
+  });
+
+  test('列表里改完反馈保存失败，回滚成上一版反馈、不把卡片塞回堆叠', () => {
+    const decided = inboxReducer(loaded(), {type: 'decide', id: 'c5', feedback: 'not_useful'});
+    const failed = inboxReducer(decided, {
+      type: 'swipe/failed',
+      id: 'c5',
+      prevFeedback: 'useful',
+      requeue: false,
+    });
+
+    expect(effectiveFeedback(failed, 'c5')).toBe('useful');
+    expect(failed.deck).toEqual(loaded().deck);
+  });
+
+  test('未知卡片的 decide 是空操作', () => {
+    const state = loaded();
+    expect(inboxReducer(state, {type: 'decide', id: 'nope', feedback: 'useful'})).toBe(state);
   });
 });
 

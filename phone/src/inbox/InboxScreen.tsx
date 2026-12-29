@@ -140,10 +140,14 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
 
   const handleFeedbackLink = useCallback(
     (card: Card, value: FeedbackValue) => {
-      if (effectiveFeedback(state, card.id) === value) return;
-      swipe(card, value === 'useful' ? 'right' : value === 'not_useful' ? 'left' : 'dont');
+      const previous = effectiveFeedback(state, card.id);
+      if (previous === value) return;
+      const inDeck = state.deck.includes(card.id);
+      dispatch({type: 'decide', id: card.id, feedback: value});
+      setError(null);
+      sendFeedback(card.id, value, {prevFeedback: previous, requeue: inDeck});
     },
-    [state, swipe],
+    [sendFeedback, state],
   );
 
   const handleUndo = useCallback(() => {
