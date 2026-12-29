@@ -23,7 +23,7 @@ import { renderAdminPage } from './web/admin-page.ts';
 import { renderAsrPage } from './web/asr-page.ts';
 import { renderInboxPage, type InboxFilter } from './web/inbox-page.ts';
 import { renderPairPage } from './web/pair-page.ts';
-import { DEFAULT_DESIGN_DIR, loadThemes, pickTheme } from './web/theme.ts';
+import { DEFAULT_DESIGN_DIR, designDirFromEnv, loadThemes, pickTheme, selectTheme, themeCookie, themeFromCookieHeader, themeFromQuery, type Theme } from './web/theme.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
 
 export type ServerDeps = {
@@ -87,12 +87,13 @@ export function isLoopback(host: string): boolean {
   return bare === '127.0.0.1' || bare === 'localhost' || bare === '::1';
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
     'cache-control': 'no-store',
+    ...headers,
   });
   res.end(payload);
 }
@@ -201,6 +202,18 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   } catch {
     throw new HttpError(400, 'invalid_body');
   }
+}
+
+/**
+ * Where a theme switch sends the browser back to. Only a path on this host is a destination; a
+ * scheme, a protocol-relative url, a backslash (browsers read it as a slash) or a control character
+ * lands on the root instead of being repaired.
+ */
+function redirectTarget(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '/';
+  if (!value.startsWith('/') || value.startsWith('//')) return '/';
+  if (value.includes('\\') || /[\r\n]/.test(value)) return '/';
+  return value;
 }
 
 /** Streams the request body to `dest`, refusing more than MAX_UPLOAD_BYTES. Returns the bytes written. */
@@ -361,7 +374,14 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
   /** Filled in once the listener is up, so the pairing page can print the address it answers on. */
   let boundUrl = '';
   let loopbackOnly = true;
-  const designDir = deps.designDir ?? DEFAULT_DESIGN_DIR;
+  const designDir = deps.designDir ?? designDirFromEnv() ?? DEFAULT_DESIGN_DIR;
+  /**
+   * The packs are read once at startup, not per request. A manifest that cannot be trusted falls
+   * back to the built-in default pack and is reported here, so a broken pack is visible in the log.
+   */
+  const manifest = loadThemes(designDir, (reason) => {
+    deps.log.error('themes.manifest_failed', { designDir, reason });
+  });
   /** Days with a generate in flight (docs/04 §7.8): a second request waits for the first instead of racing it. */
   const generating = new Set<string>();
 
@@ -389,13 +409,21 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
           : target.endsWith('.json')
             ? 'application/json; charset=utf-8'
             : 'application/octet-stream';
-    res.writeHead(200, { 'content-type': contentType, 'content-length': size, 'cache-control': 'no-store' });
+    // Cover art is big and changes rarely; a manifest is small and may gain a pack between loads.
+    const cacheControl = contentType.startsWith('application/json')
+      ? 'public, max-age=60, must-revalidate'
+      : 'public, max-age=3600';
+    res.writeHead(200, { 'content-type': contentType, 'content-length': size, 'cache-control': cacheControl });
     if (req.method === 'HEAD') {
       res.end();
       return;
     }
     pipeline(createReadStream(target), res).catch(() => res.destroy());
   };
+
+  /** The pack a request asks for: cookie first, then `?theme=`, then the manifest default. */
+  const themeFor = (req: IncomingMessage, url: URL): Theme =>
+    selectTheme(manifest, { cookie: themeFromCookieHeader(req.headers.cookie), query: themeFromQuery(url) });
 
   /** Runs queued by the async endpoint; `close()` waits for them so nothing writes to a closed db. */
   const pendingRuns = new Set<Promise<void>>();
@@ -531,13 +559,69 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
               utterances: deps.db.listDayUtterances(day),
               gaps: deps.db.listDayGaps(day),
             });
-      const html = renderTimelinePage({ days, timeline, inboxPath });
-      sendHtml(res, method, html);
+      const html = renderTimelinePage({
+        days,
+        timeline,
+        inboxPath,
+        theme: themeFor(req, url),
+        themes: manifest.themes,
+      });
+      const payload = Buffer.from(html, 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': payload.length,
+        'cache-control': 'no-store',
+      });
+      if (method === 'HEAD') res.end();
+      else res.end(payload);
       return;
     }
 
     if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'days' && parts.length === 2) {
       sendJson(res, 200, { days: deps.db.listDays() });
+      return;
+    }
+
+    // GET /v1/themes — the same manifest the web pages read, for the phone to switch packs with.
+    if (method === 'GET' && parts[0] === 'v1' && parts[1] === 'themes' && parts.length === 2) {
+      sendJson(res, 200, manifest);
+      return;
+    }
+
+    // POST /v1/theme {id} — remember a pack in the xpin_theme cookie and answer with the pack.
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'theme' && parts.length === 2) {
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: error.message });
+          return;
+        }
+        throw error;
+      }
+      const requested = (body as { id?: unknown } | null)?.id;
+      if (typeof requested !== 'string' || requested === '') {
+        sendJson(res, 400, { error: 'invalid_theme', detail: 'body must be { id: "<theme id>" }' });
+        return;
+      }
+      const theme = pickTheme(manifest, requested);
+      deps.log.info('theme.selected', { requested, theme: theme.id });
+      sendJson(res, 200, { theme }, { 'set-cookie': themeCookie(theme.id) });
+      return;
+    }
+
+    // GET /theme/<id>?next=<path> — the switcher's link: set the cookie, then go back where we were.
+    if (method === 'GET' && parts[0] === 'theme' && parts.length === 2) {
+      const requested = decodePart(parts[1]!) ?? '';
+      const theme = pickTheme(manifest, requested);
+      deps.log.info('theme.selected', { requested, theme: theme.id });
+      res.writeHead(303, {
+        location: redirectTarget(url.searchParams.get('next')),
+        'set-cookie': themeCookie(theme.id),
+        'cache-control': 'no-store',
+      });
+      res.end();
       return;
     }
 
@@ -560,12 +644,12 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
         return;
       }
-      const manifest = loadThemes(designDir);
       const html = renderInboxPage({
         day,
         cards: deps.db.listDayCards(day),
         days: deps.db.listDays(),
-        theme: pickTheme(manifest, url.searchParams.get('theme') ?? undefined),
+        theme: themeFor(req, url),
+        themes: manifest.themes,
         filter: url.searchParams.get('filter') === 'feedback' ? ('feedback' as InboxFilter) : 'all',
         runs: deps.db.listDayRuns(day),
       });

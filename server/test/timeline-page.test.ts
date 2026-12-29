@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { join } from 'node:path';
 import { buildDayTimeline } from '../src/timeline/day-timeline.ts';
-import { renderTimelinePage } from '../src/web/timeline-page.ts';
+import { pickTheme, readThemeManifest } from '../src/web/theme.ts';
+import { renderTimelinePage, type TimelinePageInput } from '../src/web/timeline-page.ts';
 import type { SegmentRecord, Utterance } from '../src/types.ts';
 
 const at = (h: number, m: number, s = 0): Date => new Date(2026, 11, 29, h, m, s);
@@ -39,9 +41,25 @@ function timeline(utterances: Utterance[], segments: SegmentRecord[] = [segment]
 
 const days = [{ day: DAY, segmentCount: 1, utteranceCount: 2, recordedMs: 120_000 }];
 
+const DESIGN_DIR = join(import.meta.dirname, '..', '..', 'design');
+const manifest = readThemeManifest(DESIGN_DIR);
+const theme = pickTheme(manifest, undefined);
+
+/** The page as the route renders it: the manifest's default pack plus every pack for the switcher. */
+function page(over: Partial<TimelinePageInput> = {}): string {
+  return renderTimelinePage({
+    days,
+    timeline: undefined,
+    inboxPath: '/srv/xpin/data/inbox',
+    theme,
+    themes: manifest.themes,
+    ...over,
+  });
+}
+
 describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
   it('groups sentences under their local hour and links each one to its audio offset', () => {
-    const html = renderTimelinePage({
+    const html = page({
       days,
       timeline: timeline([
         utterance('u0', at(9, 59, 30), 60, '九点五十九那句'),
@@ -71,7 +89,7 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
       state: 'failed',
       error: 'whisper-cli failed (exit 1)',
     };
-    const html = renderTimelinePage({
+    const html = page({
       days,
       timeline: timeline([utterance('u0', at(9, 59, 30), 0, '一句话')], [segment, failed]),
       inboxPath: '/srv/xpin/data/inbox',
@@ -82,7 +100,7 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
   });
 
   it('escapes transcribed text so a transcript can never inject markup', () => {
-    const html = renderTimelinePage({
+    const html = page({
       days,
       timeline: timeline([utterance('u0', at(10, 0, 0), 0, '<script>alert(1)</script>')]),
       inboxPath: '/srv/xpin/data/inbox',
@@ -93,7 +111,7 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
   });
 
   it('offers a day switcher and marks the day on screen', () => {
-    const html = renderTimelinePage({
+    const html = page({
       days: [...days, { day: '2026-12-28', segmentCount: 3, utteranceCount: 12, recordedMs: 600_000 }],
       timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]),
       inboxPath: '/srv/xpin/data/inbox',
@@ -104,7 +122,7 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
   });
 
   it('explains where to drop audio when nothing has been received yet', () => {
-    const html = renderTimelinePage({ days: [], timeline: undefined, inboxPath: '/srv/xpin/data/inbox' });
+    const html = page({ days: [], timeline: undefined, inboxPath: '/srv/xpin/data/inbox' });
 
     expect(html).toContain('/srv/xpin/data/inbox');
     expect(html).toContain('还没有');
@@ -114,7 +132,7 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
   it('lets the browser fetch audio metadata up front, so the first click can seek and play', () => {
     // Checked in a real browser: with preload="none" the element stays at readyState 0 and the
     // loadedmetadata handler never fires, so clicking a line only marked it without playing.
-    const html = renderTimelinePage({
+    const html = page({
       days,
       timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]),
       inboxPath: '/srv/xpin/data/inbox',
@@ -124,15 +142,53 @@ describe('timeline page (docs/04 §8.1, design/DESIGN.md tokens)', () => {
   });
 
   it('uses the paper and ink tokens from the design system', () => {
-    const html = renderTimelinePage({
+    const html = page({
       days,
       timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]),
       inboxPath: '/srv/xpin/data/inbox',
     });
 
-    expect(html).toContain('--paper: oklch(0.975 0.012 85)');
-    expect(html).toContain('--ink: oklch(0.22 0.03 270)');
-    expect(html).toContain("'Noto Serif SC','Songti SC',serif");
-    expect(html).toContain('--radius-card: 20px');
+    expect(html).toContain('--paper:oklch(0.975 0.012 85)');
+    expect(html).toContain('--ink:oklch(0.22 0.03 270)');
+    expect(html).toContain("'Noto Serif SC','Songti SC','Source Serif 4',serif");
+    expect(html).toContain('--radius-card:20px');
+  });
+});
+
+describe('timeline page through the shared shell (v0.1.7)', () => {
+  it('renders inside the shell: theme variables, cover banner, switcher and motion', () => {
+    const html = page({
+      theme: pickTheme(manifest, 'yukiyo'),
+      timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]),
+    });
+
+    expect(html).toContain('--paper:oklch(0.98 0.006 260)');
+    expect(html).toContain('--accent:oklch(0.55 0.09 255)');
+    expect(html).toContain('<img class="cover" src="/themes/yukiyo/cover.webp" alt="">');
+    expect(html).toContain('<h1>时间轴</h1>');
+    expect(html).toContain('<title>时间轴 · 2026-12-29</title>');
+    expect(html).toContain('class="themes"');
+    expect(html.match(/class="theme"/g)).toHaveLength(3);
+    expect(html).toContain('@media (prefers-reduced-motion:reduce)');
+  });
+
+  it('marks the timeline in the top bar and links the inbox of the day on screen', () => {
+    const html = page({ timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]) });
+
+    expect(html).toContain('<a class="pill" href="/" aria-current="page">时间轴</a>');
+    expect(html).toContain('<a class="pill" href="/inbox/2026-12-29">收件箱</a>');
+  });
+
+  it('offers no inbox entry while no day is on screen, and keeps the switcher on this page', () => {
+    const html = page({ theme: pickTheme(manifest, 'shinkai') });
+
+    expect(html).not.toContain('>收件箱<');
+    expect(html).toContain('href="/theme/shinkai?next=%2F"');
+  });
+
+  it('brings the day summary under the banner title', () => {
+    const html = page({ timeline: timeline([utterance('u0', at(10, 0, 0), 0, '一句话')]) });
+
+    expect(html).toContain('<p class="band-sub">2026-12-29 · 已录 2 分 · 1 句 · 缺口 0 秒</p>');
   });
 });

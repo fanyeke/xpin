@@ -58,6 +58,7 @@ function render(over: Partial<Parameters<typeof renderInboxPage>[0]> = {}): stri
     cards: [card()],
     days: [{ day: DAY, segmentCount: 3, utteranceCount: 40, recordedMs: 600_000 }],
     theme: pickTheme(manifest, undefined),
+    themes: manifest.themes,
     filter: 'all',
     ...over,
   });
@@ -228,5 +229,39 @@ describe('inbox page cost subtotal and async generate (v0.1.6)', () => {
     const html = render({ runs: [] });
     expect(html).not.toContain('class="cost"');
     expect(html).not.toContain('tokens');
+  });
+});
+
+describe('inbox page through the shared shell (v0.1.7)', () => {
+  const manifest = loadThemes(DESIGN_DIR);
+
+  it('renders inside the shell: theme variables, cover banner, switcher and motion', () => {
+    const html = render({ theme: pickTheme(manifest, 'shinkai') });
+
+    expect(html).toContain('--paper:oklch(0.97 0.01 200)');
+    expect(html).toContain('--accent:oklch(0.58 0.10 195)');
+    expect(html).toContain('--on-cover:oklch(0.97 0.01 200)');
+    expect(html).toContain('<img class="cover" src="/themes/shinkai/cover.webp" alt="">');
+    expect(html).toContain('<h1>12 月 29 日的收件箱</h1>');
+    expect(html.match(/class="theme"/g)).toHaveLength(3);
+    expect(html).toContain('aria-current="true"><i style="background:oklch(0.58 0.10 195)"></i><span>深海车站</span>');
+    expect(html).toContain('@media (prefers-reduced-motion:reduce)');
+  });
+
+  it('marks the inbox in the top bar and keeps the filter when the theme is switched', () => {
+    const html = render({ filter: 'feedback', cards: [card({ feedback: 'useful' })] });
+
+    expect(html).toContain('<a class="pill" href="/">时间轴</a>');
+    expect(html).toContain('<a class="pill" href="/inbox/2026-12-29" aria-current="page">收件箱</a>');
+    expect(html).toContain('href="/theme/shinkai?next=%2Finbox%2F2026-12-29%3Ffilter%3Dfeedback"');
+  });
+
+  it('keeps the count and filter chips out of the banner, under it with the day switcher', () => {
+    const html = render();
+    const band = html.slice(html.indexOf('<header class="band">'), html.indexOf('</header>'));
+    expect(band).not.toContain('已反馈');
+    expect(html).toContain('class="filters"');
+    expect(html).toContain('1 张');
+    expect(html).toContain('全部');
   });
 });

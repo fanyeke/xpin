@@ -6,6 +6,7 @@
 
 import type { DaySummary } from '../db.ts';
 import type { CardFeedback, CardRecord, RunRecord } from '../types.ts';
+import { renderPage } from './shell.ts';
 import type { Theme } from './theme.ts';
 
 export type InboxFilter = 'all' | 'feedback';
@@ -15,6 +16,8 @@ export type InboxPageInput = {
   cards: CardRecord[];
   days: DaySummary[];
   theme: Theme;
+  /** Every pack in the manifest; the switcher in the shell shows one dot per pack. */
+  themes: Theme[];
   filter: InboxFilter;
   /** The runs of this day; the page shows their token and time subtotal at the bottom. */
   runs?: RunRecord[];
@@ -146,20 +149,9 @@ function renderDays(days: DaySummary[], current: string): string {
 }
 
 const STYLES = `
-:root{
-  --card:oklch(0.99 0.004 85);--nav-line:oklch(1 0 0/.4);
-  --shadow-card:0 8px 24px oklch(0.3 0.05 262/.1);--scrim:oklch(0.1 0.02 270/.5);--scrim-text:oklch(0.1 0.02 270/.6);
-  --serif:'Noto Serif SC','Songti SC','Source Serif 4',serif;--sans:'PingFang SC','Noto Sans SC',system-ui,sans-serif;--mono:'JetBrains Mono','SF Mono',ui-monospace,monospace;
-}
-*{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:0.9375rem;line-height:1.6;-webkit-font-smoothing:antialiased}
-.band{height:170px;position:relative;overflow:hidden}
-.band img.cover{width:100%;height:100%;object-fit:cover;object-position:50% 0%;display:block;background:var(--paper2)}
-.band::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,var(--scrim),transparent 30%,transparent 55%,var(--paper) 92%)}
-.band h2{position:absolute;left:32px;top:22px;margin:0;font:600 1.6rem var(--serif);color:var(--onCover);text-shadow:0 2px 18px var(--scrim-text)}
-.band .nav{position:absolute;right:32px;top:26px;display:flex;gap:6px}
-.band .nav a,.band .nav span{padding:4px 10px;border-radius:999px;font:500 0.72rem var(--mono);color:var(--ink);background:color-mix(in oklch,var(--paper) 60%,transparent);backdrop-filter:blur(12px);border:1px solid var(--nav-line);text-decoration:none}
-.band .nav .on{background:var(--accent);color:var(--paper);border-color:var(--accent)}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:16px 32px 0}
+.filters .chip{padding:4px 12px;border-radius:999px;font:500 0.72rem var(--mono);color:var(--muted);background:var(--paper2);text-decoration:none}
+.filters .chip[aria-current='page']{background:var(--accent);color:var(--paper)}
 .days{display:flex;gap:8px;flex-wrap:wrap;padding:16px 32px 0}
 .day{padding:4px 14px;border-radius:999px;background:var(--paper2);color:var(--muted);font-family:var(--mono);font-size:0.74rem;text-decoration:none}
 .day[aria-current='page']{background:var(--accent);color:var(--paper)}
@@ -198,8 +190,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);f
 .q{font-family:var(--serif);font-size:1.3rem;line-height:1.5;font-weight:600}
 .mini{height:34px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);font:600 0.8rem var(--sans);cursor:pointer;color:var(--ink);align-self:flex-start}
 @media (max-width:760px){
-  .band h2{left:18px;font-size:1.25rem}
-  .band .nav{right:18px}
+  .filters{padding:12px 18px 0}
   .days{padding:12px 18px 0}
   .grid-cards{columns:1;padding:14px 18px 24px}
 }
@@ -316,52 +307,38 @@ const SCRIPT = `
 })();
 `;
 
-function themeStyle(theme: Theme): string {
-  return `:root{--paper:${theme.paper};--paper2:${theme.paper2};--ink:${theme.ink};--muted:${theme.muted};--line:${theme.line};--accent:${theme.accent};--accent2:${theme.accent2};--accent3:${theme.accent3};--onCover:${theme.onCover};--glow:${theme.glow}}`;
-}
-
-/** Server rendered inbox page (docs/04 §8.2). */
+/** Server rendered inbox page (docs/04 §8.2) rendered through the shared page shell. */
 export function renderInboxPage(input: InboxPageInput): string {
-  const { day, theme, days } = input;
+  const { day, theme, themes, days } = input;
   const noted = input.cards.filter((card) => card.feedback !== null).length;
   const shown = input.filter === 'feedback' ? input.cards.filter((card) => card.feedback !== null) : input.cards;
-  const query = (filter: InboxFilter): string => {
-    const params = new URLSearchParams();
-    if (filter !== 'all') params.set('filter', filter);
-    if (theme.id !== 'hoshizora') params.set('theme', theme.id);
-    const suffix = params.toString();
-    return suffix === '' ? '' : `?${suffix}`;
-  };
+  // The theme travels in the xpin_theme cookie, so the filter is all a link has to carry.
+  const query = (filter: InboxFilter): string => (filter === 'all' ? '' : `?filter=${filter}`);
 
-  const body =
+  const cards =
     shown.length === 0
       ? input.cards.length === 0
         ? `<section class="empty"><h3>这一天还没有卡片</h3><p>点一下，模型会读这天的转写，抽出事件，写成卡片。</p><button class="mini" type="button" data-generate="/v1/inbox/${encodeURIComponent(day)}/generate">生成这一天的卡片</button></section>`
         : '<section class="empty"><h3>还没有打过分</h3><p>换回「全部」看这一天的所有卡片。</p></section>'
       : shown.map(renderCard).join('\n');
 
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(dayTitle(day))}</title>
-<style>${themeStyle(theme)}${STYLES}</style>
-</head>
-<body>
-<div class="band">
-  <img class="cover" src="/themes/${escapeHtml(theme.cover)}" alt="">
-  <h2>${escapeHtml(dayTitle(day))}</h2>
-  <div class="nav"><span class="on">${input.cards.length} 张</span><a href="/inbox/${encodeURIComponent(day)}${query('all')}"${input.filter === 'all' ? ' class="on"' : ''}>全部</a><a href="/inbox/${encodeURIComponent(day)}${query('feedback')}"${input.filter === 'feedback' ? ' class="on"' : ''}>已反馈 ${noted}</a></div>
-</div>
+  const chips = `<div class="filters"><span class="chip">${input.cards.length} 张</span><a class="chip" href="/inbox/${encodeURIComponent(day)}${query('all')}"${input.filter === 'all' ? ' aria-current="page"' : ''}>全部</a><a class="chip" href="/inbox/${encodeURIComponent(day)}${query('feedback')}"${input.filter === 'feedback' ? ' aria-current="page"' : ''}>已反馈 ${noted}</a></div>`;
+
+  return renderPage({
+    title: dayTitle(day),
+    theme,
+    themes,
+    activeNav: 'inbox',
+    inboxHref: `/inbox/${encodeURIComponent(day)}`,
+    selfPath: `/inbox/${encodeURIComponent(day)}${query(input.filter)}`,
+    styles: STYLES,
+    body: `${chips}
 ${renderDays(days, day)}
 <div class="grid-cards">
-${body}
+${cards}
 </div>
 ${renderCost(input.runs)}
-<audio id="player" preload="metadata"></audio>
-<script>${SCRIPT}</script>
-</body>
-</html>
-`;
+<audio id="player" preload="metadata"></audio>`,
+    script: SCRIPT,
+  });
 }
