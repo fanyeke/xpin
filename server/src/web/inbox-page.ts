@@ -151,7 +151,7 @@ function renderDays(days: DaySummary[], current: string): string {
 const STYLES = `
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:16px 32px 0}
 .filters .chip{padding:4px 12px;border-radius:999px;font:500 0.72rem var(--mono);color:var(--muted);background:var(--paper2);text-decoration:none}
-.filters .chip.on{background:var(--accent);color:var(--paper)}
+.filters .chip[aria-current='page']{background:var(--accent);color:var(--paper)}
 .days{display:flex;gap:8px;flex-wrap:wrap;padding:16px 32px 0}
 .day{padding:4px 14px;border-radius:999px;background:var(--paper2);color:var(--muted);font-family:var(--mono);font-size:0.74rem;text-decoration:none}
 .day[aria-current='page']{background:var(--accent);color:var(--paper)}
@@ -322,7 +322,7 @@ export function renderInboxPage(input: InboxPageInput): string {
         : '<section class="empty"><h3>还没有打过分</h3><p>换回「全部」看这一天的所有卡片。</p></section>'
       : shown.map(renderCard).join('\n');
 
-  const chips = `<div class="filters"><span class="chip on">${input.cards.length} 张</span><a class="chip" href="/inbox/${encodeURIComponent(day)}${query('all')}"${input.filter === 'all' ? ' aria-current="page"' : ''}>全部</a><a class="chip" href="/inbox/${encodeURIComponent(day)}${query('feedback')}"${input.filter === 'feedback' ? ' aria-current="page"' : ''}>已反馈 ${noted}</a></div>`;
+  const chips = `<div class="filters"><span class="chip">${input.cards.length} 张</span><a class="chip" href="/inbox/${encodeURIComponent(day)}${query('all')}"${input.filter === 'all' ? ' aria-current="page"' : ''}>全部</a><a class="chip" href="/inbox/${encodeURIComponent(day)}${query('feedback')}"${input.filter === 'feedback' ? ' aria-current="page"' : ''}>已反馈 ${noted}</a></div>`;
 
   return renderPage({
     title: dayTitle(day),
