@@ -1,6 +1,12 @@
 import type {TurboModule} from 'react-native';
 import {TurboModuleRegistry} from 'react-native';
 
+export type NativeGapPayload = {
+  startedAtMs: number;
+  endedAtMs: number;
+  reason: string;
+};
+
 export type NativeStatusPayload = {
   state: string;
   pauseReason: string;
@@ -8,6 +14,8 @@ export type NativeStatusPayload = {
   pendingUploads: number;
   uploadedCount: number;
   batteryPct: number;
+  needsPairing: boolean;
+  recentGaps: Array<NativeGapPayload>;
 };
 
 export type NativePermissionsPayload = {
@@ -21,6 +29,15 @@ export type NativeSettingsPayload = {
   serverUrl: string;
   token: string;
   deviceId: string;
+  vadEnabled: boolean;
+  cleanupAfterHours: number;
+  paired: boolean;
+};
+
+export type NativePairPayload = {
+  ok: boolean;
+  serverVersion: string;
+  message: string;
 };
 
 export interface Spec extends TurboModule {
@@ -31,6 +48,10 @@ export interface Spec extends TurboModule {
   openBatteryOptimizationSettings(): Promise<boolean>;
   getSettings(): Promise<NativeSettingsPayload>;
   saveSettings(serverUrl: string, token: string): Promise<void>;
+  pair(code: string): Promise<NativePairPayload>;
+  unpair(): Promise<void>;
+  testConnection(serverUrl: string): Promise<NativePairPayload>;
+  setVadEnabled(enabled: boolean): Promise<void>;
   start(): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;

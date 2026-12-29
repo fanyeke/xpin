@@ -27,6 +27,13 @@ class QueueUploader(
     unauthorized = false
   }
 
+  /** Another request (the status check) came back 401: stop uploading until the phone re-pairs. */
+  fun markUnauthorizedByServer() {
+    if (unauthorized) return
+    unauthorized = true
+    onUnauthorized()
+  }
+
   fun processDue(): Int {
     if (unauthorized) return 0
     var delivered = 0

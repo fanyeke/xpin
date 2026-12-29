@@ -18,6 +18,7 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import java.util.concurrent.Executors
 
 /**
  * Thin React Native adapter: exposes status, controls, permissions and settings. All recording,
@@ -35,8 +36,10 @@ class XpinRecordingModule(
     private const val TAG = "XpinRecorder"
   }
 
-  private val settings = RecorderSettings(SharedPrefsKeyValueStore(reactContext))
+  private val settings =
+    RecorderSettings(SharedPrefsKeyValueStore(reactContext), cipher = KeystoreCipher())
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val ioExecutor = Executors.newSingleThreadExecutor()
   private var pendingPermissionPromise: Promise? = null
 
   private val statusListener: (RecorderStatus) -> Unit = { status ->
@@ -63,6 +66,7 @@ class XpinRecordingModule(
 
   override fun invalidate() {
     RecorderRuntime.removeListener(statusListener)
+    ioExecutor.shutdownNow()
     super.invalidate()
   }
 
@@ -120,6 +124,9 @@ class XpinRecordingModule(
       putString("serverUrl", settings.serverUrl())
       putString("token", settings.token())
       putString("deviceId", settings.deviceId())
+      putBoolean("vadEnabled", settings.vadEnabled())
+      putInt("cleanupAfterHours", settings.cleanupAfterHours())
+      putBoolean("paired", settings.isPaired())
     }
     promise.resolve(map)
   }
@@ -127,11 +134,74 @@ class XpinRecordingModule(
   override fun saveSettings(serverUrl: String, token: String, promise: Promise) {
     settings.setServerUrl(serverUrl)
     settings.setToken(token)
+    notifyServiceConfigChanged()
+    promise.resolve(null)
+  }
+
+  /** `POST /v1/pair` with the 6 digit code shown on the computer; stores the token on success. */
+  override fun pair(code: String, promise: Promise) {
+    ioExecutor.execute {
+      val result = PairingClient({ settings.serverUrl() }).pair(code)
+      val payload = when (result) {
+        is PairingResult.Paired -> {
+          settings.setPaired(settings.serverUrl(), result.token)
+          notifyServiceConfigChanged()
+          pairPayload(true, result.serverVersion, "已配对：电脑端 ${result.serverVersion}")
+        }
+        PairingResult.InvalidCode ->
+          pairPayload(false, "", "配对码不对或已过期，电脑端 /pair 页可重新生成")
+        PairingResult.ServerError ->
+          pairPayload(false, "", "电脑端没有返回 token，检查电脑端版本是否支持配对")
+        PairingResult.Unreachable -> pairPayload(false, "", "连接不上电脑，检查地址和局域网")
+        PairingResult.NotConfigured -> pairPayload(false, "", "还没有填电脑地址")
+      }
+      promise.resolve(payload)
+    }
+  }
+
+  override fun unpair(promise: Promise) {
+    settings.unpair()
+    notifyServiceConfigChanged()
+    promise.resolve(null)
+  }
+
+  /** Asks the computer at [serverUrl] whether it answers; never stores anything. */
+  override fun testConnection(serverUrl: String, promise: Promise) {
+    ioExecutor.execute {
+      val day = TimeFormats.dayKey(System.currentTimeMillis())
+      val client = StatusClient({ serverUrl }, { settings.token() })
+      val payload = when (client.fetch(day)) {
+        is StatusResult.Loaded -> pairPayload(true, "", "已连通，电脑端有这台手机的分段")
+        StatusResult.Unauthorized -> pairPayload(true, "", "已连到电脑，但还没有配对（token 无效）")
+        StatusResult.Unreachable -> pairPayload(false, "", "连接不上这个地址")
+        StatusResult.NotConfigured -> pairPayload(false, "", "地址不合法")
+        StatusResult.BadResponse -> pairPayload(false, "", "电脑端回的内容不对，确认地址")
+      }
+      promise.resolve(payload)
+    }
+  }
+
+  override fun setVadEnabled(enabled: Boolean, promise: Promise) {
+    settings.setVadEnabled(enabled)
     val state = RecorderRuntime.status().state
     if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) {
       sendServiceAction(RecorderService.ACTION_CONFIG_CHANGED)
     }
     promise.resolve(null)
+  }
+
+  private fun pairPayload(ok: Boolean, serverVersion: String, message: String) =
+    Arguments.createMap().apply {
+      putBoolean("ok", ok)
+      putString("serverVersion", serverVersion)
+      putString("message", message)
+    }
+
+  private fun notifyServiceConfigChanged() {
+    val state = RecorderRuntime.status().state
+    if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) {
+      sendServiceAction(RecorderService.ACTION_CONFIG_CHANGED)
+    }
   }
 
   override fun start(promise: Promise) {
@@ -246,6 +316,18 @@ class XpinRecordingModule(
     putInt("pendingUploads", status.pendingUploads)
     putInt("uploadedCount", status.uploadedCount)
     putInt("batteryPct", batteryPct() ?: -1)
+    putBoolean("needsPairing", status.needsPairing)
+    val gaps = Arguments.createArray()
+    for (gap in status.recentGaps) {
+      gaps.pushMap(
+        Arguments.createMap().apply {
+          putDouble("startedAtMs", gap.startedAtMs.toDouble())
+          putDouble("endedAtMs", gap.endedAtMs.toDouble())
+          putString("reason", gap.reason.wire)
+        },
+      )
+    }
+    putArray("recentGaps", gaps)
   }
 
   private fun stateWire(state: RecorderState): String = when (state) {

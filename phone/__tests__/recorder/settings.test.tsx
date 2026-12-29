@@ -15,6 +15,9 @@ describe('设置页', () => {
         serverUrl: 'http://10.0.2.2:8790',
         token: 'token-a',
         deviceId: 'dev-1',
+        vadEnabled: true,
+        cleanupAfterHours: 24,
+        paired: true,
       },
     });
 
@@ -42,7 +45,14 @@ describe('设置页', () => {
 
   test('未配置服务器时首页提示只本地分段', async () => {
     const bridge = makeFakeBridge({
-      settings: {serverUrl: '', token: '', deviceId: 'dev-1'},
+      settings: {
+        serverUrl: '',
+        token: '',
+        deviceId: 'dev-1',
+        vadEnabled: true,
+        cleanupAfterHours: 24,
+        paired: false,
+      },
     });
 
     await render(<RecorderApp bridge={bridge} />);

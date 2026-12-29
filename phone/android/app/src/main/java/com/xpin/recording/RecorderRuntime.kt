@@ -20,13 +20,17 @@ object RecorderRuntime {
     if (current != null) return
     val app = context.applicationContext
     val store = SegmentStore(File(app.filesDir, "segments"))
-    val stats = RecorderStats(SharedPrefsKeyValueStore(app))
+    val kv = SharedPrefsKeyValueStore(app)
+    val stats = RecorderStats(kv)
+    val settings = RecorderSettings(kv, cipher = KeystoreCipher())
     current = RecorderStatus(
       state = RecorderState.IDLE,
       pauseReason = null,
       todayRecordedMs = stats.todayRecordedMs(System.currentTimeMillis()),
       pendingUploads = store.pendingCount(),
       uploadedCount = store.uploadedCount(),
+      needsPairing = !settings.isPaired(),
+      recentGaps = GapLog(kv).recent(5),
     )
   }
 

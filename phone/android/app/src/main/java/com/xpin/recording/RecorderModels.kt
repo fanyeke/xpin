@@ -34,6 +34,10 @@ data class RecorderStatus(
   val todayRecordedMs: Long = 0L,
   val pendingUploads: Int = 0,
   val uploadedCount: Int = 0,
+  /** The computer rejected the token (or none is stored): the phone has to pair again. */
+  val needsPairing: Boolean = false,
+  /** Newest first, at most five: pause, call, focus-loss, app-killed and silent gaps. */
+  val recentGaps: List<GapRecord> = emptyList(),
 )
 
 /** A segment still waiting for upload, as read back from disk. */
