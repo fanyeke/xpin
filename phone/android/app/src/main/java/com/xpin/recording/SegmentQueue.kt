@@ -99,6 +99,13 @@ class SegmentQueue(private val db: SqlDatabase) {
 
   fun pendingCount(): Int = count("WHERE status <> ?", listOf(QueueStatus.DONE.wire))
 
+  /** Earliest `next_attempt_at_ms` among pending rows, or null when no row is waiting. */
+  fun nextPendingAtMs(): Long? =
+    db.query(
+      "SELECT MIN(next_attempt_at_ms) FROM segments WHERE status = ?",
+      listOf(QueueStatus.PENDING.wire),
+    ).firstOrNull()?.get(0)?.let { (it as? Number)?.toLong() }
+
   fun failedEntries(): List<QueueEntry> =
     db.query(
       "$SELECT WHERE status = ? ORDER BY started_at_ms, segment_id",
@@ -146,6 +153,13 @@ class SegmentQueue(private val db: SqlDatabase) {
       listOf(QueueStatus.FAILED.wire, error, segmentId),
     )
   }
+
+  /** Rows left `uploading` by a killed process go back to `pending` for the next run. */
+  fun resetStaleUploads(): Int =
+    db.update(
+      "UPDATE segments SET status = ? WHERE status = ?",
+      listOf(QueueStatus.PENDING.wire, QueueStatus.UPLOADING.wire),
+    )
 
   fun requeue(segmentId: String) {
     db.update(

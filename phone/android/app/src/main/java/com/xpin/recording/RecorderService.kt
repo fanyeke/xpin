@@ -39,6 +39,7 @@ class RecorderService : Service() {
   companion object {
     private const val TAG = "XpinRecorder"
     private const val SEGMENTS_DIR = "segments"
+    private const val QUEUE_DB = "queue.db"
     private const val CHANNEL_ID = "xpin_recorder"
     private const val NOTIFICATION_ID = 3301
     private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
@@ -54,7 +55,9 @@ class RecorderService : Service() {
   private lateinit var store: SegmentStore
   private lateinit var stats: RecorderStats
   private lateinit var config: RecorderConfig
-  private lateinit var queue: UploadQueue
+  private lateinit var queueDb: SqlDatabase
+  private lateinit var queue: SegmentQueue
+  private lateinit var queueUploader: QueueUploader
   private lateinit var audioManager: AudioManager
   private lateinit var notificationManager: NotificationManager
 
@@ -116,6 +119,7 @@ class RecorderService : Service() {
         try {
           store.finalizeSegment(info, settings.deviceId())
           stats.addRecordedMs(System.currentTimeMillis(), info.durationMs)
+          enqueueSegment(info)
         } catch (e: Exception) {
           Log.e(TAG, "finalize segment ${info.segmentId} failed", e)
         }
@@ -165,9 +169,13 @@ class RecorderService : Service() {
       tokenProvider = { settings.token() },
       client = client,
     )
-    queue = UploadQueue(store, uploader, UploadPolicy(), ThreadSleeper) {
+    queueDb = AndroidSqlDatabase(File(filesDir, QUEUE_DB))
+    queue = SegmentQueue(queueDb)
+    queueUploader = QueueUploader(queue, uploader, SystemWallClock) {
+      Log.w(TAG, "upload rejected the token: the phone needs to be paired again")
       mainHandler.post { refreshForegroundUi() }
     }
+    QueueRecovery.recover(queue, store)
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     createNotificationChannel()
@@ -201,6 +209,13 @@ class RecorderService : Service() {
     releaseWakeLock()
     uploadExecutor.shutdownNow()
     mainHandler.removeCallbacksAndMessages(null)
+    if (::queueDb.isInitialized) {
+      try {
+        queueDb.close()
+      } catch (e: Exception) {
+        Log.w(TAG, "closing the queue database failed", e)
+      }
+    }
     super.onDestroy()
   }
 
@@ -285,8 +300,29 @@ class RecorderService : Service() {
       finishIfNotForeground()
       return
     }
-    queue.forgetAbandoned()
+    queueUploader.clearUnauthorized()
     scheduleUpload()
+  }
+
+  /** Adds a freshly closed segment to the durable queue; the upload thread drains it later. */
+  private fun enqueueSegment(info: SegmentInfo) {
+    queue.enqueue(
+      QueueEntry(
+        segmentId = info.segmentId,
+        deviceId = settings.deviceId(),
+        wavPath = store.wavFile(info.segmentId).absolutePath,
+        startedAtMs = info.startedAtMs,
+        durationMs = info.durationMs,
+        prevGapMs = info.prevGapMs,
+        interruptionBefore = info.interruptionBefore.wire,
+        trigger = "continuous",
+        status = QueueStatus.PENDING,
+        attempts = 0,
+        nextAttemptAtMs = 0L,
+        lastError = null,
+        uploadedAtMs = null,
+      ),
+    )
   }
 
   private fun finishIfNotForeground() {
@@ -477,16 +513,27 @@ class RecorderService : Service() {
       synchronized(uploadLock) {
         if (!uploadRequested) {
           uploadQueued = false
+          queueUploader.let { worker ->
+            val nextAt = worker.nextDueAtMs()
+            if (!worker.unauthorized && nextAt != null) {
+              val waitMs = (nextAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
+              mainHandler.postDelayed({ scheduleUpload() }, waitMs)
+            }
+          }
           return
         }
         uploadRequested = false
       }
       try {
-        queue.processPending()
+        queueUploader.processDue()
       } catch (e: Exception) {
         Log.e(TAG, "upload loop failed", e)
       }
       mainHandler.post { refreshForegroundUi() }
+      if (queueUploader.unauthorized) {
+        synchronized(uploadLock) { uploadQueued = false }
+        return
+      }
     }
   }
 
@@ -498,7 +545,7 @@ class RecorderService : Service() {
       state = current?.state ?: RecorderState.IDLE,
       pauseReason = current?.pauseReason,
       todayRecordedMs = stats.todayRecordedMs(now) + openMs,
-      pendingUploads = store.pendingCount(),
+      pendingUploads = queue.pendingCount(),
       uploadedCount = store.uploadedCount(),
     )
   }
