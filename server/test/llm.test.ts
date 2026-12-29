@@ -170,6 +170,45 @@ describe('OpenAI compatible client (docs/04 §7.x.2 two-call pipeline)', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it('times out a body that stalls after the headers have arrived', async () => {
+    const encoder = new TextEncoder();
+    let aborted = false;
+    const fetchImpl = ((_url: string | URL | Request, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true;
+      });
+      // Headers arrive at once and the body sends half a reply, then stops: a gateway that dies
+      // mid-answer. The per-attempt deadline has to cover this read too.
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"id":"chatcmpl-1","choices":[{"message":'));
+        },
+      });
+      return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } }));
+    }) as typeof fetch;
+    const { client: llm, delays } = client(fetchImpl, { timeoutMs: 200 });
+
+    const started = Date.now();
+    const settled = await Promise.race([
+      llm({ messages: [{ role: 'user', content: 'x' }] }).then(
+        () => 'resolved' as const,
+        (e: unknown) => e,
+      ),
+      new Promise<'pending'>((resolve) => {
+        setTimeout(() => resolve('pending'), 3000);
+      }),
+    ]);
+
+    expect(settled).not.toBe('pending');
+    const error = settled as LlmError;
+    expect(error).toBeInstanceOf(LlmError);
+    expect(error.message).toMatch(/timed out/);
+    expect(error.attempts).toBe(1);
+    expect(delays).toEqual([]);
+    expect(aborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it('fails loudly when the provider returns no message content', async () => {
     const { fetch } = stubFetch([() => jsonResponse({ choices: [] })]);
     const { client: llm } = client(fetch);

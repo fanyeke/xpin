@@ -29,7 +29,7 @@ export type LlmClientOptions = {
   baseUrl: string;
   apiKey: string;
   model: string;
-  /** Per-attempt deadline. Default 60 s. */
+  /** Per-attempt deadline, headers and body together. Default 180 s. */
   timeoutMs?: number;
   /** Retries after the first attempt. Default 3. */
   maxRetries?: number;
@@ -115,13 +115,18 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
 
   const once = async (request: LlmRequest, attempt: number): Promise<LlmResponse> => {
     const controller = new AbortController();
+    const timedOut = (): LlmError => new LlmError(`llm request timed out after ${timeoutMs} ms`, undefined, attempt);
     let timer: NodeJS.Timeout | undefined;
+    // One deadline covers the whole attempt: the wait for the headers and the body read after them.
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new LlmError(`llm request timed out after ${timeoutMs} ms`, undefined, attempt));
+        reject(timedOut());
       }, timeoutMs);
     });
+    // Read through the races below; a timeout that fires after an earlier failure must not surface
+    // as an unhandled rejection.
+    deadline.catch(() => {});
 
     const body: Record<string, unknown> = {
       model: request.model ?? options.model,
@@ -131,9 +136,8 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
     if (request.temperature !== undefined) body.temperature = request.temperature;
     if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
 
-    let response: Response;
     try {
-      response = await Promise.race([
+      const response = await Promise.race([
         fetchImpl(endpoint, {
           method: 'POST',
           headers: {
@@ -145,38 +149,43 @@ export function createLlmClient(options: LlmClientOptions): LlmClient {
         }),
         deadline,
       ]);
+
+      // The body is subject to the same deadline: a gateway that sends the headers and then stalls
+      // used to keep the attempt pending for ever, and with it the whole run.
+      const raw = await Promise.race([response.text().catch(() => ''), deadline]);
+      // Our own abort makes the body read reject into that empty string; report the deadline.
+      if (controller.signal.aborted) throw timedOut();
+
+      if (!response.ok) {
+        const excerpt = redact(raw).slice(0, MAX_BODY_EXCERPT);
+        throw new LlmError(
+          `llm http ${response.status}: ${excerpt}`,
+          response.status,
+          attempt,
+          retryable(response.status),
+          retryAfterMs(response.headers.get('retry-after')),
+        );
+      }
+
+      let payload: Payload;
+      try {
+        payload = JSON.parse(raw) as Payload;
+      } catch {
+        throw new LlmError(`llm returned a non-json body: ${redact(raw).slice(0, 80)}`, response.status, attempt);
+      }
+
+      const content = payload.choices?.[0]?.message?.content;
+      if (typeof content !== 'string') throw new LlmError('llm returned a malformed completion (no message content)', response.status, attempt);
+
+      return {
+        text: content,
+        model: typeof payload.model === 'string' ? payload.model : (request.model ?? options.model),
+        usage: readUsage(payload),
+        attempts: attempt,
+      };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
-
-    const raw = await response.text().catch(() => '');
-    if (!response.ok) {
-      const excerpt = redact(raw).slice(0, MAX_BODY_EXCERPT);
-      throw new LlmError(
-        `llm http ${response.status}: ${excerpt}`,
-        response.status,
-        attempt,
-        retryable(response.status),
-        retryAfterMs(response.headers.get('retry-after')),
-      );
-    }
-
-    let payload: Payload;
-    try {
-      payload = JSON.parse(raw) as Payload;
-    } catch {
-      throw new LlmError(`llm returned a non-json body: ${redact(raw).slice(0, 80)}`, response.status, attempt);
-    }
-
-    const content = payload.choices?.[0]?.message?.content;
-    if (typeof content !== 'string') throw new LlmError('llm returned a malformed completion (no message content)', response.status, attempt);
-
-    return {
-      text: content,
-      model: typeof payload.model === 'string' ? payload.model : (request.model ?? options.model),
-      usage: readUsage(payload),
-      attempts: attempt,
-    };
   };
 
   return async (request) => {
