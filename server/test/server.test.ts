@@ -200,6 +200,15 @@ describe('HTTP API (docs/04 §4 接口一览)', () => {
     expect(db.listDaySegments(DAY).map((s) => s.id)).toEqual(['inbox-talk-1111aaaa']);
   });
 
+  it('renders the timeline page at the root with the stored transcript', async () => {
+    const response = await fetch(`${server.url}/`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/html; charset=utf-8');
+    const html = await response.text();
+    expect(html).toContain('今天早上8点半起床,');
+    expect(html).toContain('data-segment="inbox-talk-1111aaaa"');
+  });
+
   it('answers 404 with a JSON body for an unknown route', async () => {
     const response = await fetch(`${server.url}/v1/nope`);
     expect(response.status).toBe(404);
