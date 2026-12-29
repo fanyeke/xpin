@@ -14,8 +14,18 @@ export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 
-# Own port: other checkouts on this Mac run their own smoke on 8790 at the same time.
-PORT="${XPIN_MOCK_PORT:-8791}"
+# Own port, picked fresh: another checkout on this Mac runs its own smoke at the same time and a
+# fixed port means one of the two mocks dies with EADDRINUSE.
+pick_port() {
+  for candidate in $(seq 8791 8799); do
+    if ! lsof -i ":${candidate}" >/dev/null 2>&1; then
+      echo "${candidate}"
+      return
+    fi
+  done
+  echo 8799
+}
+PORT="${XPIN_MOCK_PORT:-$(pick_port)}"
 # The app under test is a release build with the JS bundle baked in: dev builds load their bundle
 # from a metro server on the device's localhost:8081, and `adb reverse` on that port is shared with
 # every other checkout running a smoke at the same time (a parallel branch would feed its own JS).
@@ -30,6 +40,7 @@ DECK_SHOT="/tmp/xpin-inbox-deck.png"
 LIST_SHOT="/tmp/xpin-inbox-list.png"
 THEME_SHOT="/tmp/xpin-inbox-theme.png"
 SERVER_URL="http://10.0.2.2:${PORT}"
+APK=""
 fail=0
 
 log() { printf '\n== %s\n' "$*"; }
@@ -164,8 +175,11 @@ ensure_device() {
     [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
     sleep 2
   done
+  if ! adb shell pm list packages 2>/dev/null | grep -q com.xpin; then
+    adb install -r "$APK" >/dev/null 2>&1
+  fi
   adb shell am start -n com.xpin/.MainActivity >/dev/null 2>&1
-  sleep 10
+  sleep 14
 }
 
 new_pair_code() {
