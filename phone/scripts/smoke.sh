@@ -180,7 +180,11 @@ last_put() {
 }
 
 segment_file_count() {
-  adb shell ls /data/data/com.xpin/files/segments 2>/dev/null | grep -c '\.wav$' || true
+  adb shell run-as com.xpin ls files/segments 2>/dev/null | tr -d '\r' | grep -c '\.wav$' || true
+}
+
+app_prefs() {
+  adb shell run-as com.xpin cat shared_prefs/xpin_recorder.xml 2>/dev/null | tr -d '\r'
 }
 
 log "1/9 emulator"
@@ -251,8 +255,12 @@ adb shell input keyevent 4 # close the soft keyboard
 sleep 1
 ui_tap_text 保存
 sleep 2
-if adb shell cat /data/data/com.xpin/shared_prefs/xpin_recorder.xml | grep -q ">${SERVER_URL}<"; then
-  ok "settings saved: server_url=$SERVER_URL"
+for _ in $(seq 1 10); do
+  app_prefs | grep -q ">${SERVER_URL}<" && break
+  sleep 1
+done
+if app_prefs | grep -q ">${SERVER_URL}<"; then
+  ok "settings saved: server_url=$SERVER_URL token=$(app_prefs | grep -c '>smoke-token<') 项"
 else
   bad "settings were not persisted"
 fi
@@ -270,7 +278,7 @@ sleep $((SEGMENT_SEC * 3 + 15))
 puts=$(mock_put_count)
 if [ "$puts" -ge 2 ]; then ok "mock 收到 $puts 次 PUT 200"; else bad "mock PUT 次数不足: $puts"; fi
 echo "--- segments on device ---"
-adb shell ls -l /data/data/com.xpin/files/segments | sed 's/^/  /'
+adb shell run-as com.xpin ls -l files/segments | tr -d '\r' | sed 's/^/  /'
 echo "--- last PUT received by mock ---"
 last_put | cut -c1-400
 echo "--- notification text ---"
@@ -354,7 +362,7 @@ echo "screenshot=$SCREENSHOT"
 log "summary"
 echo "mock PUT 200 count: $(mock_put_count)"
 echo "segments on device:"
-adb shell ls /data/data/com.xpin/files/segments | sed 's/^/  /'
+adb shell run-as com.xpin ls files/segments | tr -d '\r' | sed 's/^/  /'
 echo "--- mock server log (headers redacted) ---"
 cat "$MOCK_LOG"
 if [ "$fail" -eq 0 ]; then echo "SMOKE: PASS"; else echo "SMOKE: FAIL"; fi
