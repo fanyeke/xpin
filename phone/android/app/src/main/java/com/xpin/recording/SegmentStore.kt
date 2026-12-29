@@ -71,6 +71,7 @@ class SegmentStore(val directory: File) {
     props.setProperty("durationMs", meta.durationMs.toString())
     meta.prevGapMs?.let { props.setProperty("prevGapMs", it.toString()) }
     props.setProperty("interruptionBefore", meta.interruptionBefore.wire)
+    props.setProperty("trigger", SegmentTrigger.of(meta.gated))
 
     directory.mkdirs()
     val target = metaFile(meta.segmentId)
@@ -101,11 +102,20 @@ class SegmentStore(val directory: File) {
       val durationMs = props.getProperty("durationMs")?.toLongOrNull() ?: return null
       val prevGapMs = props.getProperty("prevGapMs")?.toLongOrNull()
       val interruptionBefore = InterruptionBefore.fromWire(props.getProperty("interruptionBefore") ?: return null)
+      val trigger = SegmentTrigger.parse(props.getProperty("trigger"))
       val wav = wavFile(metaSegmentId)
       StoredSegment(
-        info = SegmentInfo(metaSegmentId, startedAtMs, durationMs, prevGapMs, interruptionBefore),
+        info = SegmentInfo(
+          metaSegmentId,
+          startedAtMs,
+          durationMs,
+          prevGapMs,
+          interruptionBefore,
+          gated = trigger == SegmentTrigger.VAD,
+        ),
         deviceId = metaDeviceId,
         wavFile = wav,
+        trigger = trigger,
       )
     } catch (e: IllegalArgumentException) {
       null

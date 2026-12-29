@@ -70,7 +70,6 @@ class RecorderService : Service() {
   private lateinit var keepAlive: KeepAliveCenter
 
   private var engine: RecorderEngine? = null
-  private var currentWriter: WavWriter? = null
   private var isForeground = false
 
   @Volatile
@@ -95,83 +94,7 @@ class RecorderService : Service() {
   private var connectivity: ConnectivityManager? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-  private val sink = object : SegmentSink {
-    override fun onSegmentStarted(info: SegmentInfo) {
-      // A segment opens on VAD speech (or on the first frame with VAD off): the self-check reads
-      // this to tell "nothing to write" from "speech but nothing written".
-      stats.markSpeechAt(System.currentTimeMillis())
-      try {
-        currentWriter = WavWriter(
-          store.tempFile(info.segmentId),
-          config.sampleRateHz,
-          config.channels,
-          config.bitsPerSample,
-        )
-      } catch (e: Exception) {
-        Log.e(TAG, "cannot open segment ${info.segmentId}", e)
-        currentWriter = null
-      }
-    }
-
-    override fun onAudio(bytes: ByteArray, offset: Int, length: Int) {
-      try {
-        currentWriter?.write(bytes, offset, length)
-      } catch (e: Exception) {
-        Log.e(TAG, "write audio failed", e)
-      }
-    }
-
-    override fun onSegmentClosed(info: SegmentInfo) {
-      val writer = currentWriter
-      currentWriter = null
-      var closedOk = false
-      if (writer != null) {
-        try {
-          writer.close()
-          closedOk = true
-        } catch (e: Exception) {
-          Log.e(TAG, "close wav failed for ${info.segmentId}", e)
-        }
-      }
-      val hasAudio = writer != null && writer.bytesWritten > 0L
-      if (closedOk && hasAudio) {
-        try {
-          store.finalizeSegment(info, settings.deviceId())
-          stats.addRecordedMs(System.currentTimeMillis(), info.durationMs)
-          enqueueSegment(info)
-        } catch (e: Exception) {
-          Log.e(TAG, "finalize segment ${info.segmentId} failed", e)
-        }
-        scheduleUpload()
-      } else {
-        store.tempFile(info.segmentId).delete()
-      }
-      mainHandler.post { refreshForegroundUi() }
-    }
-
-    /** A burst shorter than the VAD minimum: drop the file instead of queueing it. */
-    override fun onSegmentDiscarded(info: SegmentInfo) {
-      val writer = currentWriter
-      currentWriter = null
-      try {
-        writer?.close()
-      } catch (e: Exception) {
-        Log.w(TAG, "closing a discarded segment failed", e)
-      }
-      store.tempFile(info.segmentId).delete()
-      Log.d(TAG, "discarded ${info.durationMs} ms segment ${info.segmentId}")
-    }
-
-    override fun onGap(gap: GapRecord) {
-      gapLog.add(gap)
-      if (gap.reason == GapReason.FOCUS_LOSS) {
-        // A capture thread that died is the only source of a focus-loss gap: report it once the
-        // restart closed it, so the computer sees "未录：原因" (docs/04 3.5).
-        KeepAliveExecutor.execute { keepAlive.recordGap(gap, gap.startedAtMs) }
-      }
-      mainHandler.post { refreshForegroundUi() }
-    }
-  }
+  private lateinit var sink: SegmentRecorder
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     mainHandler.post { handleAudioFocusChange(focusChange) }
@@ -238,6 +161,18 @@ class RecorderService : Service() {
       log = { message, error -> Log.e(TAG, message, error) },
       execute = { task -> uploadExecutor.execute(task) },
     )
+    sink = SegmentRecorder(
+      store = store,
+      stats = stats,
+      queue = queue,
+      config = config,
+      deviceId = { settings.deviceId() },
+      nowMs = { System.currentTimeMillis() },
+      onSegmentQueued = { scheduleUpload() },
+      onStateChanged = { mainHandler.post { refreshForegroundUi() } },
+      onGapRecorded = { gap -> reportGap(gap) },
+      log = { message, error -> Log.e(TAG, message, error) },
+    )
     QueueRecovery.recover(queue, store)
     registerNetworkCallback()
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -267,7 +202,7 @@ class RecorderService : Service() {
       listOf(
         "ticker" to { stopTicker() },
         "capture" to { stopCapture() },
-        "writer" to { closeCurrentWriter() },
+        "writer" to { if (::sink.isInitialized) sink.closeOpenWriter() },
         "audio-focus" to { abandonAudioFocus() },
         "wake-lock" to { releaseWakeLock() },
         "upload-executor" to { stopUploadExecutor() },
@@ -278,15 +213,6 @@ class RecorderService : Service() {
       log = { message, error -> Log.w(TAG, message, error) },
     ).shutdown()
     super.onDestroy()
-  }
-
-  private fun closeCurrentWriter() {
-    try {
-      currentWriter?.close()
-    } catch (e: Exception) {
-      Log.w(TAG, "closing open writer on destroy failed", e)
-    }
-    currentWriter = null
   }
 
   /** The upload loop reads `queue.db`, so it has to be off the executor before the database closes. */
@@ -406,25 +332,15 @@ class RecorderService : Service() {
     scheduleUpload()
   }
 
-  /** Adds a freshly closed segment to the durable queue; the upload thread drains it later. */
-  private fun enqueueSegment(info: SegmentInfo) {
-    queue.enqueue(
-      QueueEntry(
-        segmentId = info.segmentId,
-        deviceId = settings.deviceId(),
-        wavPath = store.wavFile(info.segmentId).absolutePath,
-        startedAtMs = info.startedAtMs,
-        durationMs = info.durationMs,
-        prevGapMs = info.prevGapMs,
-        interruptionBefore = info.interruptionBefore.wire,
-        trigger = "continuous",
-        status = QueueStatus.PENDING,
-        attempts = 0,
-        nextAttemptAtMs = 0L,
-        lastError = null,
-        uploadedAtMs = null,
-      ),
-    )
+  /**
+   * A closed gap goes into the local log, and a capture thread that died — the only source of a
+   * focus-loss gap — is reported to the computer once as a `gap` health event (docs/04 3.5).
+   */
+  private fun reportGap(gap: GapRecord) {
+    gapLog.add(gap)
+    if (gap.reason == GapReason.FOCUS_LOSS) {
+      KeepAliveExecutor.execute { keepAlive.recordGap(gap, gap.startedAtMs) }
+    }
   }
 
   private fun finishIfNotForeground() {

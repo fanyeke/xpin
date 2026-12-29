@@ -26,7 +26,7 @@ object QueueRecovery {
           durationMs = segment.info.durationMs,
           prevGapMs = segment.info.prevGapMs,
           interruptionBefore = segment.info.interruptionBefore.wire,
-          trigger = "continuous",
+          trigger = segment.trigger,
           status = QueueStatus.PENDING,
           attempts = 0,
           nextAttemptAtMs = 0L,

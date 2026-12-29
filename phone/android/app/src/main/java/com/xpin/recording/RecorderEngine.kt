@@ -42,6 +42,7 @@ class RecorderEngine(
   private var segmentPrevGapMs: Long? = null
   private var segmentInterruption: InterruptionBefore = InterruptionBefore.NONE
   private var segmentBytes: Long = 0L
+  private var segmentGated: Boolean = false
   private var lastEndedAtMs: Long? = null
   private var gapOpenAtMs: Long? = null
   private var gapOpenReason: GapReason? = null
@@ -192,6 +193,7 @@ class RecorderEngine(
         durationMs = bytesToMs(segmentBytes),
         prevGapMs = segmentPrevGapMs,
         interruptionBefore = segmentInterruption,
+        gated = segmentGated,
       )
     }
     resetOpenSegment()
@@ -256,6 +258,9 @@ class RecorderEngine(
     if (segmentId != null) return
     val id = segmentIdGenerator.next()
     segmentId = id
+    // The trigger is decided when the segment opens: the VAD gate opened it, or audio was written
+    // continuously with the gate off (docs/04 4.2 `X-Xpin-Trigger`).
+    segmentGated = vad?.enabled == true
     sink.onSegmentStarted(
       SegmentInfo(
         segmentId = id,
@@ -263,6 +268,7 @@ class RecorderEngine(
         durationMs = 0L,
         prevGapMs = segmentPrevGapMs,
         interruptionBefore = segmentInterruption,
+        gated = segmentGated,
       ),
     )
   }
@@ -277,6 +283,7 @@ class RecorderEngine(
           durationMs = bytesToMs(segmentBytes),
           prevGapMs = segmentPrevGapMs,
           interruptionBefore = segmentInterruption,
+          gated = segmentGated,
         ),
       )
     }
@@ -299,6 +306,7 @@ class RecorderEngine(
   private fun resetOpenSegment() {
     segmentId = null
     segmentBytes = 0L
+    segmentGated = false
     segmentPrevGapMs = null
     segmentInterruption = InterruptionBefore.NONE
   }
