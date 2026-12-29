@@ -50,13 +50,13 @@ cleanup() {
 trap cleanup EXIT
 
 ui_dump() {
-  for _ in 1 2 3; do
+  for _ in 1 2 3 4 5; do
     if adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; then
       if adb exec-out cat /sdcard/ui.xml > "$UI_XML" 2>/dev/null && [ -s "$UI_XML" ]; then
         return 0
       fi
     fi
-    sleep 1
+    sleep 2
   done
   return 1
 }
@@ -115,6 +115,18 @@ ui_find_text() {
     adb shell input swipe 540 1700 540 700 300
     sleep 1
   done
+  return 1
+}
+
+# Tap something that may be below the fold: scroll back to the top, search downwards, then tap.
+ui_tap_scroll() {
+  local label="$1"
+  ui_scroll_top
+  if ui_find_text "$label" 8; then
+    ui_tap_python "$label"
+    return $?
+  fi
+  bad "ui element not found (even after scrolling): $label"
   return 1
 }
 
@@ -252,8 +264,8 @@ wait_for_health() {
 
 log "1/8 emulator"
 if ! adb devices | grep -q "^emulator-${EMU_PORT}"; then
-  # -port + -read-only: a parallel writer may be running the same AVD on 5554.
-  "$ANDROID_HOME/emulator/emulator" -avd xpin-api36 -port "$EMU_PORT" -read-only \
+  # -port so a parallel writer's emulator on 5554 cannot become the adb target.
+  "$ANDROID_HOME/emulator/emulator" -avd xpin-api36 -port "$EMU_PORT" \
     -no-audio -no-boot-anim -no-window -no-snapshot -gpu swiftshader_indirect \
     > /tmp/xpin-emulator.log 2>&1 &
 fi
@@ -306,16 +318,16 @@ else
   bad "首页没有渲染出来"
   dump_react_errors
 fi
-ui_tap_text 设置
+ui_tap_scroll 设置
 sleep 2
-ui_tap_text 配对
+ui_tap_scroll 配对
 sleep 2
 pair_code=$(new_pair_code)
 type_into_edittext 0 "$SERVER_URL"
 type_into_edittext 1 "$pair_code"
 echo "pairing form: $(edittext_values)"
 pairs_before=$(mock_count '"result":"PAIR 200"')
-ui_tap_text 开始配对
+ui_tap_scroll 开始配对
 for _ in $(seq 1 15); do
   [ "$(mock_count '"result":"PAIR 200"')" -gt "$pairs_before" ] && break
   sleep 1
@@ -329,7 +341,7 @@ fi
 sleep 2
 
 log "5/8 brand detection and the guide screen"
-ui_tap_text 保活引导 20
+ui_tap_scroll 保活引导
 sleep 2
 ui_dump || bad "uiautomator dump failed on the guide screen"
 ui_scroll_top
@@ -347,7 +359,7 @@ echo "screenshot=$GUIDE_SCREENSHOT"
 log "6/8 立即自查 → selfcheck 写入本地并 POST /v1/health"
 ui_tap_text 返回
 sleep 2
-ui_tap_text 立即自查
+ui_tap_scroll 立即自查
 sleep 3
 echo "home after self-check: $(short_texts)"
 if wait_for_health '"type":"selfcheck"' 20; then
@@ -371,7 +383,7 @@ else
 fi
 
 log "7/8 force-stop while recording → killed 事件"
-ui_tap_text 开始
+ui_tap_scroll 开始
 sleep 5
 echo "prefs before kill: $(app_prefs | grep -o 'name="session_open">[^<]*')"
 adb shell am force-stop com.xpin
@@ -383,7 +395,7 @@ else
   bad "杀进程后首页没有渲染出来"
   dump_react_errors
 fi
-ui_tap_text 开始 12
+ui_tap_scroll 开始
 if wait_for_health '"type":"killed"' 25; then
   ok "mock 收到 killed 事件"
 else
@@ -403,9 +415,9 @@ else
 fi
 
 log "8/8 stop recording"
-ui_tap_text 停止 10
+ui_tap_scroll 停止
 sleep 2
-ui_tap_text 停止 10
+ui_tap_scroll 停止
 sleep 3
 
 log "summary"
