@@ -224,6 +224,11 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       sendJson(res, 404, { error: 'unknown_segment' });
       return;
     }
+    // Retention deleted the original audio on purpose: gone for good, not missing by accident (docs/04 §9.3).
+    if (segment.state === 'purged') {
+      sendJson(res, 410, { error: 'audio_purged' });
+      return;
+    }
     const file = join(deps.dataDir, segment.path);
     let size: number;
     try {

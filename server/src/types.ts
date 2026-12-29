@@ -1,6 +1,10 @@
 /** Domain shapes shared across modules. Mirrors docs/04 §3 "数据形状". */
 
-export type SegmentState = 'received' | 'transcribing' | 'transcribed' | 'failed';
+/**
+ * `purged` = the row keeps its transcript but the original audio was deleted by retention
+ * (docs/04 §9.3). Everything that plays audio must treat it as gone, not as missing.
+ */
+export type SegmentState = 'received' | 'transcribing' | 'transcribed' | 'failed' | 'purged';
 export type SegmentFormat = 'wav' | 'opus-webm' | 'm4a' | 'mp3' | 'flac' | 'other';
 export type SegmentTrigger = 'continuous' | 'vad' | 'inbox' | 'upload';
 
@@ -61,9 +65,15 @@ export type Gap = {
   reason: string;
 };
 
+/**
+ * One segment as the timeline shows it. `audioPurged` is derived from the segment state and is only
+ * present once retention deleted the original audio, so a listener is told why playback is gone.
+ */
+export type TimelineSegment = SegmentRecord & { audioPurged?: true };
+
 export type DayTimeline = {
   day: string;
-  segments: SegmentRecord[];
+  segments: TimelineSegment[];
   utterances: Utterance[];
   gaps: Gap[];
   stats: { recordedMs: number; gapMs: number; utteranceCount: number; chars: number };

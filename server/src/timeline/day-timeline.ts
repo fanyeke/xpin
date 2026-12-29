@@ -1,4 +1,4 @@
-import type { DayTimeline, Gap, SegmentRecord, Utterance } from '../types.ts';
+import type { DayTimeline, Gap, SegmentRecord, TimelineSegment, Utterance } from '../types.ts';
 
 export type TimelineInput = {
   day: string;
@@ -23,6 +23,11 @@ function sortedSegments(segments: SegmentRecord[]): SegmentRecord[] {
 /** Inclusive overlap: a zero-width reported gap still belongs inside the silence it marks. */
 function overlaps(a: Gap, b: Gap): boolean {
   return ms(a.start) <= ms(b.end) && ms(b.start) <= ms(a.end);
+}
+
+/** A purged segment keeps its place in the timeline and says why it cannot be played (docs/04 §9.3). */
+function timelineSegment(segment: SegmentRecord): TimelineSegment {
+  return segment.state === 'purged' ? { ...segment, audioPurged: true } : segment;
 }
 
 /**
@@ -64,7 +69,7 @@ function collectGaps(segments: SegmentRecord[]): Gap[] {
 
 /** One day of audio as the timeline JSON the page, the Agent and the API all read (docs/04 §6.4). */
 export function buildDayTimeline(input: TimelineInput): DayTimeline {
-  const segments = sortedSegments(input.segments);
+  const segments = sortedSegments(input.segments).map(timelineSegment);
   const gaps = mergeGaps(collectGaps(segments), [...(input.gaps ?? [])]);
   const utterances = [...input.utterances].sort((a, b) => ms(a.start) - ms(b.start));
 

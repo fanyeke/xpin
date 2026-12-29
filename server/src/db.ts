@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import type {
   AsrJudgement,
   Gap,
@@ -18,9 +18,15 @@ export type DayAdminSummary = {
   segmentCount: number;
   transcribed: number;
   failed: number;
+  /** Segments whose original audio retention already deleted (docs/04 §9.3). */
+  purged: number;
   recordedMs: number;
   /** Cards the review Agent wrote for the day; 'unknown' when a stored review cannot be read. */
   cardCount: number | 'unknown';
+  /** Feedback rows the phone left for the day's cards (docs/04 §3 Feedback). */
+  feedbackCount: number;
+  /** Starred days are kept forever and are never cleaned by retention. */
+  starred: boolean;
 };
 
 export type ReviewInput = {
@@ -76,6 +82,8 @@ export type XpinDb = {
   setDayStarred(day: string, starred: boolean): void;
   isDayStarred(day: string): boolean;
   listStarredDays(): string[];
+  /** Marks every segment of the day purged, keeping its transcript; returns how many rows changed. */
+  markDayAudioPurged(day: string): number;
   close(): void;
 };
 
@@ -302,7 +310,9 @@ export function openDb(file: string): XpinDb {
             COUNT(*) AS segment_count,
             SUM(CASE WHEN s.state = 'transcribed' THEN 1 ELSE 0 END) AS transcribed_count,
             SUM(CASE WHEN s.state = 'failed' THEN 1 ELSE 0 END) AS failed_count,
-            SUM(s.duration_ms) AS recorded_ms
+            SUM(CASE WHEN s.state = 'purged' THEN 1 ELSE 0 END) AS purged_count,
+            SUM(s.duration_ms) AS recorded_ms,
+            (SELECT COUNT(*) FROM feedback f WHERE f.day = s.day) AS feedback_count
        FROM segments s
       GROUP BY s.day
       ORDER BY s.day DESC`,
@@ -336,6 +346,17 @@ export function openDb(file: string): XpinDb {
   );
   const starStmt = db.prepare('SELECT starred FROM days WHERE day = ?');
   const starredDaysStmt = db.prepare('SELECT day FROM days WHERE starred = 1 ORDER BY day');
+  const markPurgedStmt = db.prepare("UPDATE segments SET state = 'purged' WHERE day = ? AND state <> 'purged'");
+  // Optional: the cards table belongs to the card line, so a database without it (or one that
+  // shapes it differently) must not stop the server from opening.
+  let cardsByDayStmt: StatementSync | undefined;
+  if ((tablesStmt.all() as Row[]).some((row) => str(row, 'name') === 'cards')) {
+    try {
+      cardsByDayStmt = db.prepare('SELECT day, COUNT(*) AS cards FROM cards GROUP BY day');
+    } catch {
+      cardsByDayStmt = undefined;
+    }
+  }
 
   return {
     insertSegment(record) {
@@ -424,24 +445,35 @@ export function openDb(file: string): XpinDb {
 
     listAdminDays() {
       const cardCounts = new Map<string, number | 'unknown'>();
+      // The card line (v0.1.6) may keep cards in their own table; when it does, its rows are the
+      // truth for the count. Without that table the review's cards array is all there is.
+      for (const row of cardsByDayStmt?.all() ?? []) {
+        cardCounts.set(str(row, 'day'), num(row, 'cards'));
+      }
       for (const row of reviewsStmt.all() as Row[]) {
+        const day = str(row, 'day');
+        if (cardCounts.has(day)) continue;
         let cards: unknown;
         try {
           cards = JSON.parse(String(row.cards)) as unknown;
         } catch {
-          cardCounts.set(str(row, 'day'), 'unknown');
+          cardCounts.set(day, 'unknown');
           continue;
         }
-        cardCounts.set(str(row, 'day'), Array.isArray(cards) ? cards.length : 'unknown');
+        cardCounts.set(day, Array.isArray(cards) ? cards.length : 'unknown');
       }
 
+      const starred = new Set((starredDaysStmt.all() as Row[]).map((row) => str(row, 'day')));
       return (adminDaysStmt.all() as Row[]).map((row) => ({
         day: str(row, 'day'),
         segmentCount: num(row, 'segment_count'),
         transcribed: num(row, 'transcribed_count'),
         failed: num(row, 'failed_count'),
+        purged: num(row, 'purged_count'),
         recordedMs: num(row, 'recorded_ms'),
         cardCount: cardCounts.get(str(row, 'day')) ?? 0,
+        feedbackCount: num(row, 'feedback_count'),
+        starred: starred.has(str(row, 'day')),
       }));
     },
 
@@ -530,6 +562,10 @@ export function openDb(file: string): XpinDb {
 
     listStarredDays() {
       return (starredDaysStmt.all() as Row[]).map((row) => str(row, 'day'));
+    },
+
+    markDayAudioPurged(day) {
+      return Number(markPurgedStmt.run(day).changes);
     },
 
     close() {
