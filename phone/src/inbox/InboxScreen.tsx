@@ -32,6 +32,9 @@ type Props = {
   onUnauthorized: () => void;
 };
 
+/** What a failed verdict has to undo: the card's earlier feedback, and whether it came from the deck. */
+type Rollback = {prevFeedback: FeedbackValue | null; requeue: boolean};
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -106,12 +109,19 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
   const entries = useMemo(() => feedCards(state, state.filter), [state]);
 
   const sendFeedback = useCallback(
-    async (cardId: string, value: FeedbackValue | null, rollback: boolean) => {
+    async (cardId: string, value: FeedbackValue | null, rollback?: Rollback) => {
       if (client === null) return;
       try {
         await client.sendFeedback(cardId, value);
       } catch (failure) {
-        if (rollback) dispatch({type: 'undo'});
+        if (rollback !== undefined) {
+          dispatch({
+            type: 'swipe/failed',
+            id: cardId,
+            prevFeedback: rollback.prevFeedback,
+            requeue: rollback.requeue,
+          });
+        }
         handleFailure(failure, '反馈没送到');
       }
     },
@@ -120,11 +130,12 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
 
   const swipe = useCallback(
     (card: Card, dir: SwipeDirection) => {
+      const prevFeedback = effectiveFeedback(state, card.id);
       dispatch({type: 'swipe', id: card.id, dir});
       setError(null);
-      sendFeedback(card.id, SWIPE_FEEDBACK[dir], true);
+      sendFeedback(card.id, SWIPE_FEEDBACK[dir], {prevFeedback, requeue: true});
     },
-    [sendFeedback],
+    [sendFeedback, state],
   );
 
   const handleFeedbackLink = useCallback(
@@ -138,8 +149,8 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
   const handleUndo = useCallback(() => {
     if (state.undo === null) return;
     const {cardId} = state.undo;
-    dispatch({type: 'undo'});
-    sendFeedback(cardId, null, false);
+    dispatch({type: 'undo', cardId});
+    sendFeedback(cardId, null);
   }, [state.undo, sendFeedback]);
 
   const play = useCallback(

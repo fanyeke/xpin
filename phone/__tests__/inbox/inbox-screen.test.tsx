@@ -119,6 +119,37 @@ describe('收件箱页 · 卡片堆叠', () => {
     expect(screen.getByTestId('html-c-01')).toBeOnTheScreen();
   });
 
+  test('两张卡连着滑，第一张保存失败不会把第二张放回来', async () => {
+    const {client} = await setup();
+    let rejectFirst: ((reason: Error) => void) | null = null;
+    client.sendFeedback.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    await screen.findByTestId('deck-top');
+
+    await fireEvent.press(screen.getByTestId('inbox-dislike'));
+    await fireEvent.press(screen.getByTestId('inbox-like'));
+    expect(screen.getByTestId('html-c-03')).toBeOnTheScreen();
+
+    await act(async () => {
+      rejectFirst?.(new Error('连不上电脑端'));
+    });
+
+    expect(await screen.findByTestId('html-c-01')).toBeOnTheScreen();
+    expect(screen.getByTestId('inbox-subtitle')).toHaveTextContent('昨天 6 张，还剩 5 张');
+    expect(screen.queryByTestId('html-c-02')).toBeNull();
+    expect(client.sendFeedback).toHaveBeenNthCalledWith(1, 'c-01', 'not_useful');
+    expect(client.sendFeedback).toHaveBeenNthCalledWith(2, 'c-02', 'useful');
+    expect(screen.getByTestId('inbox-error')).toBeOnTheScreen();
+
+    // 撤销条撤销的是第二张，不是刚放回来的第一张
+    await fireEvent.press(screen.getByTestId('inbox-undo-button'));
+    await waitFor(() => expect(client.sendFeedback).toHaveBeenLastCalledWith('c-02', null));
+  });
+
   test('翻完所有卡片后显示都看完了', async () => {
     const {client} = await setup({cards: inboxCards(DAY).slice(0, 2)});
     await screen.findByTestId('deck-top');

@@ -100,7 +100,7 @@ describe('inboxReducer 滑动与反馈', () => {
   test('连续滑动后撤销只回退最后一张', () => {
     const first = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
     const second = inboxReducer(first, {type: 'swipe', id: 'c2', dir: 'right'});
-    const undone = inboxReducer(second, {type: 'undo'});
+    const undone = inboxReducer(second, {type: 'undo', cardId: 'c2'});
 
     expect(effectiveFeedback(undone, 'c2')).toBeNull();
     expect(effectiveFeedback(undone, 'c1')).toBe('not_useful');
@@ -110,7 +110,7 @@ describe('inboxReducer 滑动与反馈', () => {
 
   test('撤销把卡片放回堆顶并清掉反馈', () => {
     const swiped = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
-    const state = inboxReducer(swiped, {type: 'undo'});
+    const state = inboxReducer(swiped, {type: 'undo', cardId: 'c1'});
 
     expect(effectiveFeedback(state, 'c1')).toBeNull();
     expect(state.deck).toEqual(['c1', 'c2', 'c3', 'c4', 'c6']);
@@ -120,14 +120,19 @@ describe('inboxReducer 滑动与反馈', () => {
 
   test('没有可撤销的记录时 undo 是空操作', () => {
     const state = loaded();
-    expect(inboxReducer(state, {type: 'undo'})).toBe(state);
+    expect(inboxReducer(state, {type: 'undo', cardId: 'c1'})).toBe(state);
+  });
+
+  test('撤销只认撤销条上那张卡，别的 cardId 原样返回', () => {
+    const swiped = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
+    expect(inboxReducer(swiped, {type: 'undo', cardId: 'c2'})).toBe(swiped);
   });
 
   test('撤销窗口过期后不能再撤销', () => {
     const swiped = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
     const expired = inboxReducer(swiped, {type: 'undo/expire'});
     expect(expired.undo).toBeNull();
-    expect(inboxReducer(expired, {type: 'undo'})).toBe(expired);
+    expect(inboxReducer(expired, {type: 'undo', cardId: 'c1'})).toBe(expired);
     expect(effectiveFeedback(expired, 'c1')).toBe('not_useful');
   });
 
@@ -136,6 +141,47 @@ describe('inboxReducer 滑动与反馈', () => {
     expect(state.deck).toEqual([]);
     const restored: InboxState = {...state, decisions: {c1: null}};
     expect(effectiveFeedback(restored, 'c1')).toBeNull();
+  });
+});
+
+describe('inboxReducer 反馈失败回滚', () => {
+  test('两次滑动后第一次失败：失败的那张回堆顶，后一张的反馈与堆叠都不动', () => {
+    const first = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
+    const second = inboxReducer(first, {type: 'swipe', id: 'c2', dir: 'right'});
+    const failed = inboxReducer(second, {type: 'swipe/failed', id: 'c1', prevFeedback: null});
+
+    expect(failed.deck).toEqual(['c1', 'c3', 'c4', 'c6']);
+    expect(effectiveFeedback(failed, 'c1')).toBeNull();
+    expect(effectiveFeedback(failed, 'c2')).toBe('useful');
+    expect(failed.undo?.cardId).toBe('c2');
+  });
+
+  test('失败回滚不看撤销窗口：过期了也照样把卡片放回堆顶', () => {
+    const swiped = inboxReducer(loaded(), {type: 'swipe', id: 'c1', dir: 'left'});
+    const expired = inboxReducer(swiped, {type: 'undo/expire'});
+    const failed = inboxReducer(expired, {type: 'swipe/failed', id: 'c1', prevFeedback: null});
+
+    expect(failed.deck[0]).toBe('c1');
+    expect(effectiveFeedback(failed, 'c1')).toBeNull();
+    expect(failed.undo).toBeNull();
+  });
+
+  test('失败回滚不会把不在堆叠里的卡片重新塞回堆叠', () => {
+    const state = loaded();
+    const failed = inboxReducer(state, {
+      type: 'swipe/failed',
+      id: 'c5',
+      prevFeedback: 'useful',
+      requeue: false,
+    });
+
+    expect(failed.deck).toEqual(state.deck);
+    expect(effectiveFeedback(failed, 'c5')).toBe('useful');
+  });
+
+  test('未知卡片的失败回滚是空操作', () => {
+    const state = loaded();
+    expect(inboxReducer(state, {type: 'swipe/failed', id: 'nope'})).toBe(state);
   });
 });
 
@@ -153,7 +199,7 @@ describe('inboxReducer 翻完与视图', () => {
     let state = loaded([card('c1')]);
     state = inboxReducer(state, {type: 'swipe', id: 'c1', dir: 'left'});
     expect(isFinished(state)).toBe(true);
-    state = inboxReducer(state, {type: 'undo'});
+    state = inboxReducer(state, {type: 'undo', cardId: 'c1'});
     expect(isFinished(state)).toBe(false);
   });
 

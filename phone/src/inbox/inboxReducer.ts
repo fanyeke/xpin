@@ -32,7 +32,14 @@ export type InboxAction =
   | {type: 'mode'; mode: InboxMode}
   | {type: 'filter'; filter: FeedFilter}
   | {type: 'swipe'; id: string; dir: SwipeDirection}
-  | {type: 'undo'}
+  /** Undo the verdict of the card the undo bar belongs to; a stale cardId is a no-op. */
+  | {type: 'undo'; cardId: string}
+  /**
+   * The computer refused a verdict: put that single card back where it was. `requeue` puts it on
+   * top of the deck again (only for cards that came from the deck); it never depends on the undo
+   * window, so an expired bar cannot swallow the rollback.
+   */
+  | {type: 'swipe/failed'; id: string; prevFeedback?: FeedbackValue | null; requeue?: boolean}
   | {type: 'undo/expire'};
 
 /** A swipe direction is the gesture; the feedback value is what the computer stores. */
@@ -106,7 +113,7 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
     }
 
     case 'undo': {
-      if (state.undo === null) return state;
+      if (state.undo === null || state.undo.cardId !== action.cardId) return state;
       const {cardId, prevFeedback} = state.undo;
       const serverValue = state.cards.find(card => card.id === cardId)?.feedback ?? null;
       const decisions =
@@ -118,6 +125,25 @@ export function inboxReducer(state: InboxState, action: InboxAction): InboxState
         decisions,
         deck: [cardId, ...state.deck.filter(id => id !== cardId)],
         undo: null,
+      };
+    }
+
+    case 'swipe/failed': {
+      if (!state.cards.some(card => card.id === action.id)) return state;
+      const serverValue = state.cards.find(card => card.id === action.id)?.feedback ?? null;
+      const previous = action.prevFeedback ?? serverValue;
+      const decisions =
+        previous === serverValue
+          ? clearDecision(state, action.id)
+          : {...state.decisions, [action.id]: previous};
+      const requeue = action.requeue ?? true;
+      const deck =
+        requeue && !state.deck.includes(action.id) ? [action.id, ...state.deck] : state.deck;
+      return {
+        ...state,
+        decisions,
+        deck,
+        undo: state.undo?.cardId === action.id ? null : state.undo,
       };
     }
 
