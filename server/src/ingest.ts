@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, rmSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type { WavInfo } from './audio.ts';
 import type { XpinDb } from './db.ts';
@@ -38,7 +38,15 @@ export type StoreSegmentInput = {
   deviceId: string;
   interruptionBefore?: SegmentRecord['interruptionBefore'];
   prevGapMs?: number;
+  /** PUT semantics (docs/04 §4.2): an existing row with this id is replaced instead of refused. */
+  replace?: boolean;
 };
+
+/** Where a segment lives: audio/<day>/<id>.wav with the day in the computer's zone (docs/04 §5.3). */
+export function segmentFile(startedAt: Date, segmentId: string): { day: string; relPath: string } {
+  const day = localDay(startedAt);
+  return { day, relPath: `audio/${day}/${segmentId}.wav` };
+}
 
 function slugify(name: string): string {
   const slug = name
@@ -61,18 +69,20 @@ function sha256File(file: string): Promise<string> {
 }
 
 /**
- * Transcodes one source file to data/audio/<day>/<id>.wav and indexes it as "received".
- * Returns undefined when the segment id is already indexed, so ingest stays idempotent (docs/04 §5.3, §5.4).
+ * Turns one source file into data/audio/<day>/<id>.wav and indexes it as "received".
+ * Returns undefined when the segment id is already indexed, so ingest stays idempotent (docs/04 §5.3, §5.4);
+ * with `replace` the existing row and its transcript give way to the new upload instead.
  */
 export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): Promise<SegmentRecord | undefined> {
+  const replace = input.replace ?? false;
+  const existing = deps.db.getSegment(input.segmentId);
   // Already indexed (same content hash landed before): idempotent no-op, not worth a log line.
-  if (deps.db.getSegment(input.segmentId) !== undefined) return undefined;
+  if (existing !== undefined && !replace) return undefined;
 
-  const day = localDay(input.startedAt);
-  const relPath = `audio/${day}/${input.segmentId}.wav`;
+  const { day, relPath } = segmentFile(input.startedAt, input.segmentId);
   const info = await deps.transcode({
     src: input.srcFile,
-    dest: join(deps.dataDir, 'audio', day, `${input.segmentId}.wav`),
+    dest: join(deps.dataDir, relPath),
   });
 
   const record: SegmentRecord = {
@@ -91,13 +101,22 @@ export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): 
     ...(input.prevGapMs === undefined ? {} : { prevGapMs: input.prevGapMs }),
   };
 
-  if (!deps.db.insertSegment(record)) return undefined;
+  if (replace) {
+    deps.db.replaceSegment(record);
+    // A re-upload filed under another day must not leave the previous audio behind.
+    if (existing !== undefined && existing.path !== relPath) {
+      rmSync(join(deps.dataDir, existing.path), { force: true });
+    }
+  } else if (!deps.db.insertSegment(record)) {
+    return undefined;
+  }
   deps.log.info('ingest.stored', {
     segmentId: record.id,
     day,
     durationMs: info.durationMs,
     source: input.sourceName,
     trigger: input.trigger,
+    ...(replace && existing !== undefined ? { replaced: true } : {}),
   });
   return record;
 }

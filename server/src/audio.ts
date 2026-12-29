@@ -71,6 +71,30 @@ export function wavDurationMs(file: string): number {
   return readWavInfo(readFileSync(file)).durationMs;
 }
 
+/**
+ * An upload body that already is the stored format is moved into place instead of paying ffmpeg to
+ * re-encode an identical file. Returns undefined for anything else, so the caller falls back to
+ * transcodeToWav; an unreadable file is "not canonical", never "fine", and ffmpeg then fails loudly.
+ */
+export function adoptCanonicalWav(input: { src: string; dest: string }): WavInfo | undefined {
+  let info: WavInfo;
+  try {
+    info = readWavInfo(readFileSync(input.src));
+  } catch {
+    return undefined;
+  }
+  if (
+    info.channels !== CANONICAL.channels ||
+    info.sampleRate !== CANONICAL.sampleRate ||
+    info.bitsPerSample !== CANONICAL.bitsPerSample
+  ) {
+    return undefined;
+  }
+  mkdirSync(dirname(input.dest), { recursive: true });
+  renameSync(input.src, input.dest);
+  return info;
+}
+
 export type TranscodeInput = { src: string; dest: string; ffmpegBin: string };
 
 /**

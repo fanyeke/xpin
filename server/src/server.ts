@@ -1,14 +1,16 @@
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
-import { storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
+import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import type { Logger } from './log.ts';
 import { buildDayTimeline } from './timeline/day-timeline.ts';
+import type { SegmentRecord } from './types.ts';
+import { parseUploadHeaders, UploadError, type UploadMeta } from './upload.ts';
 import { renderTimelinePage } from './web/timeline-page.ts';
-import type { SegmentFormat, SegmentRecord, SegmentTrigger } from './types.ts';
 
 export type ServerDeps = {
   dataDir: string;
@@ -32,29 +34,6 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** Segment ids end up in file paths, so the shape is checked instead of repaired. */
 const SEGMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
-
-const CONTENT_TYPES = new Map<string, SegmentFormat>([
-  ['audio/wav', 'wav'],
-  ['audio/x-wav', 'wav'],
-  ['audio/wave', 'wav'],
-  ['audio/webm', 'opus-webm'],
-  ['audio/ogg', 'other'],
-  ['audio/opus', 'other'],
-  ['audio/mp4', 'm4a'],
-  ['audio/m4a', 'm4a'],
-  ['audio/x-m4a', 'm4a'],
-  ['audio/mpeg', 'mp3'],
-  ['audio/flac', 'flac'],
-]);
-
-const EXTENSIONS = new Map<SegmentFormat, string>([
-  ['wav', 'wav'],
-  ['opus-webm', 'webm'],
-  ['m4a', 'm4a'],
-  ['mp3', 'mp3'],
-  ['flac', 'flac'],
-  ['other', 'bin'],
-]);
 
 class HttpError extends Error {
   status: number;
@@ -99,7 +78,17 @@ export function parseRange(header: string | null | undefined, size: number): Ran
   return { start, end };
 }
 
-async function readUpload(req: IncomingMessage, dest: string): Promise<void> {
+/** Decodes one path segment; a malformed escape is an id that cannot be valid, not a server error. */
+function decodePart(part: string): string | undefined {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Streams the request body to `dest`, refusing more than MAX_UPLOAD_BYTES. Returns the bytes written. */
+async function readUpload(req: IncomingMessage, dest: string): Promise<number> {
   let received = 0;
   const limiter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
@@ -112,6 +101,7 @@ async function readUpload(req: IncomingMessage, dest: string): Promise<void> {
     },
   });
   await pipeline(req, limiter, createWriteStream(dest));
+  return received;
 }
 
 export async function startServer(deps: ServerDeps, options: StartOptions = {}): Promise<HttpServer> {
@@ -168,65 +158,82 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     else pipeline(createReadStream(file, { start: range.start, end: range.end }), res).catch(() => res.destroy());
   };
 
-  const handleUpload = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const header = (name: string): string | undefined => {
-      const value = req.headers[name];
-      return Array.isArray(value) ? value[0] : value;
-    };
-
-    const segmentId = header('x-xpin-segment-id');
-    const startedAtRaw = header('x-xpin-started-at');
+  /**
+   * PUT /v1/segments/{id} (docs/04 §4, §5.1), also behind the POST /v1/segments alias. The id is the
+   * idempotency key: the first upload is 201, a repeat replaces the file and the row and is 204.
+   * `idSource` names where the id came from, for the 400 detail.
+   */
+  const handleUpload = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    segmentId: string | undefined,
+    idSource: string,
+  ): Promise<void> => {
     if (segmentId === undefined || !SEGMENT_ID_PATTERN.test(segmentId)) {
-      sendJson(res, 400, { error: 'invalid_segment_id', detail: 'X-Xpin-Segment-Id must match [A-Za-z0-9._-]{1,64}' });
+      sendJson(res, 400, { error: 'invalid_segment_id', detail: `${idSource} must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}` });
       return;
     }
-    if (startedAtRaw === undefined || Number.isNaN(Date.parse(startedAtRaw))) {
-      sendJson(res, 400, { error: 'invalid_started_at', detail: 'X-Xpin-Started-At must be an ISO 8601 timestamp' });
-      return;
-    }
-    if (deps.db.getSegment(segmentId) !== undefined) {
-      // The phone treats 409 as success: the segment is already safe on this machine (docs/04 §4.2).
-      sendJson(res, 409, { error: 'already_received', segmentId });
-      return;
-    }
-
-    const contentType = (header('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-    const format = CONTENT_TYPES.get(contentType) ?? 'other';
-    const tmpPath = join(deps.dataDir, 'tmp', `upload-${segmentId}-${Date.now()}.${EXTENSIONS.get(format)}`);
-    mkdirSync(join(deps.dataDir, 'tmp'), { recursive: true });
-
+    let meta: UploadMeta;
     try {
-      await readUpload(req, tmpPath);
+      meta = parseUploadHeaders(req.headers);
     } catch (error) {
-      if (error instanceof HttpError) {
-        sendJson(res, error.status, { error: error.message });
-        return;
-      }
-      throw error;
+      if (!(error instanceof UploadError)) throw error;
+      sendJson(res, error.status, { error: error.code, header: error.header, detail: error.detail });
+      return;
     }
 
+    const replaced = deps.db.getSegment(segmentId) !== undefined;
+    const { day, relPath } = segmentFile(meta.startedAt, segmentId);
+    // The body lands as a .tmp next to its destination, so the final rename stays on one filesystem
+    // whatever the upload turns out to need (docs/04 §5.1 atomic rename).
+    const tmpPath = join(deps.dataDir, `${relPath}.tmp`);
+    mkdirSync(dirname(tmpPath), { recursive: true });
+
     try {
-      const prevGapRaw = header('x-xpin-prev-gap-ms');
-      const record = await storeSegment(ingestDeps, {
+      let bytes: number;
+      try {
+        bytes = await readUpload(req, tmpPath);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: error.message });
+          return;
+        }
+        throw error;
+      }
+
+      // A body that already is 16 kHz mono is moved into place; everything else goes through ffmpeg,
+      // then the row joins the same transcription queue as a dropped file.
+      const transcode: Transcode = async (input) => adoptCanonicalWav(input) ?? deps.transcode(input);
+      const record = await storeSegment({ ...ingestDeps, transcode }, {
         segmentId,
         srcFile: tmpPath,
-        startedAt: new Date(startedAtRaw),
-        format,
-        sourceName: header('x-xpin-source-name') ?? `${segmentId}.${EXTENSIONS.get(format)}`,
-        trigger: (header('x-xpin-trigger') as SegmentTrigger | undefined) ?? 'continuous',
-        deviceId: header('x-xpin-device-id') ?? 'unknown',
-        ...(header('x-xpin-interruption-before') !== undefined
-          ? {
-              interruptionBefore: header('x-xpin-interruption-before') as SegmentRecord['interruptionBefore'],
-            }
-          : {}),
-        ...(prevGapRaw !== undefined && /^[0-9]+$/.test(prevGapRaw) ? { prevGapMs: Number(prevGapRaw) } : {}),
+        startedAt: meta.startedAt,
+        format: meta.format,
+        sourceName: `${segmentId}.wav`,
+        trigger: meta.trigger,
+        deviceId: meta.deviceId,
+        replace: true,
+        ...(meta.interruptionBefore === undefined ? {} : { interruptionBefore: meta.interruptionBefore }),
+        ...(meta.prevGapMs === undefined ? {} : { prevGapMs: meta.prevGapMs }),
       });
-      if (record === undefined) {
-        sendJson(res, 409, { error: 'already_received', segmentId });
+      if (record === undefined) throw new Error(`storeSegment refused to replace ${segmentId}`);
+
+      deps.onSegmentStored?.(record);
+      deps.log.info('upload.accepted', {
+        segmentId,
+        day,
+        bytes,
+        contentType: meta.contentType,
+        auth: meta.auth,
+        sampleRate: meta.sampleRate,
+        ...(meta.durationMs === undefined ? {} : { reportedDurationMs: meta.durationMs }),
+        replaced,
+      });
+      if (replaced) {
+        res.writeHead(204);
+        res.end();
         return;
       }
-      deps.onSegmentStored?.(record);
       sendJson(res, 201, { segmentId: record.id, day: record.day, state: record.state });
     } finally {
       rmSync(tmpPath, { force: true });
@@ -290,8 +297,15 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       return;
     }
 
+    if (method === 'PUT' && parts[0] === 'v1' && parts[1] === 'segments' && parts.length === 3) {
+      await handleUpload(req, res, decodePart(parts[2]!), 'path segment id');
+      return;
+    }
+
     if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'segments' && parts.length === 2) {
-      await handleUpload(req, res);
+      // Compatibility alias for the first phone build, removed in v0.1.2 (docs/dev/server.md).
+      const id = req.headers['x-xpin-segment-id'];
+      await handleUpload(req, res, Array.isArray(id) ? id[0] : id, 'X-Xpin-Segment-Id');
       return;
     }
 

@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { SegmentFormat, SegmentRecord, SegmentState, SegmentTrigger, Utterance } from './types.ts';
 
 export type DaySummary = {
@@ -13,6 +13,8 @@ export type DaySummary = {
 export type XpinDb = {
   /** Returns false when the segment id is already indexed (idempotent ingest). */
   insertSegment(record: SegmentRecord): boolean;
+  /** Overwrites the row of this id and drops its transcript, so a re-upload is transcribed afresh. */
+  replaceSegment(record: SegmentRecord): void;
   updateSegmentState(id: string, state: SegmentState, error?: string): void;
   getSegment(id: string): SegmentRecord | undefined;
   listSegmentsByState(state: SegmentState): SegmentRecord[];
@@ -144,18 +146,37 @@ function toUtterance(row: Row): Utterance {
   };
 }
 
+const SEGMENT_COLUMNS = `id, day, started_at, duration_ms, format, sample_rate, trigger, device_id, source_name,
+       interruption_before, prev_gap_ms, state, path, error`;
+const SEGMENT_PLACEHOLDERS = '?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?';
+
+function segmentValues(record: SegmentRecord): SQLInputValue[] {
+  return [
+    record.id,
+    record.day,
+    record.startedAt,
+    record.durationMs,
+    record.format,
+    record.sampleRate,
+    record.trigger,
+    record.deviceId,
+    record.sourceName,
+    record.interruptionBefore ?? null,
+    record.prevGapMs ?? null,
+    record.state,
+    record.path,
+    record.error ?? null,
+  ];
+}
+
 export function openDb(file: string): XpinDb {
   mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
 
-  const insertSegmentStmt = db.prepare(
-    `INSERT OR IGNORE INTO segments
-      (id, day, started_at, duration_ms, format, sample_rate, trigger, device_id, source_name,
-       interruption_before, prev_gap_ms, state, path, error)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
+  const insertSegmentStmt = db.prepare(`INSERT OR IGNORE INTO segments (${SEGMENT_COLUMNS}) VALUES (${SEGMENT_PLACEHOLDERS})`);
+  const replaceSegmentStmt = db.prepare(`INSERT OR REPLACE INTO segments (${SEGMENT_COLUMNS}) VALUES (${SEGMENT_PLACEHOLDERS})`);
   const updateStateStmt = db.prepare('UPDATE segments SET state = ?, error = ? WHERE id = ?');
   const getSegmentStmt = db.prepare('SELECT * FROM segments WHERE id = ?');
   const byStateStmt = db.prepare('SELECT * FROM segments WHERE state = ? ORDER BY started_at, id');
@@ -178,23 +199,20 @@ export function openDb(file: string): XpinDb {
 
   return {
     insertSegment(record) {
-      const result = insertSegmentStmt.run(
-        record.id,
-        record.day,
-        record.startedAt,
-        record.durationMs,
-        record.format,
-        record.sampleRate,
-        record.trigger,
-        record.deviceId,
-        record.sourceName,
-        record.interruptionBefore ?? null,
-        record.prevGapMs ?? null,
-        record.state,
-        record.path,
-        record.error ?? null,
-      );
+      const result = insertSegmentStmt.run(...segmentValues(record));
       return Number(result.changes) > 0;
+    },
+
+    replaceSegment(record) {
+      db.exec('BEGIN');
+      try {
+        deleteUtterancesStmt.run(record.id);
+        replaceSegmentStmt.run(...segmentValues(record));
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
 
     updateSegmentState(id, state, error) {
