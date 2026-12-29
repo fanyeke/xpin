@@ -82,6 +82,32 @@ export function isLoopback(host: string): boolean {
   return bare === '127.0.0.1' || bare === 'localhost' || bare === '::1';
 }
 
+/**
+ * A write coming from another site. Any page open in the owner's browser can post to
+ * 127.0.0.1, so the loopback-only server would delete days for a stranger's page without this.
+ * Browsers label such requests with `Sec-Fetch-Site: cross-site` or an `Origin` whose host differs
+ * from the `Host` header; curl and the phone send neither, so they are unaffected. Anything that
+ * cannot be read (a missing Host, an unparseable Origin such as `null`) is refused, never waved
+ * through (docs/dev/server.md).
+ */
+export function isCrossSiteRequest(req: IncomingMessage): boolean {
+  const site = req.headers['sec-fetch-site'];
+  if (typeof site === 'string' && site.trim().toLowerCase() === 'cross-site') return true;
+
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string') return false;
+
+  const host = req.headers.host;
+  if (host === undefined || host.trim() === '') return true;
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    return true;
+  }
+  return originHost.toLowerCase() !== host.trim().toLowerCase();
+}
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
@@ -396,6 +422,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     const url = new URL(req.url ?? '/', 'http://xpin.local');
     const parts = url.pathname.split('/').filter((part) => part !== '');
     const method = req.method ?? 'GET';
+
+    // Nothing but a read is allowed to change state on a request a foreign page started. This runs
+    // before the token check: a cross-site request is refused whether or not it carries a token.
+    if (method !== 'GET' && method !== 'HEAD' && isCrossSiteRequest(req)) {
+      sendJson(res, 403, { error: 'cross_site_refused' });
+      return;
+    }
 
     if (needsToken(method, parts, deps.auth) && !presentedTokenMatches(req.headers.authorization, deps.auth.token)) {
       sendJson(res, 401, { error: 'unauthorized' });

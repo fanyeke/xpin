@@ -59,6 +59,15 @@ data/
 | PUT | `/v1/segments/{segmentId}` | 手机上传分段：元数据走请求头，体是音频字节（docs/04 §4、§5.1） |
 | POST | `/v1/segments` | 同一处理函数的兼容别名，id 放在 `X-Xpin-Segment-Id`。**兼容，v0.1.2 删除** |
 
+### 跨站写入（CSRF）
+
+所有非 GET/HEAD 请求先过一道来源检查，命中就 `403 {"error":"cross_site_refused"}`，什么都不改（在 token 校验之前，所以有没有 token 都拦）：
+
+- `Sec-Fetch-Site: cross-site`；或
+- 带了 `Origin`，且它的 host 与 `Host` 头不一致；解析不出的 `Origin`（例如 `null`）、没有 `Host` 头也算不一致，一律拒绝而不是放行。
+
+同源页面（`Origin` 的 host 等于 `Host`）、不带 `Origin` 的请求（curl、手机 App）照旧。只监听 `127.0.0.1` 时页面和写接口本来就不鉴权，这道检查防的是"随便哪个网页都能向 `http://127.0.0.1:8787/admin/days/...` 提交删除"（H6）。读接口（GET/HEAD）不受影响。
+
 时间轴 JSON 的 `gaps[].reason`：`not_recorded`（两段之间没录到，超过 1 分钟才算）、`asr_failed`（这段没转出来），以及手机以后会报的 `call` / `pause` / `focus-loss` / `app-killed`。缺口是从分段算出来的，不是存的表。
 
 ### PUT /v1/segments/{segmentId}
