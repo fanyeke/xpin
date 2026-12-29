@@ -69,6 +69,9 @@ class UploadLoop(
    */
   private fun scheduleWakeUp() {
     if (uploader.unauthorized) return
+    // Nothing is uploaded while no computer address is configured, so there is no wake-up to
+    // schedule either: the v0.1.2 loop re-armed itself every second (issue #11 K4).
+    if (!uploader.isConfigured()) return
     try {
       val nextAt = uploader.nextDueAtMs() ?: return
       val waitMs = (nextAt - nowMs()).coerceAtLeast(MIN_WAKE_MS)

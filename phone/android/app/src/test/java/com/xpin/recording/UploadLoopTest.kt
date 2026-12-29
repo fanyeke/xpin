@@ -49,6 +49,33 @@ internal class ClosingSqlDatabase(
   }
 }
 
+/**
+ * Counts the statements a queue pass issues. A upload loop that spins with nowhere to upload shows
+ * up here as `update` calls on every tick (issue #11 K4).
+ */
+internal class CountingSqlDatabase(private val db: JdbcSqlDatabase) : SqlDatabase {
+  var updates = 0
+    private set
+  var queries = 0
+    private set
+
+  override fun exec(sql: String) = db.exec(sql)
+
+  override fun update(sql: String, args: List<Any?>): Int {
+    updates += 1
+    return db.update(sql, args)
+  }
+
+  override fun query(sql: String, args: List<Any?>): List<Array<Any?>> {
+    queries += 1
+    return db.query(sql, args)
+  }
+
+  override fun transaction(block: () -> Unit) = db.transaction(block)
+
+  override fun close() = db.close()
+}
+
 class UploadLoopTest {
   @get:Rule
   val temp = TemporaryFolder()
@@ -128,10 +155,29 @@ class UploadLoopTest {
   }
 
   @Test
+  fun `a pending row is not polled again while no server address is configured`() {
+    val db = CountingSqlDatabase(JdbcSqlDatabase.open(File(temp.root, "queue.db")))
+    val queue = SegmentQueue(db)
+    val loop = loop(db, serverUrl = "")
+    addSegment(queue, "dev-1-1", 0L)
+    val writesBefore = db.updates
+
+    loop.request()
+
+    assertTrue("no wake-up may be scheduled: $wakeUps", wakeUps.isEmpty())
+    assertEquals(
+      "the queue is not written to while there is nowhere to upload",
+      writesBefore,
+      db.updates,
+    )
+    assertEquals(1, statusChanges)
+  }
+
+  @Test
   fun `a backed-off row wakes the loop when it becomes due`() {
     val db = ClosingSqlDatabase(JdbcSqlDatabase.open(File(temp.root, "queue.db")))
     val queue = SegmentQueue(db)
-    val loop = loop(db)
+    val loop = loop(db, serverUrl = "http://10.0.2.2:8790")
     val nextAt = clock.nowMs() + 30_000L
     addSegment(queue, "dev-1-1", nextAt)
 

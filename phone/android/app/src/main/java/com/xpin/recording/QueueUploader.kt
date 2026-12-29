@@ -36,6 +36,10 @@ class QueueUploader(
 
   fun processDue(): Int {
     if (unauthorized) return 0
+    // No computer address yet: there is nobody to upload to, so not even a row is touched. The
+    // v0.1.2 loop marked each row `uploading` and restored it on every tick, which wrote to
+    // SQLite once a second (issue #11 K4).
+    if (!isConfigured()) return 0
     var delivered = 0
     for (entry in queue.due(clock.nowMs())) {
       when (step(entry)) {
@@ -49,6 +53,9 @@ class QueueUploader(
 
   /** Earliest moment a pending row becomes due again, or null when nothing is waiting. */
   fun nextDueAtMs(): Long? = queue.nextPendingAtMs()
+
+  /** False while no computer address is configured: the loop has nothing to wait for. */
+  fun isConfigured(): Boolean = uploader.isConfigured()
 
   private fun step(entry: QueueEntry): Step {
     val file = File(entry.wavPath)

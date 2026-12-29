@@ -225,6 +225,24 @@ class QueueUploaderTest {
   }
 
   @Test
+  fun `without a server address no row is written and nothing is attempted`() {
+    addSegment("dev-1-1")
+    val counting = CountingSqlDatabase(JdbcSqlDatabase.open(File(temp.root, "queue.db")))
+    val counted = SegmentQueue(counting)
+    val worker = QueueUploader(counted, SegmentUploader({ "" }, { token }, shanghai), clock)
+
+    assertEquals(0, worker.processDue())
+
+    assertEquals("the queue is not written to while there is nowhere to upload", 0, counting.updates)
+    assertEquals(0, server.requestCount)
+    val row = counted.get("dev-1-1")!!
+    assertEquals(QueueStatus.PENDING, row.status)
+    assertEquals(0, row.attempts)
+    assertEquals(0L, row.nextAttemptAtMs)
+    counting.close()
+  }
+
+  @Test
   fun `409 counts as delivered and 2xx bodies do not matter`() {
     addSegment("dev-1-1-1", startedAtMs = 1_000L)
     addSegment("dev-1-1-2", startedAtMs = 2_000L)
