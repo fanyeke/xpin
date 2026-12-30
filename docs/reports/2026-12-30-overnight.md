@@ -62,6 +62,48 @@
 - 机型引导按 `compat/oem-guides.json` 的全部步骤渲染（4–5 步），不是严格三步；要三步只需在 GuideScreen 过滤。
 - Node 门槛提到 22.5（`node:sqlite`）。
 
+
+## 第二轮：审查与修复（06:40 起）
+
+用户要求再审查一遍并做构建。按 dev-review 两轴派了 5 个只读审查和 1 个独立验收，整合分支 `5c2a6d7` 从零构建全过，端到端主链路跑通（53 段手机分段 100% 上传转写、真实 LLM 出 7 张卡、删除级联正确），但审查与验收合计抓出 **3 个 P0、十余个 P1**。五份审查结论一致：fix first。
+
+### 抓到的缺陷与修复（全部 TDD，先红后绿）
+
+| 缺陷 | 级别 | 发现者 | 修复（分支 → 新头） |
+|---|---|---|---|
+| 点"停止"录音后上传线程撞上已关闭的 queue.db，App 必崩 | P0 | 验收 | #25 `2e4f09d`：uploadLoop 整段 try/catch；onDestroy 等线程退出再关库 |
+| VAD 关→开切换会删掉正在录的整段 | P0 | Kotlin 审查 | #25：discard 由引擎字节判定 |
+| `POST /v1/health` 电脑端没有接收方，手机队列只进不出 | P0 | 规格审查 + 验收 | #22 `2293dc9`：路由、校验、`health_events` 表、管理页最近事件（26 条测试） |
+| 收件箱卡片模式正文空白（Deck 里 WebView 高度塌成 0） | P1 | 验收 | #24 `c5edc03`：顶层卡片 fill，正文按实测高度撑开；模拟器实证 WebView 1144 px |
+| "听原音"切片无 RIFF 头，MediaPlayer 播不出 | P1 | 两份审查 | #24：先写 44 字节头；实证 `RIFF`、logcat 无错误 |
+| 转写在途时删天/重传，旧结果回写 | P1 | 核心审查 | #22：await 后同步重读行，非 transcribing 即丢弃 |
+| 删某天时正在跑的 run 会复活卡片 | P1 | Agent 审查 | #23 `917905b`：写卡前查段为空 → run failed `day_deleted` |
+| 按天删除会被手机核对 10 分钟内推回 | P1 | 三方 | #22 加墓碑 `deletedAt`；#25 Reconciler 不重传墓碑前的段 |
+| 采集线程死亡后服务永远"录音中" | P1 | Kotlin 审查 | #25：AudioSource 接缝，错误→PAUSED，30 s 后重启（最多 3 次） |
+| 未配地址时上传循环 1 Hz 空转写库 | P1 | Kotlin 审查 | #25：NOT_CONFIGURED 不排唤醒 |
+| target 37 缺 `ACCESS_LOCAL_NETWORK` | P1 | 两份审查 | #25：清单声明、权限页 37+ 多一步、自查加项 |
+| `trigger` 永远发 continuous | P1 | 规格审查 | #25：按 VAD 状态填 `vad`/`continuous` |
+| 首页"已上传"恒为 0（两套统计口径） | P2 | 验收 | #25：改队列 done 计数，成功删 `.meta` |
+| SenseVoice 对纯静音幻觉出"我" | P2 | 验收 | #22：去掉整段兜底识别 |
+| 列表改已反馈卡片界面不动；回滚撤错卡；离开页面不停音频 | P1 | RN 审查 | #24：`decide` 动作、`undo{cardId}`、unmount stop |
+| loopback `/admin` 写接口可被网页 CSRF 删天 | P2 | 核心审查 | #22：cross-site Origin/Sec-Fetch-Site → 403 |
+| 并发 PUT 同 id 共用 `.tmp` | P2 | 核心审查 | #22：随机后缀 |
+| 204 覆盖不清旧转写/判定/缺口 | P2 | 核心审查 | #22：事务内清理，gaps 加 segment_id |
+| `/theme?next=` 制表符开放重定向 | P2 | Agent 审查 | #23：拒绝控制字符 |
+| LLM 超时只盖响应头 | P2 | Agent 审查 | #23：body 进 race |
+| 记忆条目粘连、换行注入标题、prompt 自相矛盾、空事件仍打卡片 | P2 | Agent 审查 | #23：四条各修，run 新增 `no_events` |
+| 文档与契约漂移（docs/04 接口表、server.md 停在 v0.1.0、README/AGENTS 现状） | P1 | 规格审查 | PR #26 `docs/contract-alignment` |
+
+### 整合树复验
+
+修复后重新按序合并到 `integration/v0.1.x-stack` @ `29dbdb4`：整树 `scripts/ci.sh` → `CI: PASS`，server 612 通过、jest 242、Kotlin 235。第二轮端到端（13 项缺陷回归 + 从零构建）结果见文末"第二轮复验"。
+
+### 仍未修（排到下一轮）
+
+- 手机 `tsc --noEmit` 在 test-utils 的 jest 假对象上有类型报错（CI 不跑 phone tsc）；`ACCESS_LOCAL_NETWORK` 只检查不请求；`smoke.sh` 仍断言 `trigger: continuous`；`package-lock.json` 版本号未同步。
+- 配对码可被爆破（无尝试限制）、inbox `handled` 缓存不淘汰、启动不清残留 `.tmp`、`/admin/asr/compare` 无超时、LAN 下网页无 token 通道、`?from=&to=` 文档与实现、evidence 不校验归属事件、反馈写两表不在一个事务。
+- `pattern` 卡柱状图柱子等高（模型输出未命中白名单 height 写法）。
+
 ## 分支本身的问题（集成时发现并已在集成分支修正，PR 分支未改）
 
 - v0.1.4 的测试还用 v0.1.0 的旧接口（`runWhisper`、手工拼 Config），合入 v0.1.3 后要改成 `providers` / `loadConfig` / `XPIN_SKIP_AUTH`。
