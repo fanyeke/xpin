@@ -2,6 +2,8 @@ import React from 'react';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import {UnauthorizedError} from '../../src/inbox/api';
 import {InboxScreen} from '../../src/inbox/InboxScreen';
+import {createNativePlayer} from '../../src/inbox/player';
+import {makeFakeBridge} from '../../test-utils/fakeBridge';
 import {hoshizora, inboxCards, makeFakeInboxClient, makeFakePlayer} from '../../test-utils/fakeInbox';
 
 const DAY = '2026-12-29';
@@ -168,6 +170,19 @@ describe('收件箱页 · 卡片堆叠', () => {
     expect(await screen.findByTestId('inbox-empty')).toBeOnTheScreen();
   });
 
+  test('读不出收件箱时错误提示只渲染一份，不重复挂同一个 testID', async () => {
+    const {fake} = await setup({loadFailure: new Error('电脑端没有响应')});
+    expect(await screen.findByTestId('inbox-error')).toBeOnTheScreen();
+    expect(screen.getAllByTestId('inbox-error')).toHaveLength(1);
+
+    await act(async () => {
+      fake.emit({state: 'error', segmentId: 'seg-01', message: '这段音频播不出来'});
+    });
+
+    expect(screen.getAllByTestId('inbox-error')).toHaveLength(1);
+    expect(screen.getByTestId('inbox-error')).toHaveTextContent('这段音频播不出来');
+  });
+
   test('401 时通知上层需要重新配对', async () => {
     const {onUnauthorized} = await setup({loadFailure: new UnauthorizedError('需要重新配对')});
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
@@ -303,6 +318,32 @@ describe('收件箱页 · 听原音', () => {
     });
 
     expect(fake.stopped).toBe(1);
+  });
+
+  test('听原音遇到原生 E_UNAUTHORIZED 时按未配对处理，回首页重新配对', async () => {
+    const bridge = makeFakeBridge();
+    bridge.playEvidence.mockRejectedValueOnce(
+      Object.assign(new Error('需要重新配对'), {code: 'E_UNAUTHORIZED'}),
+    );
+    const player = createNativePlayer(bridge, 'http://10.0.2.2:8790', 'token-a');
+    const client = makeFakeInboxClient();
+    const onUnauthorized = jest.fn();
+    await render(
+      <InboxScreen
+        client={client}
+        day={DAY}
+        theme={hoshizora}
+        player={player}
+        onBack={jest.fn()}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+    await screen.findByTestId('deck-top');
+
+    await fireEvent.press(screen.getByTestId('play-c-01'));
+
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('inbox-error')).toBeNull();
   });
 
   test('播放出错时回到听原音并提示', async () => {

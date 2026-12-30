@@ -25,6 +25,8 @@ export type Card = {
   html: string;
   evidence: Evidence[];
   eventIds?: string[];
+  /** Extra class names the Agent declares for a template of its own (docs/04 §7.4a). */
+  classes?: string[];
   feedback: FeedbackValue | null;
   createdAt?: string;
   runId?: number;

@@ -22,11 +22,15 @@ export class HttpError extends Error {
 const FEEDBACK_VALUES: FeedbackValue[] = ['useful', 'not_useful', 'dont_show_again'];
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 120_000;
+/** How long one request may hang before it is aborted; `generate` gets its own longer budget. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 export type InboxClientOptions = {
   serverUrl: string;
   token: string;
   fetchImpl?: typeof fetch;
+  /** Per-request timeout; tests shrink it instead of waiting out the default. */
+  timeoutMs?: number;
 };
 
 export type GenerateOptions = {
@@ -106,6 +110,10 @@ export function toCard(raw: unknown): Card | null {
   };
   if (Array.isArray(record.eventIds)) {
     card.eventIds = record.eventIds.filter((entry): entry is string => typeof entry === 'string');
+  }
+  if (Array.isArray(record.classes)) {
+    const classes = record.classes.filter((entry): entry is string => typeof entry === 'string');
+    if (classes.length > 0) card.classes = classes;
   }
   const createdAt = asString(record.createdAt);
   if (createdAt !== '') card.createdAt = createdAt;
@@ -197,28 +205,56 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+function timeoutMessage(timeoutMs: number): string {
+  const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+  return `电脑端没有响应：请求超时（${seconds} 秒）`;
+}
+
 export function createInboxClient(options: InboxClientOptions): InboxClient {
   const base = trimTrailingSlash(options.serverUrl.trim());
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as typeof fetch | undefined);
+  const requestTimeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
-  const request = async (path: string, init?: {method?: string; body?: unknown}): Promise<unknown> => {
+  const request = async (
+    path: string,
+    init?: {method?: string; body?: unknown},
+    timeoutMs: number = requestTimeoutMs,
+  ): Promise<unknown> => {
     if (base === '') throw new Error('还没配置电脑地址');
     if (fetchImpl === undefined) throw new Error('这台手机没有可用的网络请求');
     const headers: Record<string, string> = {accept: 'application/json'};
     if (options.token !== '') headers.authorization = `Bearer ${options.token}`;
     if (init?.body !== undefined) headers['content-type'] = 'application/json';
 
+    // One hanging request must not freeze the screen: abort the fetch and settle on the timeout
+    // even when the platform fetch ignores the signal.
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(timeoutMessage(timeoutMs)));
+      }, timeoutMs);
+    });
+
     let response: Response;
     try {
-      response = await fetchImpl(`${base}${path}`, {
-        method: init?.method ?? 'GET',
-        headers,
-        body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-      });
+      response = await Promise.race([
+        fetchImpl(`${base}${path}`, {
+          method: init?.method ?? 'GET',
+          headers,
+          body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+          signal: controller.signal,
+        }),
+        timeout,
+      ]);
     } catch (error) {
+      if (controller.signal.aborted) throw new Error(timeoutMessage(timeoutMs));
       throw new Error(
         `连不上电脑端：${error instanceof Error ? error.message : String(error)}`,
       );
+    } finally {
+      clearTimeout(timer);
     }
 
     let payload: unknown = null;
@@ -272,11 +308,14 @@ export function createInboxClient(options: InboxClientOptions): InboxClient {
     const timeoutMs = generateOptions.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     let payload: unknown;
     try {
-      payload = await request(`/v1/inbox/${encodeURIComponent(day)}/generate`, {method: 'POST'});
+      payload = await request(
+        `/v1/inbox/${encodeURIComponent(day)}/generate`,
+        {method: 'POST'},
+        Math.max(requestTimeoutMs, timeoutMs),
+      );
     } catch (error) {
-      if (error instanceof HttpError && error.status === 409 && /already_generated|unknown_card/.test(error.message)) {
-        return fetchInbox(day);
-      }
+      // 409 means the computer already has (or is already making) this day's cards whichever
+      // reason it wrote: read whatever is there instead of failing the tap.
       if (error instanceof HttpError && error.status === 409) return fetchInbox(day);
       throw error;
     }
@@ -289,7 +328,7 @@ export function createInboxClient(options: InboxClientOptions): InboxClient {
       generateOptions.onProgress?.('电脑端正在读这一天的转写');
       return waitForRun(runId as string | number, day, pollMs, timeoutMs, generateOptions.onProgress);
     }
-    return fetchInbox(day);
+    throw new Error('电脑端没有给出生成结果：既没有 cards 也没有 runId');
   };
 
   const fetchThemes = async (): Promise<ThemeIndex> => {

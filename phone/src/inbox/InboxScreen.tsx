@@ -195,6 +195,9 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
   const total = cards.length;
   const remaining = remainingCount(state);
   const finished = isFinished(state);
+  // One notice for both kinds of failure: rendering the action error and the load error side by
+  // side used to put two nodes with the same testID in the tree.
+  const shownError = error ?? (state.phase === 'error' ? state.error ?? '收件箱读不出来' : null);
   const sheetColor = palette?.paper ?? colors.paper;
   const ink = palette?.ink ?? colors.inkPrimary;
   const muted = palette?.muted ?? colors.inkMuted;
@@ -233,14 +236,9 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
       </View>
 
       <View style={[styles.sheet, {backgroundColor: sheetColor}]}>
-        {error !== null ? (
+        {shownError !== null ? (
           <Notice>
-            <Text testID="inbox-error">{error}</Text>
-          </Notice>
-        ) : null}
-        {state.phase === 'error' ? (
-          <Notice>
-            <Text testID="inbox-error">{state.error ?? '收件箱读不出来'}</Text>
+            <Text testID="inbox-error">{shownError}</Text>
           </Notice>
         ) : null}
 

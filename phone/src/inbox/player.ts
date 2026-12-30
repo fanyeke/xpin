@@ -4,6 +4,8 @@
  * hands over what to play and reports whether a card is currently playing.
  */
 
+import {UnauthorizedError} from './api';
+
 export type PlayRequest = {
   segmentId: string;
   offsetMs: number;
@@ -37,14 +39,24 @@ export interface AudioBridge {
 
 export function createNativePlayer(bridge: AudioBridge, serverUrl: string, token: string): AudioPlayer {
   return {
-    play: request =>
-      bridge.playEvidence(
-        serverUrl,
-        token,
-        request.segmentId,
-        request.offsetMs,
-        request.durationMs,
-      ),
+    play: async request => {
+      try {
+        await bridge.playEvidence(
+          serverUrl,
+          token,
+          request.segmentId,
+          request.offsetMs,
+          request.durationMs,
+        );
+      } catch (error) {
+        // The native slice client rejects with `E_UNAUTHORIZED` when the computer refused the
+        // token; turn it into the same error the HTTP client throws so the screen re-pairs.
+        if ((error as {code?: string} | null)?.code === 'E_UNAUTHORIZED') {
+          throw new UnauthorizedError('需要重新配对');
+        }
+        throw error;
+      }
+    },
     stop: () => bridge.stopAudio(),
     onState: listener => bridge.onAudioState(listener),
   };

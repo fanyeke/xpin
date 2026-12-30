@@ -81,11 +81,20 @@ function mmss(ms: number): string {
   return `${Math.floor(totalSeconds / 60)}:${pad2(totalSeconds % 60)}`;
 }
 
-/** Footer evidence label: `片段 a3f2 · 0:48`. */
+/** Segment ids are long (`<deviceId>-<bootSeq>-<seq>`); the footer only shows the head of one. */
+const SEGMENT_ID_HEAD = 8;
+
+function shortSegmentId(segmentId: string): string {
+  return segmentId.length > SEGMENT_ID_HEAD
+    ? `${segmentId.slice(0, SEGMENT_ID_HEAD)}…`
+    : segmentId;
+}
+
+/** Footer evidence label: `片段 a3f2 · 0:48`; long ids keep their first eight characters. */
 export function evidenceLabel(card: Card): string {
   const first = card.evidence[0];
   if (first === undefined) return '没有出处';
-  return `片段 ${first.segmentId} · ${mmss(evidenceDurationMs(first))}`;
+  return `片段 ${shortSegmentId(first.segmentId)} · ${mmss(evidenceDurationMs(first))}`;
 }
 
 /** Compact feedback wording shared by the deck buttons and the feed rows. */
