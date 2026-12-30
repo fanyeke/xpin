@@ -7,6 +7,7 @@ import {createNativePlayer, unavailablePlayer} from '../inbox/player';
 import type {ThemeIndex, ThemeManifest} from '../inbox/themeVars';
 import {getNativeBridge} from './native';
 import type {RecorderBridge} from './native';
+import {shouldRequestReconcile} from './reconcile';
 import {GuideScreen} from '../keepalive/screens/GuideScreen';
 import {guideFor} from '../keepalive/guide';
 import {shouldRefreshKeepAlive} from '../keepalive/refresh';
@@ -107,7 +108,13 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     }
   }, [activeBridge]);
 
-  const brand = useMemo(() => guideFor(device?.brandId ?? ''), [device]);
+  const [previewBrandId, setPreviewBrandId] = useState<string | null>(null);
+  const detectedBrandId = device?.brandId ?? '';
+  // 机型识别不到时可以手动选一个品牌预览，选中后步骤与进度都跟着那个品牌。
+  const brand = useMemo(
+    () => guideFor(previewBrandId ?? detectedBrandId),
+    [previewBrandId, detectedBrandId],
+  );
 
   const refreshDevice = useCallback(async () => {
     try {
@@ -121,6 +128,47 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
   }, [activeBridge]);
 
   const lastKeepAliveAtRef = useRef<number | null>(null);
+  const lastReconcileAtRef = useRef<number | null>(null);
+  const paired = settings?.paired === true;
+
+  /**
+   * Asks the recorder service for a maintenance run: upload the queue and reconcile today and
+   * yesterday with the computer, without capturing audio (issue #27 N2). Coming back to the
+   * foreground is throttled; the home screen's "立即核对" is the unthrottled entry.
+   */
+  const requestReconcile = useCallback(
+    async (force: boolean): Promise<void> => {
+      if (!paired) {
+        return;
+      }
+      const now = Date.now();
+      if (!force && !shouldRequestReconcile(lastReconcileAtRef.current, now)) {
+        return;
+      }
+      lastReconcileAtRef.current = now;
+      try {
+        await activeBridge.reconcileNow();
+      } catch (e) {
+        // A background app or a stale token: the throttle window is not used up, so the next
+        // foreground tries again. The unthrottled button reports the failure instead.
+        lastReconcileAtRef.current = null;
+        if (force) {
+          throw e;
+        }
+      }
+    },
+    [activeBridge, paired],
+  );
+
+  const handleReconcile = useCallback(async () => {
+    setError(null);
+    try {
+      await requestReconcile(true);
+    } catch (e) {
+      setError(`立即核对失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    await refreshStatus();
+  }, [requestReconcile, refreshStatus]);
 
   const refreshKeepAlive = useCallback(
     async (force = false) => {
@@ -200,6 +248,7 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     const appStateSubscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
         refreshKeepAlive();
+        requestReconcile(false);
       }
     });
     return () => {
@@ -213,7 +262,16 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     refreshSettings,
     refreshDevice,
     refreshKeepAlive,
+    requestReconcile,
   ]);
+
+  // Opening the app while paired is the other half of "back to the foreground": a cold start
+  // emits no AppState change, and a deleted day has to be cleaned up without waiting for one.
+  useEffect(() => {
+    if (paired) {
+      requestReconcile(false);
+    }
+  }, [paired, requestReconcile]);
 
   const run = useCallback(
     async (label: string, action: () => Promise<void>) => {
@@ -301,6 +359,18 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
       await refreshSettings();
     },
     [activeBridge, refreshSettings],
+  );
+
+  const handleSelectGuideBrand = useCallback(
+    async (brandId: string) => {
+      setPreviewBrandId(brandId);
+      try {
+        setGuideDone(await activeBridge.getGuideProgress(brandId));
+      } catch {
+        setGuideDone([]);
+      }
+    },
+    [activeBridge],
   );
 
   const handleToggleGuideStep = useCallback(
@@ -397,7 +467,10 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     return (
       <GuideScreen
         device={device}
+        brand={brand}
+        previewBrandId={previewBrandId}
         doneSteps={guideDone}
+        onSelectBrand={handleSelectGuideBrand}
         onToggleStep={handleToggleGuideStep}
         onOpenStep={handleOpenGuideStep}
         onBack={() => setScreen('home')}
@@ -488,6 +561,7 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
       theme={theme}
       keepAlive={keepAlive}
       onRunSelfCheck={handleRunSelfCheck}
+      onReconcile={handleReconcile}
       onOpenGuide={() => setScreen('keepalive')}
       onStart={handleStart}
       onPause={handlePause}

@@ -88,6 +88,14 @@ class QueueUploader(
         queue.markFailed(entry.segmentId, "413 payload too large")
         Step.CONTINUE
       }
+      UploadOutcome.DROPPED -> {
+        // The user deleted that day on the computer: the row is closed without an upload and the
+        // phone keeps neither the audio nor the pending sidecar (issue #27 O1).
+        queue.markDropped(entry.segmentId)
+        store?.dropSegment(entry.segmentId)
+        file.delete()
+        Step.CONTINUE
+      }
       UploadOutcome.RETRYABLE_FAILURE -> {
         retry(entry)
         Step.CONTINUE

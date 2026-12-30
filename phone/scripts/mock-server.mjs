@@ -284,10 +284,15 @@ const server = createServer((req, res) => {
         return;
       }
       const day = url.searchParams.get('day') ?? '';
-      const segmentIds = [...segmentsByDay.entries()]
-        .filter(([, segmentDay]) => segmentDay === day)
-        .map(([id]) => id)
-        .sort();
+      // A deleted day has no rows left on the computer: DELETE /v1/days drops them, and the
+      // tombstone is all that remains (docs/dev/retention.md).
+      const deleted = deletedAtByDay.has(day);
+      const segmentIds = deleted
+        ? []
+        : [...segmentsByDay.entries()]
+            .filter(([, segmentDay]) => segmentDay === day)
+            .map(([id]) => id)
+            .sort();
       const deletedAt = deletedAtByDay.get(day) ?? null;
       console.log(
         JSON.stringify({result: 'STATUS 200', day, received: segmentIds.length, deletedAt}),
@@ -496,9 +501,19 @@ const server = createServer((req, res) => {
         send(res, 401, {error: 'unauthorized'});
         return;
       }
-      writeFileSync(join(outDir, `${segmentId}.wav`), body);
       const startedAt = req.headers['x-xpin-started-at'];
       const day = typeof startedAt === 'string' ? startedAt.slice(0, 10) : '';
+      const droppedAt = deletedAtByDay.get(day);
+      const startedAtMs = typeof startedAt === 'string' ? Date.parse(startedAt) : NaN;
+      if (droppedAt !== undefined && Number.isFinite(startedAtMs) && startedAtMs <= droppedAt) {
+        // Recorded before the day was deleted: nothing is stored and the phone is told it was a
+        // drop, not a delivery (server.ts, issue #27 O1).
+        console.log(JSON.stringify({result: 'PUT 204 dropped', segmentId, day}));
+        res.writeHead(204, {'x-xpin-dropped': 'day-deleted'});
+        res.end();
+        return;
+      }
+      writeFileSync(join(outDir, `${segmentId}.wav`), body);
       segmentsByDay.set(segmentId, day);
       const headers = {};
       for (const name of loggedHeaders) {

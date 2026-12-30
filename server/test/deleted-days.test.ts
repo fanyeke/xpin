@@ -124,6 +124,9 @@ describe('deleted days keep a tombstone for the phone reconciler (docs/dev/reten
     const response = await put('pixel8-20261229-0007', before);
     // Recorded before the delete: nothing to keep, and the phone is told "success" so it stops retrying.
     expect(response.status).toBe(204);
+    // 204 alone cannot be told apart from an idempotent re-upload, so the phone would file the
+    // segment as delivered and its reconciler would push it up again every ten minutes (issue #27 O1).
+    expect(response.headers.get('x-xpin-dropped')).toBe('day-deleted');
 
     expect(db.listDaySegments(DAY)).toEqual([]);
     expect(await status()).toEqual({

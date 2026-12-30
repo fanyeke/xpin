@@ -1,5 +1,5 @@
 import React from 'react';
-import {render, screen} from '@testing-library/react-native';
+import {act, render, screen} from '@testing-library/react-native';
 import {CardHtml} from '../../src/inbox/CardHtml';
 import {cardDocumentHtml} from '../../src/inbox/cardDocument';
 import {
@@ -202,6 +202,35 @@ describe('CardHtml 组件', () => {
     expect(webview.props.scrollEnabled).toBe(false);
     expect(webview.props.injectedJavaScript).toContain('ReactNativeWebView.postMessage');
     expect(webview.props.originWhitelist).toEqual(['about:blank']);
+  });
+
+  test('高度只量 .card 元素，不用视口高度（列表卡撑满一屏的问题）', async () => {
+    await render(<CardHtml card={card} theme={hoshizora} testID="html-c1" />);
+    const script = screen.getByTestId('html-c1').props.injectedJavaScript as string;
+
+    // 内容不足一屏时 documentElement.scrollHeight 等于视口高度，量它会把卡片自锁在整屏高。
+    expect(script).toMatch(/querySelector\(['"]\.card['"]\)/);
+    expect(script).toContain('getBoundingClientRect()');
+    expect(script).not.toContain('scrollHeight');
+    expect(script).not.toContain('offsetHeight');
+    // 字体或图片撑开内容后要重新上报。
+    expect(script).toContain('ResizeObserver');
+  });
+
+  test('报回高度后 WebView 跟着变高，坏数据被忽略', async () => {
+    await render(<CardHtml card={card} theme={hoshizora} testID="html-c1" />);
+    const webview = screen.getByTestId('html-c1');
+    const before = JSON.stringify(webview.props.style);
+
+    await act(async () => {
+      webview.props.onMessage({nativeEvent: {data: 'nonsense'}});
+    });
+    expect(JSON.stringify(screen.getByTestId('html-c1').props.style)).toBe(before);
+
+    await act(async () => {
+      screen.getByTestId('html-c1').props.onMessage({nativeEvent: {data: '450'}});
+    });
+    expect(JSON.stringify(screen.getByTestId('html-c1').props.style)).toContain('450');
   });
 
   test('WebView 的安全开关逐个锁住：不读写文件、不加载混合内容、只放 about:blank', async () => {

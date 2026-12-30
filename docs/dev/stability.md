@@ -70,6 +70,7 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 `QueueUploader.processDue()` 一轮的行为：
 
 - 2xx / 409 → `done`，记 `uploaded_at_ms`；
+- 204 且带 `X-Xpin-Dropped: day-deleted`（用户删掉了这一天，见 [retention.md](retention.md)）→ 行标 `dropped`、删本地 WAV 与 `.meta`，不记 `done`，不进"待上传"；
 - 5xx / 其它 4xx / 网络异常 → `attempts+1` 并按上表排下次时间，到 10 次标 `failed`；
 - 401 → 立刻停下整轮，回调和 `unauthorized` 置位，相关行恢复成原来的 `pending`（不涨 `attempts`），等重新配对后 `clearUnauthorized()`；
 - 413 → 只把这一段标 `failed` 并记 `413 payload too large`，继续下一段；
@@ -96,18 +97,39 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 
 `StatusClient.fetch(day)` 调 `GET /v1/status?day=YYYY-MM-DD`（带 Bearer），返回 `{day, received, transcribed, segmentIds, deletedAt}`；`deletedAt` 是用户在电脑端删掉这一天的时刻（毫秒，没删过是 `null`，读不成数字也按没删处理），401 单独回 `Unauthorized`。
 
-`RecorderService` 在上传队列空、已配对时触发核对（同一进程里最多每 10 分钟一次，网络恢复时提前），对今天和昨天各做一次。`Reconciler.reconcile` 的规则：
+`RecorderService` 在上传队列空、已配对时触发核对（同一进程里最多每 10 分钟一次，网络恢复时提前），对今天和昨天各做一次。
+
+服务不在录音时由**维护模式**接手（#27 N2）：`RecorderService` 的 intent extra `mode=maintenance`（`ServiceStarts.of` 认它，且它永远不等于一次录音）只跑上传队列与一次核对，不采集、不进前台、不显示录音通知；队列空且核对返回后自己 `stopSelf()`，30 秒（`DRAIN_TIMEOUT_MS`）兜底退出，另有 `Handler` 定时器到点检查。原生模块的 `reconcileNow()` 起这次维护，`react-native` 侧 `RecorderApp` 有两个入口：
+
+- App 回前台（`AppState` 变 `active`）且已配对时调用，60 秒节流（`shouldRequestReconcile`）；打开 App 也算一次（冷启动不发 `AppState` 变化事件）；
+- 首页的「立即核对」按钮（只在已配对时显示），不受节流限制，失败在首页显示错误。
+
+维护启动会把 10 分钟窗口清零，所以「停止录音 → 电脑上删掉今天 → 回 App」不必等下一个核对周期，24 小时本地清理也走同一次核对。
+
+`Reconciler.reconcile` 的规则：
 
 | 情况 | 动作 |
 | --- | --- |
-| 本地 `done` 行、该日期、服务端列表里没有、WAV 还在，且服务端没给 `deletedAt`（或 `uploadedAtMs >= deletedAt`） | 重新入队（`pending`、`attempts=0`、立即到期） |
-| 本地 `done` 行、服务端没列出、且 `uploadedAtMs < deletedAt`（用户已在电脑端删掉这一天） | 不重新入队，保留 `done`，删本地 WAV，记进 `ReconcileReport.dropped` |
+| 本地 `done` 行、该日期、服务端列表里没有、WAV 还在，且服务端没给 `deletedAt`（或 `startedAtMs >= deletedAt`） | 重新入队（`pending`、`attempts=0`、立即到期） |
+| 本地 `done` 行、服务端没列出、且 `startedAtMs < deletedAt`（用户已在电脑端删掉这一天） | 不重新入队，保留 `done`，删本地 WAV，记进 `ReconcileReport.dropped` |
 | 同上但 WAV 已被删 | 记进 `missingLocal`，不改状态 |
 | 本地 `done` 行、服务端有、`now - uploadedAt ≥ 保留时长` | 删除本地 WAV 并写日志（`reconciler: deleted uploaded wav …`） |
 | 服务端有但手机不认识的分段 | 不动 |
 | 别的日期、`pending` / `failed` 行 | 不动 |
 
 保留时长来自设置项 `cleanup_after_hours`，默认 24 小时（`Reconciler.DEFAULT_RETENTION_MS`）。
+
+## 5.1 停止时把最后几段传完（#27 N1）
+
+用户点停止（通知的“停止”或首页的停止）时，最后一段只做到“关段入队”。服务不再立刻 `stopSelf()`，而是先留在前台把队列冲干净：
+
+- 通知标题照旧是“已停止”，正文改成“正在上传最后 N 段”，N 是最新一轮 `pendingCount()`；
+- 每跑完一轮上传（`UploadLoop` 的 `onStatusChanged`）看一次队列：空了就 `stopForeground(STOP_FOREGROUND_REMOVE)` + `stopSelf()`；
+- 上限 30 秒（`RecorderService.DRAIN_TIMEOUT_MS`），到点由 `StopDrain` 放弃并写一条 `Log.w`（"gave up waiting after 30000 ms with N segment(s) still pending"），行留在队列里等下次启动，服务本身照常退出；`pendingCount` 只是退避中的行时不会每轮触发上传，所以期限另有 `Handler` 定时器兜底；
+- 这段等待期间 `engine` 不置空，状态快照仍然是 `stopped`（首页显示“已停止”而不是“未录音”）；此时用户再点“开始”会新建引擎并取消这次等待；
+- `onDestroy` 的 `stopUploadExecutor()` 改成 `shutdown()` + `awaitTermination(2 s)`，超时才 `shutdownNow()`：原来的 `shutdownNow()` 会打断在途的 PUT，让最后一段变成 `RETRYABLE_FAILURE` 退避，而此刻已经没有存活的组件再来重试。
+
+`StopDrain` 与通知文案（`RecorderNotice`）都是纯 Kotlin，规则由 `StopDrainTest` / `RecorderNoticeTest` 覆盖。
 
 ## 6. 缺口记录（6.6）
 

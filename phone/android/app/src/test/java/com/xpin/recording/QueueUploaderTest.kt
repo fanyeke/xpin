@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -261,6 +262,37 @@ class QueueUploaderTest {
     assertEquals(0, row.attempts)
     assertEquals(0L, row.nextAttemptAtMs)
     counting.close()
+  }
+
+  @Test
+  fun `a dropped segment closes its row and takes the audio with it`() {
+    addSegment("dev-1-1")
+    val wav = File(temp.root, "dev-1-1.wav")
+    val store = SegmentStore(File(temp.root, "segments"))
+    store.wavFile("dev-1-1").writeBytes(ByteArray(64) { 1 })
+    store.metaFile("dev-1-1").writeText("segmentId=dev-1-1\n")
+    server.enqueue(
+      MockResponse().setResponseCode(204).setHeader("X-Xpin-Dropped", "day-deleted"),
+    )
+    val worker = QueueUploader(
+      queue,
+      SegmentUploader({ baseUrl }, { token }, shanghai),
+      clock,
+      store = store,
+    )
+
+    assertEquals("a dropped segment is not a delivery", 0, worker.processDue())
+
+    val row = queue.get("dev-1-1")!!
+    assertEquals(QueueStatus.DROPPED, row.status)
+    // Not `done`: the computer never stored it, so "已上传 N 段" must not count it.
+    assertNull(row.uploadedAtMs)
+    assertEquals(0, queue.doneCount())
+    // Nothing is left to send: neither the queue nor the disk keeps the segment.
+    assertEquals(0, queue.pendingCount())
+    assertFalse("the local wav goes with the deleted day", wav.exists())
+    assertFalse("the sidecar goes too", store.metaFile("dev-1-1").exists())
+    assertTrue(queue.due(clock.nowMs() + 600_000L).isEmpty())
   }
 
   @Test

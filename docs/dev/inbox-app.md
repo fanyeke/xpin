@@ -18,7 +18,7 @@ RN 源码在 `phone/src/inbox/`，纯逻辑与界面分开，界面不自己算�
 | `cardHtml.ts` | 把白名单后的正文装进带变量的完整 HTML 文档 |
 | `format.ts` | 外壳文案：模板中文名、模板强调色、右上角时间、证据时长与 `片段 id · 0:0`（片段 id 只留前 8 位加省略号） |
 | `player.ts` | `AudioPlayer` 接缝（原生播放 / 测试假播放器） |
-| `CardHtml.tsx` | `react-native-webview` 渲染卡片文档，按内容高度自撑，禁止跳转与滚动 |
+| `CardHtml.tsx` | `react-native-webview` 渲染卡片文档，按内容高度自撑，禁止跳转与滚动；只量 `.card` 元素（`getBoundingClientRect().height`），首帧给最小高度，`ResizeObserver` 回传变化（#27 N3） |
 | `CardShell.tsx` | 原生卡片外壳：模板标记、时间、正文、底部「听原音」+ 证据 + 三个反馈 |
 | `Deck.tsx` | 卡片堆叠：顶层完整（`CardShell` 带 `fill` 撑满容器，正文按 WebView 实测高度撑开）、后两张露边微旋压暗、显式 responder 拖拽跟手、飞出期间锁住 responder、飞出结束后才派发 `onSwipe`，否则回弹 |
 | `FeedList.tsx` | 信息流：全部卡片纵向，已反馈标灰并写「已记下 · 没用/有用/不再推」 |
@@ -67,7 +67,7 @@ RN 桥（`phone/src/recorder/`）：`spec/NativeXpinRecording.ts` 加 `setTheme`
 | 兜底 | 输出里再扫一遍标签：出现 `on*=`、`javascript:`、`href=`、`src=`、`url(`、`expression(` 就整张降级（`degraded: 'blocked'`） |
 | 读不出 | 标签属性写坏了（未闭合引号等）按 `blocked` 降级，绝不原样放行 |
 
-WebView 侧再加一层：`originWhitelist={['about:blank']}`、`onShouldStartLoadWithRequest` 只放 `about:blank`、`domStorageEnabled=false`、`allowFileAccess=false`、`mixedContentMode="never"`；文档里没有 `<script>`，高度上报走 `injectedJavaScript` 的 `ReactNativeWebView.postMessage`。
+WebView 侧再加一层：`originWhitelist={['about:blank']}`、`onShouldStartLoadWithRequest` 只放 `about:blank`、`domStorageEnabled=false`、`allowFileAccess=false`、`mixedContentMode="never"`；文档里没有 `<script>`，高度上报走 `injectedJavaScript` 的 `ReactNativeWebView.postMessage`：只量 `.card` 元素自身的 `getBoundingClientRect().height`（`documentElement.scrollHeight` 在内容不足一屏时等于视口高度，量它会把列表卡自锁成整屏高，见 #27 N3），内容因字体或图片变高时由 `ResizeObserver` 再报一次。
 
 ## 4. 主题变量映射
 

@@ -261,6 +261,40 @@ class ReconcilerTest {
   }
 
   @Test
+  fun `a backlog segment recorded before the delete is dropped even though it uploaded after it`() {
+    // Recorded at 10:00 offline, uploaded at 13:00 — an hour after the day was deleted at 12:00.
+    // The computer drops it as pre-delete data (startedAt <= deletedAt), so judging by upload
+    // time would requeue it every ten minutes forever (issue #27 O1).
+    val wav = File(temp.root, "dev-1-3.wav").apply { writeBytes(ByteArray(32) { 5 }) }
+    queue.enqueue(
+      QueueEntry(
+        segmentId = "dev-1-3",
+        deviceId = "dev-1",
+        wavPath = wav.absolutePath,
+        startedAtMs = shanghaiHour(DAY, 10),
+        durationMs = 10_000L,
+        prevGapMs = 0L,
+        interruptionBefore = "none",
+        trigger = "continuous",
+        status = QueueStatus.DONE,
+        attempts = 0,
+        nextAttemptAtMs = 0L,
+        lastError = null,
+        uploadedAtMs = shanghaiHour(DAY, 13),
+      ),
+    )
+
+    val report = reconciler().reconcile(
+      DAY,
+      StatusResult.Loaded(DAY, 0, 0, emptyList(), deletedAt = shanghaiHour(DAY, 12)),
+    )
+
+    assertTrue("nothing goes back into the queue: ${report.requeued}", report.requeued.isEmpty())
+    assertEquals(listOf("dev-1-3"), report.dropped)
+    assertFalse("the wav of a deleted day goes", wav.exists())
+  }
+
+  @Test
   fun `rows from another day are not touched`() {
     val yesterday = uploadedSegment("dev-1-1", shanghaiHour(DAY, 10) - DAY_MS)
 

@@ -81,6 +81,8 @@ const SEGMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const FEEDBACK_VALUES = new Set<string>(['useful', 'not_useful', 'dont_show_again']);
+/** Value of `X-Xpin-Dropped` on the 204 that answers an upload of a deleted day (issue #27 O1). */
+const DROPPED_DAY_DELETED = 'day-deleted';
 
 class HttpError extends Error {
   status: number;
@@ -410,14 +412,16 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
 
       if (stored.status === 'day_deleted') {
         // The owner deleted this day while the body was arriving: a segment recorded before that
-        // delete is not new data, and the phone is told "success" so it stops re-sending it.
+        // delete is not new data, and the phone is told "success" so it stops re-sending it. The
+        // 204 carries `X-Xpin-Dropped` because a plain 204 is also the idempotent re-upload: the
+        // phone has to tell "delivered" from "the user threw this day away" (issue #27 O1).
         deps.log.info('upload.dropped_deleted_day', {
           segmentId,
           day: stored.day,
           startedAt: meta.startedAt.toISOString(),
           deletedAt: stored.deletedAt,
         });
-        res.writeHead(204);
+        res.writeHead(204, { 'x-xpin-dropped': DROPPED_DAY_DELETED });
         res.end();
         return;
       }

@@ -5,7 +5,10 @@ enum class QueueStatus(val wire: String) {
   PENDING("pending"),
   UPLOADING("uploading"),
   DONE("done"),
-  FAILED("failed");
+  FAILED("failed"),
+
+  /** The user deleted that day on the computer: the row is closed and keeps no local audio. */
+  DROPPED("dropped");
 
   companion object {
     fun fromWire(value: String): QueueStatus? = entries.firstOrNull { it.wire == value }
@@ -97,7 +100,9 @@ class SegmentQueue(private val db: SqlDatabase) {
       listOf(QueueStatus.PENDING.wire, nowMs),
     ).map { mapRow(it) }
 
-  fun pendingCount(): Int = count("WHERE status <> ?", listOf(QueueStatus.DONE.wire))
+  /** Rows still waiting to go up: pending, uploading and failed. */
+  fun pendingCount(): Int =
+    count("WHERE status NOT IN (?, ?)", listOf(QueueStatus.DONE.wire, QueueStatus.DROPPED.wire))
 
   /** Rows the computer confirmed: what the home screen's "已上传 N 段" shows. */
   fun doneCount(): Int = count("WHERE status = ?", listOf(QueueStatus.DONE.wire))
@@ -154,6 +159,14 @@ class SegmentQueue(private val db: SqlDatabase) {
     db.update(
       "UPDATE segments SET status = ?, last_error = ? WHERE segment_id = ?",
       listOf(QueueStatus.FAILED.wire, error, segmentId),
+    )
+  }
+
+  /** The day was deleted on the computer: the row is closed without an upload. */
+  fun markDropped(segmentId: String) {
+    db.update(
+      "UPDATE segments SET status = ?, last_error = NULL WHERE segment_id = ?",
+      listOf(QueueStatus.DROPPED.wire, segmentId),
     )
   }
 

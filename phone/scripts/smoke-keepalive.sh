@@ -2,9 +2,9 @@
 # Emulator smoke test for the v0.1.9 keep-alive work (issue #11). NOT run by CI.
 #
 # Covers: brand detection on the emulator (Google/Generic -> the fallback Pixel guide), the guide
-# screen, "立即自查" writing a selfcheck result and POSTing it to /v1/health, and an app killed
-# with `am force-stop` being reported as a type=killed health event with reason=app-killed on the
-# next start.
+# screen, the "预览其他机型" selector rendering the vivo / OPPO / 小米 guides (issue #27), "立即自查"
+# writing a selfcheck result and POSTing it to /v1/health, and an app killed with `am force-stop`
+# being reported as a type=killed health event with reason=app-killed on the next start.
 #
 # Environment overrides: XPIN_MOCK_PORT (8791), XPIN_SMOKE_EMU_PORT (5558),
 # XPIN_SMOKE_KEEP_EMULATOR (1 keeps the AVD), XPIN_MOCK_TOKEN (token the mock hands out).
@@ -359,6 +359,29 @@ for label in 自启动 电池 后台锁定 去应用详情; do
 done
 adb exec-out screencap -p > "$GUIDE_SCREENSHOT"
 echo "screenshot=$GUIDE_SCREENSHOT"
+
+# 机型兼容实证（#27）：模拟器只认得出 Google，非 Pixel 品牌靠引导页的「预览其他机型」选出来。
+ui_scroll_top
+ui_tap_scroll 预览其他机型
+sleep 2
+for entry in "vivo:/tmp/xpin-guide-vivo.png" "OPPO:/tmp/xpin-guide-oppo.png" "小米:/tmp/xpin-guide-xiaomi.png"; do
+  label="${entry%%:*}"
+  shot="${entry##*:}"
+  ui_scroll_top
+  if ui_tap_scroll "$label"; then
+    sleep 2
+    ui_scroll_top
+    adb exec-out screencap -p > "$shot"
+    if ui_has_text "当前识别"; then
+      ok "引导页切到 ${label}，截图 $shot"
+    else
+      bad "引导页切到 ${label} 后没看到「当前识别」"
+    fi
+  else
+    bad "机型选择器里找不到 ${label}"
+  fi
+done
+ui_scroll_top
 
 log "6/8 立即自查 → selfcheck 写入本地并 POST /v1/health"
 ui_tap_text 返回

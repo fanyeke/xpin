@@ -58,6 +58,12 @@ class SegmentStore(val directory: File) {
     metaFile(segmentId).delete()
   }
 
+  /** The segment is gone for good (its day was deleted on the computer): audio and sidecar go. */
+  fun dropSegment(segmentId: String) {
+    metaFile(segmentId).delete()
+    wavFile(segmentId).delete()
+  }
+
   fun cleanupTempFiles() {
     directory.listFiles { file -> file.isFile && file.name.endsWith(TEMP_SUFFIX) }
       ?.forEach { it.delete() }

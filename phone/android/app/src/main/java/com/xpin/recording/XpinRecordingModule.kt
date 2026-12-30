@@ -324,6 +324,28 @@ class XpinRecordingModule(
     )
   }
 
+  /**
+   * Starts the service in maintenance mode: upload the queue and reconcile today and yesterday,
+   * without capturing audio (issue #27 N2). Android 12+ only allows a service to be started from a
+   * visible app, which is where the foreground trigger comes from, so no activity means no run.
+   */
+  override fun reconcileNow(promise: Promise) {
+    if (reactContext.currentActivity == null) {
+      promise.reject("E_BACKGROUND", "reconcileNow must be called from a visible activity")
+      return
+    }
+    try {
+      val intent = Intent(reactContext, RecorderService::class.java)
+        .putExtra(ServiceStarts.EXTRA_MODE, ServiceStarts.MODE_MAINTENANCE)
+      // `startService`, not `startForegroundService`: a maintenance run shows no notification, and
+      // it is started while the app is visible, so the background start restriction does not apply.
+      reactContext.startService(intent)
+      promise.resolve(null)
+    } catch (e: Exception) {
+      promise.reject("E_START_SERVICE", e)
+    }
+  }
+
   /** What the phone is, plus the brand entry the guide screen renders. */
   override fun getDeviceProfile(promise: Promise) {
     val guide = BrandResolver(GuideCatalog.load(reactContext) ?: emptyList())

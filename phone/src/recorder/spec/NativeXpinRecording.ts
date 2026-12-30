@@ -103,6 +103,7 @@ export interface Spec extends TurboModule {
   pause(): Promise<void>;
   resume(): Promise<void>;
   stop(): Promise<void>;
+  reconcileNow(): Promise<void>;
   getDeviceProfile(): Promise<NativeDeviceProfilePayload>;
   getGuideProgress(brandId: string): Promise<Array<string>>;
   setGuideStepDone(brandId: string, stepId: string, done: boolean): Promise<void>;

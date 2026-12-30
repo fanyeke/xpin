@@ -83,14 +83,14 @@ class Reconciler(
   }
 
   /**
-   * True when the local row was uploaded before the computer deleted that day: the segment is gone
-   * because the user removed it, not because the upload was lost. A row uploaded after the deletion
-   * is a real loss and stays requeueable.
+   * True when the segment was recorded before the computer deleted that day: it is gone because the
+   * user removed the day, not because an upload was lost. The computer judges a segment by when it
+   * was recorded (`startedAt <= deletedAt`), so the phone has to use the same field — a backlog
+   * uploaded after the deletion would otherwise be requeued every ten minutes forever (#27 O1).
    */
   private fun wasDeletedOnComputer(entry: QueueEntry, status: StatusResult.Loaded): Boolean {
     val deletedAt = status.deletedAt ?: return false
-    val uploadedAtMs = entry.uploadedAtMs ?: entry.startedAtMs
-    return uploadedAtMs < deletedAt
+    return entry.startedAtMs < deletedAt
   }
 
   companion object {

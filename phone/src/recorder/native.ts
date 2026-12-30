@@ -64,6 +64,11 @@ export interface RecorderBridge extends AudioBridge {
   pause(): Promise<void>;
   resume(): Promise<void>;
   stop(): Promise<void>;
+  /**
+   * Starts the recorder service in maintenance mode: it uploads what is queued and reconciles
+   * today and yesterday with the computer, then stops itself. No audio is captured (#27 N2).
+   */
+  reconcileNow(): Promise<void>;
   getDeviceProfile(): Promise<DeviceProfile>;
   getGuideProgress(brandId: string): Promise<string[]>;
   setGuideStepDone(brandId: string, stepId: string, done: boolean): Promise<void>;
@@ -271,6 +276,7 @@ function unavailableBridge(): RecorderBridge {
     pause: unavailable,
     resume: unavailable,
     stop: unavailable,
+    reconcileNow: unavailable,
     getDeviceProfile: async () => ({
       manufacturer: '',
       brand: '',
@@ -320,6 +326,7 @@ export function createBridge(spec: Spec | null): RecorderBridge {
     pause: () => spec.pause(),
     resume: () => spec.resume(),
     stop: () => spec.stop(),
+    reconcileNow: () => spec.reconcileNow(),
     getDeviceProfile: async () => mapDeviceProfile(await spec.getDeviceProfile()),
     getGuideProgress: async brandId => {
       const done = await spec.getGuideProgress(brandId);
