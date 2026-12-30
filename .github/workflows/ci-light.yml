@@ -1,0 +1,22 @@
+# 轻量 CI：只跑文档校验与 server 测试（约 1 分钟）。
+# Android 与手机 jest 仍在本机跑 scripts/ci.sh；额度恢复后可按需加回。
+name: ci-light
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "server/**"
+      - "docs/**"
+      - "**.md"
+      - ".agents/**"
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node .agents/scripts/verify-docs.mjs --root .
+      - run: cd server && npm ci && npm run typecheck && npm test
