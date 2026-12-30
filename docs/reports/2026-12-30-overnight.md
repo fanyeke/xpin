@@ -98,7 +98,34 @@
 
 修复后重新按序合并到 `integration/v0.1.x-stack` @ `29dbdb4`：整树 `scripts/ci.sh` → `CI: PASS`，server 612 通过、jest 242、Kotlin 235。第二轮端到端（13 项缺陷回归 + 从零构建）结果见文末"第二轮复验"。
 
+
+### 第二轮复验结果（整合树 `29dbdb4`，独立验收员，真实服务 + 模拟器 + 真实模型与 SenseVoice）
+
+从零构建全过：server 619（615 过 / 4 跳过需 LLM key）、`test:integration` 22/22 真跑 0 跳过、jest 242、Kotlin 235、`scripts/ci.sh` → `CI: PASS`。
+
+| 回归项 | 结果 | 证据 |
+|---|---|---|
+| 停止崩溃 | PASS | 录 ≥ 2 分钟停 1 次 + 重复 3 次录停，进程 PID 不变，crash 缓冲全空 |
+| Deck 正文 | PASS | WebView 1144 px，30/30 关键词可见 |
+| 已上传计数 | PASS | 首页 `已上传 37 段` 与服务端 1:1，`.meta` 已删 |
+| 健康上报 | PASS | `/admin` 出现 selfcheck 行，手机队列清空，401/400/200 契约对 |
+| 静音幻觉 | PASS | 33 段静音合计 0 条 utterance |
+| RIFF 头 | PASS | 前 4 字节 `RIFF`，长度 44 + 切片，与源区间逐字节相同 |
+| 删除墓碑 | **FAIL** | 服务端 204 拦截旧段、Reconciler 运行时 2.1 s 清光 33 个本地 WAV 都有效；但手机**停止录音后不运行 Reconciler**，重开 App 也不触发，本地 WAV 不清 |
+| CSRF | PASS | 跨站头 403；无 Origin 照常 |
+| 并发 PUT | PASS | 201 / 204，无 500 |
+| SKIP_AUTH 守卫 | PASS | 0.4 s 报配置错误退出 |
+| manifest 权限 | PASS | `ACCESS_LOCAL_NETWORK` 在包里；API 36 权限页不多步 |
+| 收件箱三项 | PASS | 列表改反馈高亮跟着变；滑两张撤第二张只回滚第二张；返回后 AudioFlinger 0 活跃轨 |
+| 收件箱封面 | PASS | 顶部主题封面图 |
+
+新发现（P2/P3）：停止时 `shutdownNow` 打断最后一段在途上传，滞留 `pending` 直到下次开录（N1）；停止态无核对入口，连 24 小时本地清理也不跑（N2，即第 7 项根因）；列表模式 WebView 自报高度取到视口高，卡片撑出大段空白（N3）；墓碑比较字段两端口径不同（服务端按 `startedAt`，手机按 `uploadedAtMs`），离线积压跨删除时刻补传可能循环重传（O1，静态推断未实测）。
+
 ### 仍未修（排到下一轮）
+
+- **N1/N2 停止态的尾段上传与核对**：需要定「停止态核对」的触发契约（App 回前台且已配对时主动核对一次，或手动入口），停止时先 flush 再关队列。
+- **N3 列表模式 WebView 测高**：改量内容元素高度。
+- **O1 墓碑口径**：统一按 `startedAt` 比较，或 204 给专用响应。
 
 - 手机 `tsc --noEmit` 在 test-utils 的 jest 假对象上有类型报错（CI 不跑 phone tsc）；`ACCESS_LOCAL_NETWORK` 只检查不请求；`smoke.sh` 仍断言 `trigger: continuous`；`package-lock.json` 版本号未同步。
 - 配对码可被爆破（无尝试限制）、inbox `handled` 缓存不淘汰、启动不清残留 `.tmp`、`/admin/asr/compare` 无超时、LAN 下网页无 token 通道、`?from=&to=` 文档与实现、evidence 不校验归属事件、反馈写两表不在一个事务。
