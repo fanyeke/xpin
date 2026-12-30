@@ -1,9 +1,11 @@
 import React from 'react';
-import {ScrollView, StyleSheet, Text, View} from 'react-native';
-import {colors, spacing} from '../recorder/theme';
-import {CardShell} from './CardShell';
+import {ScrollView, StyleSheet, View} from 'react-native';
+import {CardShell} from '../ui/CardShell';
+import {Sans} from '../ui/text';
+import {useTheme} from '../ui/theme';
+import {spacing} from '../ui/tokens';
 import {feedbackLabel} from './format';
-import {themePalette, type ThemeManifest} from './themeVars';
+import type {ThemeManifest} from './themeVars';
 import type {Card, Evidence, FeedbackValue} from './types';
 
 type Props = {
@@ -16,10 +18,13 @@ type Props = {
 
 /** Feed view (design/index.html #p3): the same cards in one column, answered ones greyed out. */
 export function FeedList({entries, theme, playingId, onPlay, onFeedback}: Props) {
-  const palette = themePalette(theme);
+  const tokens = useTheme();
 
   return (
-    <ScrollView testID="inbox-feed" contentContainerStyle={styles.list}>
+    <ScrollView
+      testID="inbox-feed"
+      contentContainerStyle={styles.list}
+      showsVerticalScrollIndicator={false}>
       {entries.map(({card, feedback}) => {
         const answered = feedback !== null;
         return (
@@ -40,9 +45,9 @@ export function FeedList({entries, theme, playingId, onPlay, onFeedback}: Props)
               }}
             />
             {answered ? (
-              <Text style={[styles.answeredLabel, {color: palette?.muted ?? colors.inkMuted}]}>
+              <Sans role="label" size={11} color={tokens.muted} align="right">
                 {`已记下 · ${feedbackLabel(feedback)}`}
-              </Text>
+              </Sans>
             ) : null}
           </View>
         );
@@ -61,9 +66,5 @@ const styles = StyleSheet.create({
   },
   answered: {
     opacity: 0.55,
-  },
-  answeredLabel: {
-    fontSize: 11,
-    textAlign: 'right',
   },
 });

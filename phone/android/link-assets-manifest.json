@@ -1,0 +1,13 @@
+{
+  "migIndex": 1,
+  "data": [
+    {
+      "path": "src/assets/fonts/NotoSerifSC.ttf",
+      "sha1": "4a3f763471576ce2e9e538f305cb4dcc232d533b"
+    },
+    {
+      "path": "src/assets/fonts/OFL.txt",
+      "sha1": "6ac86eaa896279be524346b8c95f48a3d70cacb0"
+    }
+  ]
+}

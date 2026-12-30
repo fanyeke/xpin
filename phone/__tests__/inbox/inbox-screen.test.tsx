@@ -199,7 +199,7 @@ describe('收件箱页 · 顶部封面', () => {
     expect(screen.getByTestId('inbox-cover-mask')).toBeOnTheScreen();
   });
 
-  test('没有主题包时不画封面，也不留一层空遮罩', async () => {
+  test('没有主题包时用内置封面和遮罩，画不会空一块', async () => {
     const client = makeFakeInboxClient();
     await render(
       <InboxScreen
@@ -213,8 +213,10 @@ describe('收件箱页 · 顶部封面', () => {
     );
     await screen.findByTestId('deck-top');
 
-    expect(screen.queryByTestId('inbox-cover')).toBeNull();
-    expect(screen.queryByTestId('inbox-cover-mask')).toBeNull();
+    // 没有主题包时用内置的星夜列车封面，遮罩照旧压着，画上不会空出一块
+    const cover = screen.getByTestId('inbox-cover');
+    expect((cover.props.source as {uri?: string}).uri).toBeUndefined();
+    expect(screen.getByTestId('inbox-cover-mask')).toBeOnTheScreen();
   });
 });
 

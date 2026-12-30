@@ -1,7 +1,10 @@
 import React, {useState} from 'react';
-import {Pressable, StyleSheet, Switch, Text, TextInput, View} from 'react-native';
-import {Card, Notice, PillButton, Screen} from '../components';
-import {colors, fonts, radii, spacing} from '../theme';
+import {StyleSheet, Switch, TextInput, View} from 'react-native';
+import {Notice, PillButton, Screen} from '../components';
+import {Chip} from '../../ui/Chip';
+import {Mono, Sans} from '../../ui/text';
+import {useTheme} from '../../ui/theme';
+import {radii, spacing} from '../../ui/tokens';
 import type {ThemeManifest} from '../../inbox/themeVars';
 import type {RecorderSettings} from '../types';
 
@@ -19,9 +22,16 @@ type Props = {
   themes: ThemeManifest[];
   themeId: string;
   onSelectTheme: (themeId: string) => void;
+  /** Cover art of the current pack; `null` falls back to the bundled 星夜列车 cover. */
+  coverUri?: string | null;
   onBack: () => void;
 };
 
+/**
+ * Settings (design/DESIGN.md「Layout」: 设置类纸面从 130 到 150px 起). Groups are told apart by
+ * white space and one step of paper tone (`paper2` block on `paper`), never by stacked bordered
+ * boxes; the switch is the shared one so every screen toggles the same way.
+ */
 export function SettingsScreen({
   settings,
   serverUrl,
@@ -35,8 +45,10 @@ export function SettingsScreen({
   themes,
   themeId,
   onSelectTheme,
+  coverUri = null,
   onBack,
 }: Props) {
+  const tokens = useTheme();
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,79 +66,112 @@ export function SettingsScreen({
   const vadEnabled = settings?.vadEnabled !== false;
 
   return (
-    <Screen title="设置" caption="手机端手动填写电脑地址与配对 token" onBack={onBack}>
-      <Card>
-        <Text style={styles.label}>服务器地址</Text>
-        <TextInput
-          testID="settings-server-url"
-          style={styles.input}
-          value={serverUrl}
-          onChangeText={onChangeServerUrl}
-          placeholder="http://10.0.2.2:8790"
-          placeholderTextColor={colors.inkMuted}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-        />
-        <Text style={styles.label}>Token</Text>
-        <TextInput
-          testID="settings-token"
-          style={styles.input}
-          value={token}
-          onChangeText={onChangeToken}
-          placeholder="配对 token"
-          placeholderTextColor={colors.inkMuted}
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-        />
-        <View style={styles.deviceRow}>
-          <Text style={styles.label}>设备 ID</Text>
-          <Text testID="settings-device-id" style={styles.deviceId}>
-            {settings?.deviceId || '—'}
-          </Text>
+    <Screen
+      title="设置"
+      caption="手机端手动填写电脑地址与配对 token"
+      coverUri={coverUri}
+      onBack={onBack}>
+      <View style={[styles.group, {backgroundColor: tokens.paper2, borderRadius: radii.card}]}>
+        <View style={styles.field}>
+          <Mono size={11} color={tokens.muted}>
+            服务器地址
+          </Mono>
+          <TextInput
+            testID="settings-server-url"
+            style={[
+              styles.input,
+              {
+                backgroundColor: tokens.card,
+                borderColor: tokens.line,
+                color: tokens.ink,
+                borderRadius: radii.input,
+              },
+            ]}
+            value={serverUrl}
+            onChangeText={onChangeServerUrl}
+            placeholder="http://10.0.2.2:8790"
+            placeholderTextColor={tokens.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+          />
         </View>
-        <View style={styles.switchRow}>
-          <Text style={styles.label}>VAD 门控（安静时不录）</Text>
+        <View style={styles.field}>
+          <Mono size={11} color={tokens.muted}>
+            Token
+          </Mono>
+          <TextInput
+            testID="settings-token"
+            style={[
+              styles.input,
+              {
+                backgroundColor: tokens.card,
+                borderColor: tokens.line,
+                color: tokens.ink,
+                borderRadius: radii.input,
+              },
+            ]}
+            value={token}
+            onChangeText={onChangeToken}
+            placeholder="配对 token"
+            placeholderTextColor={tokens.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+          />
+        </View>
+        <View style={styles.row}>
+          <Mono size={11} color={tokens.muted}>
+            设备 ID
+          </Mono>
+          <Mono testID="settings-device-id" size={12} color={tokens.ink} numberOfLines={1}>
+            {settings?.deviceId || '—'}
+          </Mono>
+        </View>
+        <View style={styles.row}>
+          <Sans role="caption" color={tokens.ink} style={styles.rowLabel}>
+            VAD 门控（安静时不录）
+          </Sans>
           <Switch
             testID="settings-vad"
             value={vadEnabled}
             onValueChange={value => {
               onToggleVad(value);
             }}
+            trackColor={{false: tokens.line, true: tokens.accent}}
+            thumbColor={tokens.card}
           />
         </View>
-        <Text style={styles.hint}>
+        <Sans role="label" color={tokens.muted}>
           {`已上传的 WAV 在电脑确认后保留 ${settings?.cleanupAfterHours ?? 24} 小时`}
-        </Text>
-      </Card>
-      <Card>
-        <Text style={styles.label}>主题</Text>
+        </Sans>
+      </View>
+
+      <View style={[styles.group, {backgroundColor: tokens.paper2, borderRadius: radii.card}]}>
+        <Mono size={11} color={tokens.muted}>
+          主题
+        </Mono>
         {themes.length === 0 ? (
-          <Text testID="settings-themes-empty" style={styles.hint}>
+          <Sans testID="settings-themes-empty" role="caption" color={tokens.muted}>
             连上电脑后可以选主题包
-          </Text>
+          </Sans>
         ) : (
-          <View style={styles.themeRow}>
-            {themes.map(theme => {
-              const on = theme.id === themeId;
-              return (
-                <Pressable
-                  key={theme.id}
-                  testID={`theme-${theme.id}`}
-                  accessibilityRole="button"
-                  accessibilityState={{selected: on}}
-                  onPress={() => {
-                    onSelectTheme(theme.id);
-                  }}
-                  style={[styles.themePill, on && styles.themePillOn]}>
-                  <Text style={[styles.themeName, on && styles.themeNameOn]}>{theme.name}</Text>
-                </Pressable>
-              );
-            })}
+          <View style={styles.chipRow}>
+            {themes.map(theme => (
+              <Chip
+                key={theme.id}
+                testID={`theme-${theme.id}`}
+                label={theme.name}
+                selected={theme.id === themeId}
+                onPress={() => {
+                  onSelectTheme(theme.id);
+                }}
+              />
+            ))}
           </View>
         )}
-      </Card>
+      </View>
+
       {saved ? <Notice>已保存</Notice> : null}
       {error ? <Notice>保存失败：{error}</Notice> : null}
       <PillButton
@@ -156,60 +201,33 @@ export function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
-  label: {
-    color: colors.inkMuted,
-    fontSize: 12,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    borderRadius: 16,
+  group: {
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    color: colors.inkPrimary,
-    backgroundColor: colors.paper,
-    fontSize: 15,
+    paddingVertical: spacing.md,
+    gap: spacing.sm,
   },
-  deviceRow: {
-    gap: 2,
+  field: {
+    gap: 6,
   },
-  switchRow: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: spacing.sm,
   },
-  hint: {
-    color: colors.inkMuted,
-    fontSize: 12,
+  rowLabel: {
+    flex: 1,
   },
-  deviceId: {
-    color: colors.inkPrimary,
-    fontSize: 13,
+  input: {
+    height: 44,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 14,
+    fontFamily: 'monospace',
   },
-  themeRow: {
+  chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.sm,
-  },
-  themePill: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    backgroundColor: colors.paper,
-  },
-  themePillOn: {
-    borderColor: colors.accentPrimary,
-    backgroundColor: colors.paperSunken,
-  },
-  themeName: {
-    color: colors.inkPrimary,
-    fontFamily: fonts.serif,
-    fontSize: 13,
-  },
-  themeNameOn: {
-    fontWeight: '600',
-    color: colors.accentPrimary,
   },
 });

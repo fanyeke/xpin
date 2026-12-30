@@ -1,11 +1,18 @@
 import React, {useCallback, useEffect, useMemo, useReducer, useState} from 'react';
-import {Image, Pressable, StyleSheet, Text, View} from 'react-native';
-import {Notice, PillButton} from '../recorder/components';
-import {colors, fonts, radii, spacing} from '../recorder/theme';
+import {Pressable, StyleSheet, View} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {UnauthorizedError, type InboxClient} from './api';
-import {Deck} from './Deck';
+import {Deck} from '../ui/Deck';
 import {evidenceDurationMs} from './format';
 import {FeedList} from './FeedList';
+import {Chip} from '../ui/Chip';
+import {GlassButton} from '../ui/GlassButton';
+import {Screen} from '../ui/Screen';
+import {SegmentedControl} from '../ui/SegmentedControl';
+import {Mono, Sans, Serif} from '../ui/text';
+import {ThemeProvider, tokensFor, useTheme} from '../ui/theme';
+import {UndoBar} from '../ui/UndoBar';
+import {shared, spacing} from '../ui/tokens';
 import {
   deckCards,
   effectiveFeedback,
@@ -199,271 +206,287 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
   // side used to put two nodes with the same testID in the tree.
   const shownError = error ?? (state.phase === 'error' ? state.error ?? '收件箱读不出来' : null);
   const coverUri = client !== null && theme !== null ? client.coverUrl(theme) : null;
-  const sheetColor = palette?.paper ?? colors.paper;
-  const ink = palette?.ink ?? colors.inkPrimary;
-  const muted = palette?.muted ?? colors.inkMuted;
-  const line = palette?.line ?? colors.borderSubtle;
-  const accent = palette?.accent ?? colors.accentPrimary;
 
   return (
-    <View style={[styles.root, {backgroundColor: ink}]}>
-      <View style={styles.cover}>
-        {coverUri !== null ? (
-          <Image
-            testID="inbox-cover"
-            source={{uri: coverUri}}
-            style={styles.coverImage}
-            resizeMode="cover"
+    <ThemeProvider theme={tokensFor(theme)}>
+      <InboxView
+        mode={state.mode}
+        filter={state.filter}
+        total={total}
+        remaining={remaining}
+        finished={finished}
+        phase={state.phase}
+        error={shownError}
+        undo={state.undo !== null}
+        coverUri={coverUri}
+        onMode={mode => {
+          dispatch({type: 'mode', mode});
+        }}
+        onFilter={filter => {
+          dispatch({type: 'filter', filter});
+        }}
+        onUndo={handleUndo}
+        onDislike={() => {
+          if (topCards[0] !== undefined) swipe(topCards[0], 'left');
+        }}
+        onLike={() => {
+          if (topCards[0] !== undefined) swipe(topCards[0], 'right');
+        }}
+        onBack={onBack}>
+        {state.phase === 'loading' ? <Loading /> : null}
+
+        {state.phase === 'ready' && total === 0 ? <Empty /> : null}
+
+        {state.mode === 'deck' && state.phase === 'ready' && total > 0 ? (
+          finished ? (
+            <Finished total={total} />
+          ) : (
+            <Deck
+              cards={topCards}
+              theme={theme}
+              feedbackOf={cardId => effectiveFeedback(state, cardId)}
+              playingId={playingId}
+              onPlay={play}
+              onFeedback={handleFeedbackLink}
+              onSwipe={swipe}
+            />
+          )
+        ) : null}
+
+        {state.mode === 'feed' && state.phase === 'ready' && total > 0 ? (
+          <FeedList
+            entries={entries}
+            theme={theme}
+            playingId={playingId}
+            onPlay={play}
+            onFeedback={handleFeedbackLink}
           />
         ) : null}
-        {coverUri !== null ? (
-          <View testID="inbox-cover-mask" style={[styles.coverMask, {backgroundColor: ink}]} />
-        ) : null}
-        <Text style={[styles.coverTitle, {color: palette?.onCover ?? colors.onCover}]}>收件箱</Text>
-        <Text
-          testID="inbox-subtitle"
-          style={[styles.coverSub, {color: palette?.onCover ?? colors.onCover}]}>
-          {`昨天 ${total} 张，还剩 ${remaining} 张`}
-        </Text>
-        <View style={styles.seg} testID="inbox-segmented">
-          {(['deck', 'feed'] as const).map(mode => {
-            const on = state.mode === mode;
-            return (
-              <Pressable
-                key={mode}
-                testID={`inbox-mode-${mode}`}
-                accessibilityRole="button"
-                accessibilityState={{selected: on}}
-                onPress={() => {
-                  dispatch({type: 'mode', mode});
-                }}
-                style={[styles.segItem, on && {backgroundColor: sheetColor}]}>
-                <Text style={[styles.segText, {color: on ? ink : muted}]}>
-                  {mode === 'deck' ? '卡片' : '列表'}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
+      </InboxView>
+    </ThemeProvider>
+  );
+}
 
-      <View style={[styles.sheet, {backgroundColor: sheetColor}]}>
-        {shownError !== null ? (
-          <Notice>
-            <Text testID="inbox-error">{shownError}</Text>
-          </Notice>
-        ) : null}
+type ViewProps = {
+  mode: 'deck' | 'feed';
+  filter: 'all' | 'answered';
+  total: number;
+  remaining: number;
+  finished: boolean;
+  phase: 'loading' | 'ready' | 'error';
+  error: string | null;
+  undo: boolean;
+  coverUri: string | null;
+  onMode: (mode: 'deck' | 'feed') => void;
+  onFilter: (filter: 'all' | 'answered') => void;
+  onUndo: () => void;
+  onDislike: () => void;
+  onLike: () => void;
+  onBack: () => void;
+  children: React.ReactNode;
+};
 
-        <View style={styles.body}>
-          {state.phase === 'loading' ? (
-            <Text style={[styles.hint, {color: muted}]}>正在读昨天的卡片…</Text>
-          ) : null}
+/**
+ * Chrome of the inbox screen (design/index.html #p2): the cover fills the screen and fades to
+ * paper at the bottom, the title and the segmented control sit on the sky, the deck floats in
+ * between, and the swipe verdicts are glass pills at the bottom. There is no paper sheet here —
+ * the cards are the paper.
+ */
+function InboxView({
+  mode,
+  filter,
+  total,
+  remaining,
+  finished,
+  phase,
+  error,
+  undo,
+  coverUri,
+  onMode,
+  onFilter,
+  onUndo,
+  onDislike,
+  onLike,
+  onBack,
+  children,
+}: ViewProps) {
+  const tokens = useTheme();
+  const insets = useSafeAreaInsets();
+  const deckMode = mode === 'deck' && phase === 'ready' && total > 0 && !finished;
+  const feedMode = mode === 'feed' && phase === 'ready' && total > 0;
 
-          {state.phase === 'ready' && total === 0 ? (
-            <View style={styles.empty} testID="inbox-empty">
-              <Text style={[styles.emptyTitle, {color: ink}]}>这一天没有卡片</Text>
-              <Text style={[styles.hint, {color: muted}]}>昨晚没有录到值得复盘的内容，或者卡片还没生成。</Text>
+  return (
+    <Screen
+      fade="top"
+      coverUri={coverUri}
+      coverTestID="inbox-cover"
+      maskTestID="inbox-cover-mask"
+      header={
+        <View style={styles.head}>
+          <Serif role="title" color={tokens.onCover} style={styles.headTitle}>
+            收件箱
+          </Serif>
+          <Mono testID="inbox-subtitle" size={12} color={shared.coverText}>
+            {`昨天 ${total} 张，还剩 ${remaining} 张`}
+          </Mono>
+          <SegmentedControl
+            testID="inbox-segmented"
+            value={mode}
+            onChange={value => {
+              onMode(value === 'feed' ? 'feed' : 'deck');
+            }}
+            options={[
+              {value: 'deck', label: '卡片', testID: 'inbox-mode-deck'},
+              {value: 'feed', label: '列表', testID: 'inbox-mode-feed'},
+            ]}
+          />
+          {feedMode ? (
+            <View style={styles.filterRow}>
+              {(['all', 'answered'] as const).map(item => (
+                <Chip
+                  key={item}
+                  testID={`inbox-filter-${item}`}
+                  label={item === 'all' ? '全部' : '已反馈'}
+                  selected={filter === item}
+                  onPress={() => {
+                    onFilter(item);
+                  }}
+                />
+              ))}
             </View>
           ) : null}
-
-          {state.mode === 'deck' && state.phase === 'ready' && total > 0 ? (
-            finished ? (
-              <View style={styles.empty} testID="inbox-finished">
-                <Text style={[styles.emptyTitle, {color: ink}]}>都看完了</Text>
-                <Text style={[styles.hint, {color: muted}]}>
-                  {`昨天的 ${total} 张卡片都翻过一遍，反馈已送到电脑端。`}
-                </Text>
-              </View>
-            ) : (
-              <Deck
-                cards={topCards}
-                theme={theme}
-                feedbackOf={cardId => effectiveFeedback(state, cardId)}
-                playingId={playingId}
-                onPlay={play}
-                onFeedback={handleFeedbackLink}
-                onSwipe={swipe}
-              />
-            )
-          ) : null}
-
-          {state.mode === 'feed' && state.phase === 'ready' && total > 0 ? (
-            <>
-              <View style={styles.filterRow}>
-                {(['all', 'answered'] as const).map(filter => {
-                  const on = state.filter === filter;
-                  return (
-                    <Pressable
-                      key={filter}
-                      testID={`inbox-filter-${filter}`}
-                      accessibilityRole="button"
-                      accessibilityState={{selected: on}}
-                      onPress={() => {
-                        dispatch({type: 'filter', filter});
-                      }}>
-                      <Text style={[styles.filterText, {color: on ? accent : muted}]}>
-                        {filter === 'all' ? '全部' : '已反馈'}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-              <FeedList
-                entries={entries}
-                theme={theme}
-                playingId={playingId}
-                onPlay={play}
-                onFeedback={handleFeedbackLink}
-              />
-            </>
-          ) : null}
         </View>
+      }
+      bottomBar={
+        <View style={styles.bottom}>
+          {undo ? <UndoBar onUndo={onUndo} /> : null}
+          {deckMode ? (
+            <View style={styles.swipeBar}>
+              <GlassButton
+                testID="inbox-dislike"
+                label="没用"
+                height={46}
+                onPress={onDislike}
+                style={styles.swipeButton}
+              />
+              <Mono size={11} color={tokens.muted} style={styles.swipeHint}>
+                左滑没用，右滑有用
+              </Mono>
+              <GlassButton
+                testID="inbox-like"
+                label="有用"
+                height={46}
+                onPress={onLike}
+                style={styles.swipeButton}
+              />
+            </View>
+          ) : null}
+          <GlassButton testID="inbox-back" label="返回" height={46} onPress={onBack} />
+        </View>
+      }
+      contentStyle={[
+        styles.body,
+        {
+          // 画上的标题区占掉 insets + 113；列表模式多一排「全部 / 已反馈」，再让出 26。
+          paddingTop: insets.top + (feedMode ? 174 : 148),
+          // The deck runs down to the top of the swipe row (design: `.deck-wrap` 从 190 到 120，
+          // 盖住整块画，卡片下沿 44 的堆叠边正好落在按钮上方)。
+          paddingBottom: insets.bottom + (deckMode ? 124 : 110),
+        },
+      ]}>
+      {error !== null ? (
+        <View style={[styles.notice, {backgroundColor: tokens.paper2}]}>
+          <Sans testID="inbox-error" role="caption" color={tokens.muted}>
+            {error}
+          </Sans>
+        </View>
+      ) : null}
+      {children}
+    </Screen>
+  );
+}
 
-        {state.undo !== null ? (
-          <View testID="inbox-undo" style={[styles.undoBar, {borderTopColor: line}]}>
-            <Text style={[styles.undoText, {color: muted}]}>已记下</Text>
-            <Pressable testID="inbox-undo-button" accessibilityRole="button" onPress={handleUndo}>
-              <Text style={[styles.undoAction, {color: accent}]}>撤销</Text>
-            </Pressable>
-          </View>
-        ) : null}
+function Loading() {
+  const tokens = useTheme();
+  return (
+    <Mono size={12} color={tokens.muted}>
+      正在读昨天的卡片…
+    </Mono>
+  );
+}
 
-        {state.mode === 'deck' && !finished && total > 0 ? (
-          <View style={styles.swipeBar}>
-            <PillButton
-              testID="inbox-dislike"
-              label="没用"
-              onPress={() => {
-                if (topCards[0] !== undefined) swipe(topCards[0]!, 'left');
-              }}
-            />
-            <Text style={[styles.swipeHint, {color: muted}]}>左滑没用，右滑有用</Text>
-            <PillButton
-              testID="inbox-like"
-              label="有用"
-              variant="primary"
-              onPress={() => {
-                if (topCards[0] !== undefined) swipe(topCards[0]!, 'right');
-              }}
-            />
-          </View>
-        ) : null}
+function Empty() {
+  const tokens = useTheme();
+  return (
+    <View style={styles.empty} testID="inbox-empty">
+      <Serif role="heading" color={tokens.ink}>
+        这一天没有卡片
+      </Serif>
+      <Sans role="caption" color={tokens.muted} align="center">
+        昨晚没有录到值得复盘的内容，或者卡片还没生成。
+      </Sans>
+    </View>
+  );
+}
 
-        <PillButton testID="inbox-back" label="返回" onPress={onBack} />
-      </View>
+function Finished({total}: {total: number}) {
+  const tokens = useTheme();
+  return (
+    <View style={styles.empty} testID="inbox-finished">
+      <Serif role="heading" color={tokens.ink}>
+        都看完了
+      </Serif>
+      <Sans role="caption" color={tokens.muted} align="center">
+        {`昨天的 ${total} 张卡片都翻过一遍，反馈已送到电脑端。`}
+      </Sans>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
-  cover: {
-    paddingTop: 56,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.lg,
+  head: {
     gap: spacing.xs,
   },
-  coverImage: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
+  headTitle: {
+    // 画上的标题压一层文字阴影，保证不落在角色脸上读不出来
+    textShadowColor: shared.scrimText,
+    textShadowRadius: 18,
   },
-  coverMask: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    opacity: 0.28,
-  },
-  coverTitle: {
-    fontFamily: fonts.serif,
-    fontSize: 30,
-    fontWeight: '600',
-  },
-  coverSub: {
-    fontSize: 13,
-    opacity: 0.8,
-  },
-  seg: {
+  filterRow: {
     flexDirection: 'row',
-    gap: spacing.xs,
-    marginTop: spacing.sm,
-    backgroundColor: colors.paperSunken,
-    borderRadius: radii.pill,
-    padding: spacing.xs,
-  },
-  segItem: {
-    flex: 1,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.pill,
-    alignItems: 'center',
-  },
-  segText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  sheet: {
-    flex: 1,
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
     gap: spacing.sm,
+    marginTop: spacing.sm,
   },
   body: {
     flex: 1,
+    paddingHorizontal: 20,
     gap: spacing.sm,
   },
-  hint: {
-    fontSize: 12,
+  notice: {
+    borderRadius: 16,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   empty: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
   },
-  emptyTitle: {
-    fontFamily: fonts.serif,
-    fontSize: 22,
-    fontWeight: '600',
-  },
-  filterRow: {
-    flexDirection: 'row',
-    gap: spacing.md,
-  },
-  filterText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  undoBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  bottom: {
     gap: spacing.sm,
-    borderTopWidth: 1,
-    paddingTop: spacing.sm,
-  },
-  undoText: {
-    fontSize: 13,
-  },
-  undoAction: {
-    fontSize: 13,
-    fontWeight: '600',
   },
   swipeBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
   },
+  swipeButton: {
+    flex: 1,
+  },
   swipeHint: {
     flex: 1,
-    fontFamily: fonts.mono,
-    fontSize: 11,
     textAlign: 'center',
   },
 });
