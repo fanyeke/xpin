@@ -88,6 +88,8 @@ sealed interface StatusResult {
     val received: Int,
     val transcribed: Int,
     val segmentIds: List<String>,
+    /** When the user deleted this day on the computer, in epoch milliseconds; null otherwise. */
+    val deletedAt: Long? = null,
   ) : StatusResult
 
   /** 401: the stored token is no longer valid, the phone has to pair again. */
@@ -136,6 +138,16 @@ class StatusClient(
     }
   }
 
+  /**
+   * `deletedAt` is the moment the user deleted that day on the computer. Absent, null or unreadable
+   * all read as "not deleted": a value we cannot parse must never drop audio (G.3).
+   */
+  private fun deletedAtMs(json: JSONObject): Long? {
+    if (!json.has("deletedAt") || json.isNull("deletedAt")) return null
+    val value = json.optLong("deletedAt", 0L)
+    return value.takeIf { it > 0L }
+  }
+
   private fun parse(body: String): StatusResult = try {
     val json = JSONObject(body)
     val day = json.optString("day")
@@ -152,6 +164,7 @@ class StatusClient(
         received = json.optInt("received", ids.size),
         transcribed = json.optInt("transcribed", 0),
         segmentIds = ids,
+        deletedAt = deletedAtMs(json),
       )
     }
   } catch (e: Exception) {

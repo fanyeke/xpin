@@ -25,7 +25,20 @@ data class SegmentInfo(
   val durationMs: Long,
   val prevGapMs: Long?,
   val interruptionBefore: InterruptionBefore,
+  /** True when the VAD gate opened this segment; drives `X-Xpin-Trigger` (docs/04 4.2). */
+  val gated: Boolean = false,
 )
+
+/** Wire values for `X-Xpin-Trigger`. */
+object SegmentTrigger {
+  const val VAD = "vad"
+  const val CONTINUOUS = "continuous"
+
+  fun of(gated: Boolean): String = if (gated) VAD else CONTINUOUS
+
+  /** Anything we cannot read (or an older sidecar) stays continuous: never lose a segment over a label. */
+  fun parse(wire: String?): String = if (wire == VAD) VAD else CONTINUOUS
+}
 
 /** Snapshot shared with the notification and the React Native layer. */
 data class RecorderStatus(
@@ -45,4 +58,6 @@ data class StoredSegment(
   val info: SegmentInfo,
   val deviceId: String,
   val wavFile: File,
+  /** `X-Xpin-Trigger` from the sidecar; sidecars written by v0.1.1/v0.1.2 have none (continuous). */
+  val trigger: String = SegmentTrigger.CONTINUOUS,
 )

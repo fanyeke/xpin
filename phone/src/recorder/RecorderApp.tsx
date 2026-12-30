@@ -1,5 +1,5 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {Alert} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {Alert, AppState} from 'react-native';
 import {createInboxClient, yesterdayKey} from '../inbox/api';
 import type {InboxClient} from '../inbox/api';
 import {InboxScreen} from '../inbox/InboxScreen';
@@ -9,6 +9,7 @@ import {getNativeBridge} from './native';
 import type {RecorderBridge} from './native';
 import {GuideScreen} from '../keepalive/screens/GuideScreen';
 import {guideFor} from '../keepalive/guide';
+import {shouldRefreshKeepAlive} from '../keepalive/refresh';
 import {HomeScreen} from './screens/HomeScreen';
 import {PairingScreen} from './screens/PairingScreen';
 import {PermissionsScreen} from './screens/PermissionsScreen';
@@ -119,13 +120,24 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     }
   }, [activeBridge]);
 
-  const refreshKeepAlive = useCallback(async () => {
-    try {
-      setKeepAlive(await activeBridge.getKeepAliveStatus());
-    } catch {
-      // Keep the last snapshot; the next self-check refreshes it.
-    }
-  }, [activeBridge]);
+  const lastKeepAliveAtRef = useRef<number | null>(null);
+
+  const refreshKeepAlive = useCallback(
+    async (force = false) => {
+      const now = Date.now();
+      if (!force && !shouldRefreshKeepAlive(lastKeepAliveAtRef.current, now)) {
+        return;
+      }
+      lastKeepAliveAtRef.current = now;
+      try {
+        setKeepAlive(await activeBridge.getKeepAliveStatus());
+      } catch {
+        // Keep the last snapshot and let the next event try again.
+        lastKeepAliveAtRef.current = null;
+      }
+    },
+    [activeBridge],
+  );
 
   useEffect(() => {
     if (inboxClient === null) {
@@ -178,10 +190,21 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     refreshPermissions();
     refreshSettings();
     refreshDevice();
-    refreshKeepAlive();
-    const unsubscribe = activeBridge.onStatus(next => setStatus(next));
+    refreshKeepAlive(true);
+    // A background self-check rewrote the snapshot: re-read it on every heartbeat and whenever the
+    // app comes back to the foreground, throttled so the bridge is not hit once a second.
+    const unsubscribe = activeBridge.onStatus(next => {
+      setStatus(next);
+      refreshKeepAlive();
+    });
+    const appStateSubscription = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        refreshKeepAlive();
+      }
+    });
     return () => {
       unsubscribe();
+      appStateSubscription.remove();
     };
   }, [
     activeBridge,

@@ -24,6 +24,8 @@ export type RecorderStatus = {
 export type PermissionStatus = {
   microphone: boolean;
   notifications: boolean;
+  /** Android 17+ only: LAN access to the home computer needs this permission. */
+  localNetwork: boolean;
   batteryOptimizationIgnored: boolean;
   sdkInt: number;
 };

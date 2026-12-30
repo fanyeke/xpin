@@ -47,6 +47,10 @@ class SegmentUploader(
   private val timeZone: TimeZone = TimeZone.getDefault(),
   private val client: OkHttpClient = OkHttpClient(),
 ) {
+  /** True when a usable computer address is configured, i.e. an upload can reach someone. */
+  fun isConfigured(): Boolean =
+    ServerUrl.normalize(serverUrlProvider()).toHttpUrlOrNull() != null
+
   fun upload(wavFile: File, meta: UploadMeta): UploadOutcome {
     val base = ServerUrl.normalize(serverUrlProvider())
     if (base.isEmpty()) return UploadOutcome.NOT_CONFIGURED

@@ -73,8 +73,10 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 - 5xx / 其它 4xx / 网络异常 → `attempts+1` 并按上表排下次时间，到 10 次标 `failed`；
 - 401 → 立刻停下整轮，回调和 `unauthorized` 置位，相关行恢复成原来的 `pending`（不涨 `attempts`），等重新配对后 `clearUnauthorized()`；
 - 413 → 只把这一段标 `failed` 并记 `413 payload too large`，继续下一段；
-- 没配地址 → 不消耗尝试次数直接停；
+- 没配地址 → 一轮开始就返回，不写任何行、不消耗尝试次数，也不排下一次唤醒（地址配好或下一段入队再起一轮）；
 - 本地 WAV 不见了 → 标 `failed`（`missing wav: <文件名>`），不发请求。
+
+上传成功时 `QueueUploader` 顺手删掉 `.meta` 侧车，侧车只在入队前存在；队列行的 `trigger_kind` 按分段录音路径填 `vad` 或 `continuous`（`SegmentInfo.gated` → `SegmentTrigger`），`.meta` 里也写同一个 `trigger`，`QueueRecovery` 重新入队时沿用它（旧侧车没有该键时读作 `continuous`）。首页的"已上传 N 段"用队列 `done` 行数（`SegmentQueue.doneCount()`），服务未启动时的冷启动计数也读队列，读不出来才退回磁盘文件计数、已上传保持 0。
 
 服务启动（`QueueRecovery.recover`）：`uploading` 复位成 `pending`；磁盘上有 `.meta` 但队列里没有的行补进队列；队列里已经 `done` 但 `.meta` 还在的只删 `.meta`，不会重复上传。网络恢复时 `ConnectivityManager` 默认网络回调调 `acceleratePending(now)`，把还在退避里的行提前到期（`attempts` 不变），所以断网时录的分段在恢复网络后立刻重传而不是等 10 分钟。
 
@@ -92,13 +94,14 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 
 ## 5. 状态核对与本地清理（4.3 / 5.5 / 5.6）
 
-`StatusClient.fetch(day)` 调 `GET /v1/status?day=YYYY-MM-DD`（带 Bearer），返回 `{day, received, transcribed, segmentIds}`；401 单独回 `Unauthorized`。
+`StatusClient.fetch(day)` 调 `GET /v1/status?day=YYYY-MM-DD`（带 Bearer），返回 `{day, received, transcribed, segmentIds, deletedAt}`；`deletedAt` 是用户在电脑端删掉这一天的时刻（毫秒，没删过是 `null`，读不成数字也按没删处理），401 单独回 `Unauthorized`。
 
 `RecorderService` 在上传队列空、已配对时触发核对（同一进程里最多每 10 分钟一次，网络恢复时提前），对今天和昨天各做一次。`Reconciler.reconcile` 的规则：
 
 | 情况 | 动作 |
 | --- | --- |
-| 本地 `done` 行、该日期、服务端列表里没有、WAV 还在 | 重新入队（`pending`、`attempts=0`、立即到期） |
+| 本地 `done` 行、该日期、服务端列表里没有、WAV 还在，且服务端没给 `deletedAt`（或 `uploadedAtMs >= deletedAt`） | 重新入队（`pending`、`attempts=0`、立即到期） |
+| 本地 `done` 行、服务端没列出、且 `uploadedAtMs < deletedAt`（用户已在电脑端删掉这一天） | 不重新入队，保留 `done`，删本地 WAV，记进 `ReconcileReport.dropped` |
 | 同上但 WAV 已被删 | 记进 `missingLocal`，不改状态 |
 | 本地 `done` 行、服务端有、`now - uploadedAt ≥ 保留时长` | 删除本地 WAV 并写日志（`reconciler: deleted uploaded wav …`） |
 | 服务端有但手机不认识的分段 | 不动 |

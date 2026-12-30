@@ -83,7 +83,7 @@ Kotlin 源码在 `phone/android/app/src/main/java/com/xpin/recording/`。
 | `X-Xpin-Duration-Ms` | 该段实际音频时长（字节数换算） |
 | `X-Xpin-Format` | `wav` |
 | `X-Xpin-Sample-Rate` | `16000` |
-| `X-Xpin-Trigger` | `continuous` |
+| `X-Xpin-Trigger` | `continuous`（VAD 关闭时的连续录音）或 `vad`（VAD 打开、由门控打开的分段），见 [stability.md](stability.md) |
 | `X-Xpin-Prev-Gap-Ms` | 与上一段的间隔；会话第一段省略，连续段为 `0` |
 | `X-Xpin-Interruption-Before` | `none` / `call` / `focus-loss` / `pause` |
 

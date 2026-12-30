@@ -14,10 +14,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -46,6 +43,7 @@ class RecorderService : Service() {
     private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
     private const val HEARTBEAT_MS = 5_000L
     private const val RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
+    private const val UPLOAD_DRAIN_MS = 2_000L
 
     const val ACTION_START = "com.xpin.recording.action.START"
     const val ACTION_PAUSE = "com.xpin.recording.action.PAUSE"
@@ -65,105 +63,38 @@ class RecorderService : Service() {
   private lateinit var sessionWatch: SessionWatch
   private lateinit var statusClient: StatusClient
   private lateinit var reconciler: Reconciler
+  private lateinit var uploadLoop: UploadLoop
   private lateinit var audioManager: AudioManager
   private lateinit var notificationManager: NotificationManager
   private lateinit var vadGate: VadGate
   private lateinit var keepAlive: KeepAliveCenter
 
   private var engine: RecorderEngine? = null
-  private var currentWriter: WavWriter? = null
   private var isForeground = false
+
+  @Volatile
   private var capturing = false
+
+  @Volatile
   private var captureThread: Thread? = null
+  private var captureRecovery: CaptureRecovery? = null
   private var tickerRunning = false
   private var wakeLock: PowerManager.WakeLock? = null
   private var audioFocusRequest: AudioFocusRequest? = null
 
+  private val captureLock = Any()
+
   @Volatile
-  private var activeRecord: AudioRecord? = null
+  private var activeSource: AudioSource? = null
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val uploadExecutor = Executors.newSingleThreadExecutor()
-  private val uploadLock = Any()
-  private var uploadQueued = false
-  private var uploadRequested = false
   private var lastAliveAtMs = 0L
   private var lastReconcileAtMs = 0L
   private var connectivity: ConnectivityManager? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-  private val sink = object : SegmentSink {
-    override fun onSegmentStarted(info: SegmentInfo) {
-      // A segment opens on VAD speech (or on the first frame with VAD off): the self-check reads
-      // this to tell "nothing to write" from "speech but nothing written".
-      stats.markSpeechAt(System.currentTimeMillis())
-      try {
-        currentWriter = WavWriter(
-          store.tempFile(info.segmentId),
-          config.sampleRateHz,
-          config.channels,
-          config.bitsPerSample,
-        )
-      } catch (e: Exception) {
-        Log.e(TAG, "cannot open segment ${info.segmentId}", e)
-        currentWriter = null
-      }
-    }
-
-    override fun onAudio(bytes: ByteArray, offset: Int, length: Int) {
-      try {
-        currentWriter?.write(bytes, offset, length)
-      } catch (e: Exception) {
-        Log.e(TAG, "write audio failed", e)
-      }
-    }
-
-    override fun onSegmentClosed(info: SegmentInfo) {
-      val writer = currentWriter
-      currentWriter = null
-      var closedOk = false
-      if (writer != null) {
-        try {
-          writer.close()
-          closedOk = true
-        } catch (e: Exception) {
-          Log.e(TAG, "close wav failed for ${info.segmentId}", e)
-        }
-      }
-      val hasAudio = writer != null && writer.bytesWritten > 0L
-      if (closedOk && hasAudio) {
-        try {
-          store.finalizeSegment(info, settings.deviceId())
-          stats.addRecordedMs(System.currentTimeMillis(), info.durationMs)
-          enqueueSegment(info)
-        } catch (e: Exception) {
-          Log.e(TAG, "finalize segment ${info.segmentId} failed", e)
-        }
-        scheduleUpload()
-      } else {
-        store.tempFile(info.segmentId).delete()
-      }
-      mainHandler.post { refreshForegroundUi() }
-    }
-
-    /** A burst shorter than the VAD minimum: drop the file instead of queueing it. */
-    override fun onSegmentDiscarded(info: SegmentInfo) {
-      val writer = currentWriter
-      currentWriter = null
-      try {
-        writer?.close()
-      } catch (e: Exception) {
-        Log.w(TAG, "closing a discarded segment failed", e)
-      }
-      store.tempFile(info.segmentId).delete()
-      Log.d(TAG, "discarded ${info.durationMs} ms segment ${info.segmentId}")
-    }
-
-    override fun onGap(gap: GapRecord) {
-      gapLog.add(gap)
-      mainHandler.post { refreshForegroundUi() }
-    }
-  }
+  private lateinit var sink: SegmentRecorder
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     mainHandler.post { handleAudioFocusChange(focusChange) }
@@ -214,12 +145,40 @@ class RecorderService : Service() {
     )
     queueDb = AndroidSqlDatabase(File(filesDir, QUEUE_DB))
     queue = SegmentQueue(queueDb)
-    queueUploader = QueueUploader(queue, uploader, SystemWallClock) {
-      Log.w(TAG, "upload rejected the token: the phone needs to be paired again")
-      mainHandler.post { refreshForegroundUi() }
-    }
+    queueUploader = QueueUploader(
+      queue = queue,
+      uploader = uploader,
+      clock = SystemWallClock,
+      onUnauthorized = {
+        Log.w(TAG, "upload rejected the token: the phone needs to be paired again")
+        mainHandler.post { refreshForegroundUi() }
+      },
+      store = store,
+    )
     statusClient = StatusClient({ settings.serverUrl() }, { settings.token() }, client)
     reconciler = Reconciler(queue, SystemWallClock, log = { message -> Log.d(TAG, message) })
+    uploadLoop = UploadLoop(
+      queue = queue,
+      uploader = queueUploader,
+      reconcileIfDue = { reconcileIfDue() },
+      onStatusChanged = { mainHandler.post { refreshForegroundUi() } },
+      wakeLater = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
+      nowMs = { System.currentTimeMillis() },
+      log = { message, error -> Log.e(TAG, message, error) },
+      execute = { task -> uploadExecutor.execute(task) },
+    )
+    sink = SegmentRecorder(
+      store = store,
+      stats = stats,
+      queue = queue,
+      config = config,
+      deviceId = { settings.deviceId() },
+      nowMs = { System.currentTimeMillis() },
+      onSegmentQueued = { scheduleUpload() },
+      onStateChanged = { mainHandler.post { refreshForegroundUi() } },
+      onGapRecorded = { gap -> reportGap(gap) },
+      log = { message, error -> Log.e(TAG, message, error) },
+    )
     QueueRecovery.recover(queue, store)
     registerNetworkCallback()
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -243,27 +202,35 @@ class RecorderService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onDestroy() {
-    stopTicker()
-    stopCapture()
-    try {
-      currentWriter?.close()
-    } catch (e: Exception) {
-      Log.w(TAG, "closing open writer on destroy failed", e)
-    }
-    currentWriter = null
-    abandonAudioFocus()
-    releaseWakeLock()
-    uploadExecutor.shutdownNow()
-    mainHandler.removeCallbacksAndMessages(null)
-    unregisterNetworkCallback()
-    if (::queueDb.isInitialized) {
-      try {
-        queueDb.close()
-      } catch (e: Exception) {
-        Log.w(TAG, "closing the queue database failed", e)
-      }
-    }
+    // Order matters (issue #11 K1): capture and the upload thread stop before the SQLite queue
+    // they still read is closed, otherwise the upload thread dies on a closed database.
+    ServiceLifecycle(
+      listOf(
+        "ticker" to { stopTicker() },
+        "capture" to { stopCapture() },
+        "writer" to { if (::sink.isInitialized) sink.closeOpenWriter() },
+        "audio-focus" to { abandonAudioFocus() },
+        "wake-lock" to { releaseWakeLock() },
+        "upload-executor" to { stopUploadExecutor() },
+        "main-handler" to { mainHandler.removeCallbacksAndMessages(null) },
+        "network-callback" to { unregisterNetworkCallback() },
+        "queue-db" to { if (::queueDb.isInitialized) queueDb.close() },
+      ),
+      log = { message, error -> Log.w(TAG, message, error) },
+    ).shutdown()
     super.onDestroy()
+  }
+
+  /** The upload loop reads `queue.db`, so it has to be off the executor before the database closes. */
+  private fun stopUploadExecutor() {
+    uploadExecutor.shutdownNow()
+    try {
+      if (!uploadExecutor.awaitTermination(UPLOAD_DRAIN_MS, TimeUnit.MILLISECONDS)) {
+        Log.w(TAG, "the upload thread did not stop within ${UPLOAD_DRAIN_MS} ms")
+      }
+    } catch (e: InterruptedException) {
+      Thread.currentThread().interrupt()
+    }
   }
 
   private fun handleStart() {
@@ -294,6 +261,16 @@ class RecorderService : Service() {
     }
     newEngine.start()
     engine = newEngine
+    captureRecovery = CaptureRecovery(
+      engine = newEngine,
+      onRestart = {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+      },
+      scheduleRestart = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
+      onStateChanged = { mainHandler.post { refreshForegroundUi() } },
+    )
     enterForeground()
     acquireWakeLock()
     requestAudioFocus()
@@ -322,6 +299,7 @@ class RecorderService : Service() {
       return
     }
     current.resume()
+    captureRecovery?.reset()
     acquireWakeLock()
     startCapture()
     startTicker()
@@ -360,25 +338,15 @@ class RecorderService : Service() {
     scheduleUpload()
   }
 
-  /** Adds a freshly closed segment to the durable queue; the upload thread drains it later. */
-  private fun enqueueSegment(info: SegmentInfo) {
-    queue.enqueue(
-      QueueEntry(
-        segmentId = info.segmentId,
-        deviceId = settings.deviceId(),
-        wavPath = store.wavFile(info.segmentId).absolutePath,
-        startedAtMs = info.startedAtMs,
-        durationMs = info.durationMs,
-        prevGapMs = info.prevGapMs,
-        interruptionBefore = info.interruptionBefore.wire,
-        trigger = "continuous",
-        status = QueueStatus.PENDING,
-        attempts = 0,
-        nextAttemptAtMs = 0L,
-        lastError = null,
-        uploadedAtMs = null,
-      ),
-    )
+  /**
+   * A closed gap goes into the local log, and a capture thread that died — the only source of a
+   * focus-loss gap — is reported to the computer once as a `gap` health event (docs/04 3.5).
+   */
+  private fun reportGap(gap: GapRecord) {
+    gapLog.add(gap)
+    if (gap.reason == GapReason.FOCUS_LOSS) {
+      KeepAliveExecutor.execute { keepAlive.recordGap(gap, gap.startedAtMs) }
+    }
   }
 
   private fun finishIfNotForeground() {
@@ -465,24 +433,29 @@ class RecorderService : Service() {
   }
 
   private fun startCapture() {
-    if (capturing) return
-    capturing = true
-    val thread = Thread({ captureLoop() }, "xpin-capture")
-    captureThread = thread
-    thread.start()
+    synchronized(captureLock) {
+      if (capturing) return
+      capturing = true
+      val thread = Thread({ runCapture() }, "xpin-capture")
+      captureThread = thread
+      thread.start()
+    }
   }
 
   private fun stopCapture() {
-    capturing = false
-    activeRecord?.let { record ->
+    val thread: Thread?
+    synchronized(captureLock) {
+      capturing = false
+      thread = captureThread
+      captureThread = null
+    }
+    activeSource?.let { source ->
       try {
-        record.stop()
+        source.stop()
       } catch (e: Exception) {
-        Log.w(TAG, "record.stop failed", e)
+        Log.w(TAG, "stopping the microphone failed", e)
       }
     }
-    val thread = captureThread
-    captureThread = null
     if (thread != null && thread !== Thread.currentThread()) {
       try {
         thread.join(1_500L)
@@ -492,55 +465,51 @@ class RecorderService : Service() {
     }
   }
 
-  private fun captureLoop() {
-    val minBuffer = AudioRecord.getMinBufferSize(
-      config.sampleRateHz,
-      AudioFormat.CHANNEL_IN_MONO,
-      AudioFormat.ENCODING_PCM_16BIT,
+  /** One capture run; a run that ends on its own leaves the recording paused and restarts later. */
+  private fun runCapture() {
+    val self = Thread.currentThread()
+    val outcome = CapturePump(
+      sourceFactory = {
+        AudioRecordSource(config.sampleRateHz, config.bytesPerSecond).also { activeSource = it }
+      },
+      shouldContinue = { capturing },
+      onFrame = { bytes, length -> engine?.onAudioFrame(bytes, length) },
+      chunkBytes = CAPTURE_CHUNK_BYTES,
+    ).run()
+    activeSource = null
+    synchronized(captureLock) {
+      if (captureThread === self) {
+        captureThread = null
+        capturing = false
+      }
+    }
+    if (outcome != CaptureOutcome.Stopped) {
+      Log.e(TAG, "capture ended on its own: $outcome")
+      mainHandler.post { handleCaptureFailed(outcome) }
+    }
+  }
+
+  /**
+   * docs/04 3.5: an `AudioRecord` error pauses the recording, shows it in the notification and
+   * schedules a restart, so the service never keeps claiming "录音中" with a dead capture thread.
+   */
+  private fun handleCaptureFailed(outcome: CaptureOutcome) {
+    val recovery = captureRecovery
+    val current = engine
+    if (recovery == null || current == null) {
+      refreshForegroundUi()
+      return
+    }
+    val scheduled = recovery.onCaptureFailed()
+    Log.w(
+      TAG,
+      "capture failure ($outcome) paused the recording: " +
+        if (scheduled) "restart scheduled" else "no restart (${recovery.restartsUsed} used)",
     )
-    val bufferSize = maxOf(minBuffer * 2, config.bytesPerSecond.toInt() / 2)
-    val record = try {
-      AudioRecord(
-        MediaRecorder.AudioSource.MIC,
-        config.sampleRateHz,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT,
-        bufferSize,
-      )
-    } catch (e: Exception) {
-      Log.e(TAG, "AudioRecord creation failed", e)
-      capturing = false
-      return
-    }
-    if (record.state != AudioRecord.STATE_INITIALIZED) {
-      Log.e(TAG, "AudioRecord not initialized: state=${record.state}")
-      record.release()
-      capturing = false
-      return
-    }
-    activeRecord = record
-    val chunk = ByteArray(CAPTURE_CHUNK_BYTES)
-    try {
-      record.startRecording()
-      while (capturing) {
-        val read = record.read(chunk, 0, chunk.size)
-        if (read > 0) {
-          engine?.onAudioFrame(chunk, read)
-        } else if (read < 0) {
-          Log.e(TAG, "AudioRecord read error: $read")
-          break
-        }
-      }
-    } catch (e: Exception) {
-      Log.e(TAG, "capture loop failed", e)
-    } finally {
-      try {
-        record.stop()
-      } catch (e: Exception) {
-        // Already stopped from stopCapture().
-      }
-      record.release()
-      activeRecord = null
+    if (scheduled) {
+      // The gap the pause opened is only known to be closed once the restart has run; the sink
+      // reports it to the computer then.
+      refreshForegroundUi()
     }
   }
 
@@ -594,44 +563,7 @@ class RecorderService : Service() {
   }
 
   private fun scheduleUpload() {
-    synchronized(uploadLock) {
-      uploadRequested = true
-      if (uploadQueued) return
-      uploadQueued = true
-    }
-    uploadExecutor.execute { uploadLoop() }
-  }
-
-  private fun uploadLoop() {
-    while (true) {
-      synchronized(uploadLock) {
-        if (!uploadRequested) {
-          uploadQueued = false
-          queueUploader.let { worker ->
-            val nextAt = worker.nextDueAtMs()
-            if (!worker.unauthorized && nextAt != null) {
-              val waitMs = (nextAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
-              mainHandler.postDelayed({ scheduleUpload() }, waitMs)
-            }
-          }
-          return
-        }
-        uploadRequested = false
-      }
-      try {
-        queueUploader.processDue()
-      } catch (e: Exception) {
-        Log.e(TAG, "upload loop failed", e)
-      }
-      if (!queueUploader.unauthorized && queue.pendingCount() == 0) {
-        reconcileIfDue()
-      }
-      mainHandler.post { refreshForegroundUi() }
-      if (queueUploader.unauthorized) {
-        synchronized(uploadLock) { uploadQueued = false }
-        return
-      }
-    }
+    uploadLoop.request()
   }
 
   /**
@@ -668,21 +600,15 @@ class RecorderService : Service() {
     }
   }
 
-  private fun currentStatus(): RecorderStatus {
-    val current = engine
-    val now = System.currentTimeMillis()
-    val openMs = current?.currentSegmentDurationMs() ?: 0L
-    return RecorderStatus(
-      state = current?.state ?: RecorderState.IDLE,
-      pauseReason = current?.pauseReason,
-      todayRecordedMs = stats.todayRecordedMs(now) + openMs,
-      pendingUploads = queue.pendingCount(),
-      uploadedCount = store.uploadedCount(),
-      needsPairing = (settings.serverUrl().isNotBlank() && !settings.isPaired()) ||
-        queueUploader.unauthorized,
-      recentGaps = gapLog.recent(5),
-    )
-  }
+  private fun currentStatus(): RecorderStatus = StatusSnapshot.build(
+    engine = engine,
+    stats = stats,
+    queue = queue,
+    settings = settings,
+    gapLog = gapLog,
+    unauthorized = queueUploader.unauthorized,
+    nowMs = System.currentTimeMillis(),
+  )
 
   private fun refreshForegroundUi() {
     if (!isForeground) return

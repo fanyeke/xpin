@@ -42,6 +42,7 @@ class RecorderEngine(
   private var segmentPrevGapMs: Long? = null
   private var segmentInterruption: InterruptionBefore = InterruptionBefore.NONE
   private var segmentBytes: Long = 0L
+  private var segmentGated: Boolean = false
   private var lastEndedAtMs: Long? = null
   private var gapOpenAtMs: Long? = null
   private var gapOpenReason: GapReason? = null
@@ -82,6 +83,9 @@ class RecorderEngine(
     val now = clock.nowMs()
     val gap = lastEndedAtMs?.let { maxOf(0L, now - it) }
     emitGap(now)
+    // The gate keeps up to two seconds of silence and its own byte count across the pause; the
+    // resumed segment must start clean (issue #11 K9).
+    vad?.reset()
     resetOpenSegment()
     beginSegment(startedAtMs = now, prevGapMs = gap, interruptionBefore = reason)
     pauseReason = null
@@ -180,6 +184,10 @@ class RecorderEngine(
   }
 
   private fun closeGatedSegment(discard: Boolean) {
+    // The gate only knows the audio it counted itself. Switching VAD on in the middle of a segment
+    // resets the gate to zero bytes while this engine already holds minutes of audio, so the
+    // discard decision has to come from the engine's own byte count (issue #11 K2).
+    val discardSegment = discard && segmentBytes < gateMinSegmentBytes()
     val id = segmentId
     val info = id?.let {
       SegmentInfo(
@@ -188,15 +196,22 @@ class RecorderEngine(
         durationMs = bytesToMs(segmentBytes),
         prevGapMs = segmentPrevGapMs,
         interruptionBefore = segmentInterruption,
+        gated = segmentGated,
       )
     }
     resetOpenSegment()
     val endedAtMs = clock.nowMs()
     if (info != null) {
-      if (discard) sink.onSegmentDiscarded(info) else sink.onSegmentClosed(info)
+      if (discardSegment) sink.onSegmentDiscarded(info) else sink.onSegmentClosed(info)
     }
     lastEndedAtMs = endedAtMs
     openGap(endedAtMs, GapReason.SILENT)
+  }
+
+  /** The shortest segment the gate is allowed to drop, in engine bytes; 0 without a gate. */
+  private fun gateMinSegmentBytes(): Long {
+    val minMs = vad?.config?.minSegmentMs ?: return 0L
+    return minMs * config.bytesPerSecond / 1000L
   }
 
   private fun openGap(atMs: Long, reason: GapReason?) {
@@ -246,6 +261,9 @@ class RecorderEngine(
     if (segmentId != null) return
     val id = segmentIdGenerator.next()
     segmentId = id
+    // The trigger is decided when the segment opens: the VAD gate opened it, or audio was written
+    // continuously with the gate off (docs/04 4.2 `X-Xpin-Trigger`).
+    segmentGated = vad?.enabled == true
     sink.onSegmentStarted(
       SegmentInfo(
         segmentId = id,
@@ -253,6 +271,7 @@ class RecorderEngine(
         durationMs = 0L,
         prevGapMs = segmentPrevGapMs,
         interruptionBefore = segmentInterruption,
+        gated = segmentGated,
       ),
     )
   }
@@ -267,6 +286,7 @@ class RecorderEngine(
           durationMs = bytesToMs(segmentBytes),
           prevGapMs = segmentPrevGapMs,
           interruptionBefore = segmentInterruption,
+          gated = segmentGated,
         ),
       )
     }
@@ -289,6 +309,7 @@ class RecorderEngine(
   private fun resetOpenSegment() {
     segmentId = null
     segmentBytes = 0L
+    segmentGated = false
     segmentPrevGapMs = null
     segmentInterruption = InterruptionBefore.NONE
   }

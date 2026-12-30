@@ -43,11 +43,19 @@ class RecorderSettings(
       store.putString(KEY_TOKEN, "")
       return
     }
-    val encrypted = cipher?.encrypt(trimmed)
-    store.putString(
-      KEY_TOKEN,
-      if (encrypted == null) trimmed else ENCRYPTED_PREFIX + encrypted,
-    )
+    if (cipher == null) {
+      // No cipher configured (v0.1.1 behaviour): the token is kept as the user typed it.
+      store.putString(KEY_TOKEN, trimmed)
+      return
+    }
+    val encrypted = cipher.encrypt(trimmed)?.takeIf { it.isNotBlank() }
+    if (encrypted == null) {
+      // A value that cannot be encrypted stays out of storage rather than being written in the
+      // clear: the phone reads back as "not paired" and asks for a new pairing (issue #11 K9).
+      store.putString(KEY_TOKEN, "")
+      return
+    }
+    store.putString(KEY_TOKEN, ENCRYPTED_PREFIX + encrypted)
   }
 
   /** Stores the computer address and its token together, as one pairing. */

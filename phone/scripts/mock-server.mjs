@@ -3,12 +3,17 @@
 //
 // Implements the v0.1.2 computer contract:
 //   POST /v1/pair {code}       -> 200 {token, serverVersion} for a fresh 6 digit code, else 401
-//   GET  /v1/status?day=YYYY-MM-DD -> 200 {day, received, transcribed, segmentIds} (needs the token)
+//   GET  /v1/status?day=YYYY-MM-DD -> 200 {day, received, transcribed, segmentIds, deletedAt} (needs the token)
+//                                deletedAt is the epoch ms the day was deleted on the computer, null otherwise
 //   PUT  /v1/segments/<id>     -> 200 {ok, segmentId, bytes} (needs the token), body saved to disk
 //   POST /v1/health            -> 200 {ok, stored} (needs the token), event kept for GET /__health
 //
 // Test helper (not part of the computer contract):
 //   GET  /__health             -> 200 {count, events} every health event received so far
+//   POST /_xpin/new-code       -> 200 {code} a fresh pairing code
+//   POST /_xpin/day-deleted    -> {day, deletedAt} marks a day as deleted on the computer (deletedAt
+//                                 in epoch ms, null to clear), so the phone's reconciliation can be
+//                                 checked against a real deletion
 //
 // v0.1.5 inbox contract (phone smoke-inbox.sh):
 //   GET  /v1/inbox/<day>            -> 200 {day, cards[6]} (needs the token)
@@ -68,6 +73,8 @@ let nextRunId = 1;
 const RUN_MS = 3000;
 /** Every POST /v1/health body, in arrival order, readable through GET /__health. */
 const healthEvents = [];
+/** day -> epoch ms the user deleted that day on the computer (absent = not deleted). */
+const deletedAtByDay = new Map();
 let pairCode = process.env.XPIN_MOCK_PAIR_CODE ?? String(randomInt(100000, 1000000));
 let pairCodeIssuedAtMs = Date.now();
 
@@ -248,6 +255,28 @@ const server = createServer((req, res) => {
       return;
     }
 
+    // Test helper: mark a day as deleted on the computer, the way the computer's UI does.
+    if (req.method === 'POST' && url.pathname === '/_xpin/day-deleted') {
+      let payload = {};
+      try {
+        payload = JSON.parse(body.toString('utf8') || '{}');
+      } catch {
+        payload = {};
+      }
+      const day = String(payload.day ?? url.searchParams.get('day') ?? '');
+      const raw = payload.deletedAt ?? url.searchParams.get('deletedAt');
+      const deletedAt = raw === null || raw === undefined || raw === '' ? null : Number(raw);
+      if (!day) {
+        send(res, 400, {error: 'day is required'});
+        return;
+      }
+      if (deletedAt === null) deletedAtByDay.delete(day);
+      else deletedAtByDay.set(day, deletedAt);
+      console.log(JSON.stringify({result: 'DAY DELETED', day, deletedAt}));
+      send(res, 200, {ok: true, day, deletedAt});
+      return;
+    }
+
     if (req.method === 'GET' && url.pathname === '/v1/status') {
       if (!authorized(req)) {
         console.log(JSON.stringify({result: 'STATUS 401'}));
@@ -259,12 +288,16 @@ const server = createServer((req, res) => {
         .filter(([, segmentDay]) => segmentDay === day)
         .map(([id]) => id)
         .sort();
-      console.log(JSON.stringify({result: 'STATUS 200', day, received: segmentIds.length}));
+      const deletedAt = deletedAtByDay.get(day) ?? null;
+      console.log(
+        JSON.stringify({result: 'STATUS 200', day, received: segmentIds.length, deletedAt}),
+      );
       send(res, 200, {
         day,
         received: segmentIds.length,
         transcribed: 0,
         segmentIds,
+        deletedAt,
       });
       return;
     }

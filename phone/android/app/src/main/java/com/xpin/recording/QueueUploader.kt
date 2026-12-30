@@ -18,6 +18,8 @@ class QueueUploader(
   private val uploader: SegmentUploader,
   private val clock: Clock,
   private val onUnauthorized: () -> Unit = {},
+  /** Where the `.meta` sidecars live; a delivered segment loses its sidecar. */
+  private val store: SegmentStore? = null,
 ) {
   /** True after the computer rejected the token; the caller must re-pair before uploading. */
   var unauthorized: Boolean = false
@@ -36,6 +38,10 @@ class QueueUploader(
 
   fun processDue(): Int {
     if (unauthorized) return 0
+    // No computer address yet: there is nobody to upload to, so not even a row is touched. The
+    // v0.1.2 loop marked each row `uploading` and restored it on every tick, which wrote to
+    // SQLite once a second (issue #11 K4).
+    if (!isConfigured()) return 0
     var delivered = 0
     for (entry in queue.due(clock.nowMs())) {
       when (step(entry)) {
@@ -50,6 +56,9 @@ class QueueUploader(
   /** Earliest moment a pending row becomes due again, or null when nothing is waiting. */
   fun nextDueAtMs(): Long? = queue.nextPendingAtMs()
 
+  /** False while no computer address is configured: the loop has nothing to wait for. */
+  fun isConfigured(): Boolean = uploader.isConfigured()
+
   private fun step(entry: QueueEntry): Step {
     val file = File(entry.wavPath)
     if (!file.isFile) {
@@ -60,6 +69,9 @@ class QueueUploader(
     return when (uploader.upload(file, entry.toUploadMeta())) {
       UploadOutcome.SUCCESS -> {
         queue.markDone(entry.segmentId, clock.nowMs())
+        // The sidecar only marks a segment as still to upload: once the computer has it, the
+        // queue row is the record and the sidecar goes (issue #11 K8).
+        store?.markUploaded(entry.segmentId)
         Step.DELIVERED
       }
       UploadOutcome.NOT_CONFIGURED -> {

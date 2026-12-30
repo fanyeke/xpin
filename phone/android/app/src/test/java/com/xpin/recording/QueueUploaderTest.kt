@@ -225,6 +225,45 @@ class QueueUploaderTest {
   }
 
   @Test
+  fun `a delivered segment loses its meta sidecar so the home screen can count it`() {
+    addSegment("dev-1-1")
+    val store = SegmentStore(File(temp.root, "segments"))
+    store.wavFile("dev-1-1").writeBytes(ByteArray(64) { 1 })
+    store.metaFile("dev-1-1").writeText("segmentId=dev-1-1\n")
+    server.enqueue(MockResponse().setResponseCode(200))
+    val worker = QueueUploader(
+      queue,
+      SegmentUploader({ baseUrl }, { token }, shanghai),
+      clock,
+      store = store,
+    )
+
+    assertEquals(1, worker.processDue())
+
+    assertFalse("the sidecar is only a pending marker", store.metaFile("dev-1-1").exists())
+    assertEquals(1, queue.doneCount())
+    assertEquals(0, queue.pendingCount())
+  }
+
+  @Test
+  fun `without a server address no row is written and nothing is attempted`() {
+    addSegment("dev-1-1")
+    val counting = CountingSqlDatabase(JdbcSqlDatabase.open(File(temp.root, "queue.db")))
+    val counted = SegmentQueue(counting)
+    val worker = QueueUploader(counted, SegmentUploader({ "" }, { token }, shanghai), clock)
+
+    assertEquals(0, worker.processDue())
+
+    assertEquals("the queue is not written to while there is nowhere to upload", 0, counting.updates)
+    assertEquals(0, server.requestCount)
+    val row = counted.get("dev-1-1")!!
+    assertEquals(QueueStatus.PENDING, row.status)
+    assertEquals(0, row.attempts)
+    assertEquals(0L, row.nextAttemptAtMs)
+    counting.close()
+  }
+
+  @Test
   fun `409 counts as delivered and 2xx bodies do not matter`() {
     addSegment("dev-1-1-1", startedAtMs = 1_000L)
     addSegment("dev-1-1-2", startedAtMs = 2_000L)

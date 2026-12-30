@@ -61,7 +61,7 @@
 
 ## 5. 每 15 分钟自查（3.6）
 
-`SelfCheck.evaluate` 判定五项，`ok` 与 `failures` 由 `checks` 派生（不会与事实漂移）：
+`SelfCheck.evaluate` 判定五项（Android 17 及以上六项），`ok` 与 `failures` 由 `checks` 派生（不会与事实漂移）：
 
 | check | 事实来源 | 何时算异常 |
 | --- | --- | --- |
@@ -70,6 +70,7 @@
 | `battery_optimization` | `PowerManager.isIgnoringBatteryOptimizations` | 不在 Doze 白名单 |
 | `recent_segment` | `filesDir/segments` 里 `.wav` 的最新 mtime | 服务在录且超过 20 分钟没有新分段（没写过分段不算） |
 | `battery` | `BatteryManager.BATTERY_PROPERTY_CAPACITY` | 低于 15%（读不到不算异常） |
+| `local_network` | `LocalNetwork.granted(Build.VERSION.SDK_INT, checkSelfPermission)`，只在 `SDK_INT >= 37` 出现 | 未允许 `ACCESS_LOCAL_NETWORK`，手机连不上家里电脑 |
 
 调度：
 
@@ -81,6 +82,7 @@
 - `SelfCheckStore` 写 `selfcheck_latest`（最近一次）与 `selfcheck_history`（最近 50 条）。坏行跳过，不猜。
 - 状态页显示 `上次自查 07:12 · 4/5 正常`，有异常时再列"未通过：…"，下面是最近事件与"待上报 N 条"。
 - 异常时发低优先级通知（channel `xpin_alerts`，IMPORTANCE_LOW，id 3302），正文是未通过项的中文说法；恢复后 `clearFailure` 清掉。
+- RN 侧刷新：`phone/src/keepalive/refresh.ts` 给出 30 秒节流，`RecorderApp` 在挂载、`AppState` 回到 `active`、以及每次 `XpinRecorderStatus` 心跳时重新 `getKeepAliveStatus()`，所以后台 WorkManager 写完的新结果会自己出现在首页卡片上。
 
 已知代价：开着 VAD 时安静房间不写分段，连续 20 分钟没声音会让 `recent_segment` 报异常并弹一条低优先级提醒。这条检查按需求原样实现，真机上如果太吵可以把阈值调大。
 

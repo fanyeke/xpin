@@ -7,10 +7,14 @@ import java.util.TimeZone
 data class ReconcileReport(
   /** `done` segments of that day the computer did not list: they go back into the queue. */
   val requeued: List<String> = emptyList(),
-  /** Local WAV files the computer already has and that aged past the retention window. */
+  /** Local WAV files that were deleted: aged past the retention window or dropped with the day. */
   val deleted: List<String> = emptyList(),
   /** Segments the computer is missing but whose audio is already gone from the phone. */
   val missingLocal: List<String> = emptyList(),
+  /**
+   * Segments the user deleted on the computer: they keep their `done` row and are not pushed back.
+   */
+  val dropped: List<String> = emptyList(),
 )
 
 /**
@@ -39,12 +43,22 @@ class Reconciler(
     val requeued = mutableListOf<String>()
     val deleted = mutableListOf<String>()
     val missingLocal = mutableListOf<String>()
+    val dropped = mutableListOf<String>()
     val now = clock.nowMs()
 
     for (entry in queue.doneEntries()) {
       if (TimeFormats.dayKey(entry.startedAtMs, timeZone) != day) continue
       val file = File(entry.wavPath)
       if (entry.segmentId !in serverIds) {
+        if (wasDeletedOnComputer(entry, status)) {
+          // The user threw that day away on the computer after this upload; pushing it back would
+          // resurrect data they deleted (issue #11 K5). The row keeps its `done` status so nothing
+          // is uploaded again, and the local WAV goes with the day.
+          dropped += entry.segmentId
+          if (file.isFile && deleteFile(file)) deleted += entry.segmentId
+          log("reconciler: ${entry.segmentId} was deleted on the computer, dropped")
+          continue
+        }
         if (file.isFile) {
           queue.requeue(entry.segmentId)
           requeued += entry.segmentId
@@ -65,7 +79,18 @@ class Reconciler(
         }
       }
     }
-    return ReconcileReport(requeued, deleted, missingLocal)
+    return ReconcileReport(requeued, deleted, missingLocal, dropped)
+  }
+
+  /**
+   * True when the local row was uploaded before the computer deleted that day: the segment is gone
+   * because the user removed it, not because the upload was lost. A row uploaded after the deletion
+   * is a real loss and stays requeueable.
+   */
+  private fun wasDeletedOnComputer(entry: QueueEntry, status: StatusResult.Loaded): Boolean {
+    val deletedAt = status.deletedAt ?: return false
+    val uploadedAtMs = entry.uploadedAtMs ?: entry.startedAtMs
+    return uploadedAtMs < deletedAt
   }
 
   companion object {

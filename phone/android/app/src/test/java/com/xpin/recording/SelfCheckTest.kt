@@ -17,6 +17,7 @@ internal fun selfCheckInput(
   batteryPct: Int? = 80,
   vadEnabled: Boolean = false,
   lastSpeechAtMs: Long? = null,
+  localNetworkGranted: Boolean? = null,
 ): SelfCheckInput = SelfCheckInput(
   nowMs = nowMs,
   serviceRunning = serviceRunning,
@@ -27,10 +28,36 @@ internal fun selfCheckInput(
   batteryPct = batteryPct,
   vadEnabled = vadEnabled,
   lastSpeechAtMs = lastSpeechAtMs,
+  localNetworkGranted = localNetworkGranted,
 )
 
 class SelfCheckTest {
   private val normal = selfCheckInput()
+
+  @Test
+  fun `android 17 reports a missing local network permission as its own failure`() {
+    val result = SelfCheck.evaluate(selfCheckInput(localNetworkGranted = false))
+
+    assertFalse(result.ok)
+    assertEquals(listOf("local_network"), result.failures)
+    assertEquals(6, result.checks.size)
+  }
+
+  @Test
+  fun `granting the local network permission passes on android 17`() {
+    val result = SelfCheck.evaluate(selfCheckInput(localNetworkGranted = true))
+
+    assertTrue(result.ok)
+    assertEquals(SelfCheck.CHECK_LOCAL_NETWORK, result.checks.keys.last())
+  }
+
+  @Test
+  fun `below android 17 the local network check does not exist`() {
+    val result = SelfCheck.evaluate(selfCheckInput(localNetworkGranted = null))
+
+    assertEquals(5, result.checks.size)
+    assertFalse(result.checks.containsKey(SelfCheck.CHECK_LOCAL_NETWORK))
+  }
 
   @Test
   fun `five checks run and all normal is ok`() {

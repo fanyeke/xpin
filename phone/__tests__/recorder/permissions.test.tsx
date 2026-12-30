@@ -118,6 +118,42 @@ describe('权限流程', () => {
     expect(screen.queryByTestId('permission-action-notifications')).toBeNull();
   });
 
+  test('Android 17 起多出"本地网络"一步，放在通知与电池优化之间', async () => {
+    const bridge = makeFakeBridge({
+      permissions: perms({sdkInt: 37, localNetwork: false}),
+    });
+
+    await render(<RecorderApp bridge={bridge} />);
+    await fireEvent.press(await screen.findByTestId('nav-permissions'));
+
+    const steps = await screen.findAllByTestId(/^permission-step-/);
+    expect(steps.map(step => step.props.testID)).toEqual([
+      'permission-step-microphone',
+      'permission-step-notifications',
+      'permission-step-local-network',
+      'permission-step-battery',
+    ]);
+    expect(await screen.findByText('连家里电脑需要这个权限。')).toBeOnTheScreen();
+    expect(
+      await screen.findByText('没给本地网络权限：手机连不上电脑，录音传不出去。'),
+    ).toBeOnTheScreen();
+  });
+
+  test('Android 16 及以下没有本地网络这一步', async () => {
+    const bridge = makeFakeBridge({permissions: perms({sdkInt: 36})});
+
+    await render(<RecorderApp bridge={bridge} />);
+    await fireEvent.press(await screen.findByTestId('nav-permissions'));
+
+    const steps = await screen.findAllByTestId(/^permission-step-/);
+    expect(steps.map(step => step.props.testID)).toEqual([
+      'permission-step-microphone',
+      'permission-step-notifications',
+      'permission-step-battery',
+    ]);
+    expect(screen.queryByTestId('permission-step-local-network')).toBeNull();
+  });
+
   test('电池优化按钮打开系统设置，手动刷新后更新状态', async () => {
     const bridge = makeFakeBridge({
       permissions: perms({batteryOptimizationIgnored: false}),

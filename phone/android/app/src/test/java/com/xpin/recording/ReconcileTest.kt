@@ -56,6 +56,43 @@ class StatusClientTest {
   }
 
   @Test
+  fun `a day the user deleted on the computer comes back with its deletion time`() {
+    server.enqueue(
+      MockResponse().setResponseCode(200).setBody(
+        """{"day":"2026-12-30","received":0,"transcribed":0,"segmentIds":[],"deletedAt":1767040000000}""",
+      ),
+    )
+
+    val result = client().fetch("2026-12-30")
+
+    assertEquals(
+      StatusResult.Loaded("2026-12-30", 0, 0, emptyList(), deletedAt = 1_767_040_000_000L),
+      result,
+    )
+  }
+
+  @Test
+  fun `an absent or unreadable deletedAt is read as nothing deleted`() {
+    server.enqueue(
+      MockResponse().setResponseCode(200)
+        .setBody("""{"day":"2026-12-30","segmentIds":["dev-1-1"],"deletedAt":null}"""),
+    )
+    server.enqueue(
+      MockResponse().setResponseCode(200)
+        .setBody("""{"day":"2026-12-30","segmentIds":["dev-1-1"],"deletedAt":"yesterday"}"""),
+    )
+
+    assertEquals(
+      StatusResult.Loaded("2026-12-30", 1, 0, listOf("dev-1-1"), deletedAt = null),
+      client().fetch("2026-12-30"),
+    )
+    assertEquals(
+      StatusResult.Loaded("2026-12-30", 1, 0, listOf("dev-1-1"), deletedAt = null),
+      client().fetch("2026-12-30"),
+    )
+  }
+
+  @Test
   fun `a 401 means the token is stale and the phone must pair again`() {
     server.enqueue(MockResponse().setResponseCode(401))
 
@@ -190,6 +227,37 @@ class ReconcilerTest {
     assertTrue(report.requeued.isEmpty())
     assertEquals(listOf("dev-1-1"), report.missingLocal)
     assertEquals(QueueStatus.DONE, queue.get("dev-1-1")!!.status)
+  }
+
+  @Test
+  fun `a day the computer deleted does not push back what was uploaded before the deletion`() {
+    val wav = uploadedSegment("dev-1-1", shanghaiHour(DAY, 10))
+    val deletedAt = shanghaiHour(DAY, 12)
+
+    val report = reconciler().reconcile(
+      DAY,
+      StatusResult.Loaded(DAY, 0, 0, emptyList(), deletedAt = deletedAt),
+    )
+
+    assertTrue("nothing is requeued: ${report.requeued}", report.requeued.isEmpty())
+    assertEquals(listOf("dev-1-1"), report.dropped)
+    assertEquals(QueueStatus.DONE, queue.get("dev-1-1")!!.status)
+    assertFalse("the wav of a deleted day is cleaned up", wav.exists())
+  }
+
+  @Test
+  fun `a segment uploaded after the computer deleted the day goes back into the queue`() {
+    uploadedSegment("dev-1-2", shanghaiHour(DAY, 12) + 30 * 60 * 1000L)
+    val deletedAt = shanghaiHour(DAY, 12)
+
+    val report = reconciler().reconcile(
+      DAY,
+      StatusResult.Loaded(DAY, 0, 0, emptyList(), deletedAt = deletedAt),
+    )
+
+    assertEquals(listOf("dev-1-2"), report.requeued)
+    assertTrue(report.dropped.isEmpty())
+    assertEquals(QueueStatus.PENDING, queue.get("dev-1-2")!!.status)
   }
 
   @Test

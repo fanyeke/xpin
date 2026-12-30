@@ -49,6 +49,37 @@ class SegmentStoreTest {
   }
 
   @Test
+  fun `the trigger is written into the sidecar and read back`() {
+    val store = store()
+    val segmentId = "dev-3-1"
+    writeTempSegment(store, segmentId, 1_000L)
+
+    store.finalizeSegment(info(segmentId, durationMs = 1_000L).copy(gated = true), "dev")
+
+    val pending = store.pendingSegments().single()
+    assertEquals(SegmentTrigger.VAD, pending.trigger)
+    assertTrue(pending.info.gated)
+  }
+
+  @Test
+  fun `a sidecar written before the trigger existed still reads as continuous`() {
+    val store = store()
+    val segmentId = "dev-3-2"
+    writeTempSegment(store, segmentId, 1_000L)
+    store.finalizeSegment(info(segmentId, durationMs = 1_000L), "dev")
+    val meta = store.metaFile(segmentId)
+    assertTrue(meta.exists())
+    meta.writeText(
+      meta.readLines().filterNot { it.startsWith("trigger=") }.joinToString("\n") + "\n",
+    )
+
+    val pending = store.pendingSegments().single()
+
+    assertEquals(SegmentTrigger.CONTINUOUS, pending.trigger)
+    assertFalse(pending.info.gated)
+  }
+
+  @Test
   fun `meta round trip preserves gap and interruption reason`() {
     val store = store()
     val segmentId = "dev-2-7"

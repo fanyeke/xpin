@@ -16,6 +16,8 @@ data class SelfCheckInput(
   val batteryPct: Int?,
   val vadEnabled: Boolean,
   val lastSpeechAtMs: Long?,
+  /** `ACCESS_LOCAL_NETWORK` state on Android 17+; null where the system has no such permission. */
+  val localNetworkGranted: Boolean? = null,
 )
 
 /**
@@ -41,6 +43,7 @@ object SelfCheck {
   const val CHECK_BATTERY_OPTIMIZATION = "battery_optimization"
   const val CHECK_RECENT_SEGMENT = "recent_segment"
   const val CHECK_BATTERY = "battery"
+  const val CHECK_LOCAL_NETWORK = "local_network"
 
   /** A running service that has not closed a segment in this long is "断流". */
   const val SEGMENT_STALE_MS = 20 * 60 * 1000L
@@ -64,6 +67,8 @@ object SelfCheck {
       CHECK_RECENT_SEGMENT to segmentIsFresh(input),
       CHECK_BATTERY to batteryIsHealthy(input.batteryPct),
     )
+    // Only Android 17+ has a local network permission to lose, so the check only exists there.
+    input.localNetworkGranted?.let { granted -> checks[CHECK_LOCAL_NETWORK] = granted }
     return SelfCheckResult(ts = input.nowMs, checks = checks)
   }
 

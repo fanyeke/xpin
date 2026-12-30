@@ -137,6 +137,8 @@ function mapPermissions(payload: NativePermissionsPayload): PermissionStatus {
   return {
     microphone: payload.microphone === true,
     notifications: payload.notifications === true,
+    // Below Android 17 there is no local network permission; the native layer reports true there.
+    localNetwork: payload.localNetwork !== false,
     batteryOptimizationIgnored: payload.batteryOptimizationIgnored === true,
     sdkInt: Number.isFinite(payload.sdkInt) ? payload.sdkInt : 0,
   };
@@ -240,6 +242,7 @@ function unavailableBridge(): RecorderBridge {
     getPermissions: async () => ({
       microphone: false,
       notifications: false,
+      localNetwork: false,
       batteryOptimizationIgnored: false,
       sdkInt: 0,
     }),

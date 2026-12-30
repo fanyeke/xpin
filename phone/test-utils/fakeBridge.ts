@@ -22,6 +22,7 @@ export function perms(over: Partial<PermissionStatus> = {}): PermissionStatus {
   return {
     microphone: true,
     notifications: true,
+    localNetwork: true,
     batteryOptimizationIgnored: false,
     sdkInt: 34,
     ...over,
