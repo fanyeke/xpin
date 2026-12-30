@@ -3,7 +3,7 @@ import {Image, Pressable, StyleSheet, Text, View} from 'react-native';
 import {Notice, PillButton} from '../recorder/components';
 import {colors, fonts, radii, spacing} from '../recorder/theme';
 import {UnauthorizedError, type InboxClient} from './api';
-import {Deck} from './Deck';
+import {Deck} from '../ui/Deck';
 import {evidenceDurationMs} from './format';
 import {FeedList} from './FeedList';
 import {
