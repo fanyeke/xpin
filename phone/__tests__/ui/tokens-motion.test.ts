@@ -57,7 +57,9 @@ describe('tokens.ts 与 design/themes 同源', () => {
       expect(tokens.onCover).toBe(oklchToCss(source.onCover));
       expect(tokens.glow).toBe(oklchToCss(source.glow));
       // 卡片纸：纸色混 55% 白（design `--card`）
-      expect(tokens.card).toBe(mixHex(oklchToCss(source.paper), '#ffffff', 0.55));
+      const paperHex = oklchToCss(source.paper);
+      expect(paperHex).not.toBeNull();
+      expect(tokens.card).toBe(mixHex(paperHex ?? '', '#ffffff', 0.55));
     }
   });
 
