@@ -1,14 +1,9 @@
-# 轻量 CI：只跑文档校验与 server 测试（约 1 分钟）。
-# Android 与手机 jest 仍在本机跑 scripts/ci.sh；额度恢复后可按需加回。
+# 可选的云端校验：只跑文档校验与 server 测试（约 1 分钟），只在手动触发时运行。
+# 项目门禁仍是本机 `bash scripts/ci.sh`（用户要求 CI 在本机执行）；这里不随 PR 或推送自动触发，
+# 不消耗额度。需要时：gh workflow run ci-light.yml
 name: ci-light
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "server/**"
-      - "docs/**"
-      - "**.md"
-      - ".agents/**"
 jobs:
   server:
     runs-on: ubuntu-latest
