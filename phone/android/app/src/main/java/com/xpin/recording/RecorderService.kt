@@ -45,6 +45,9 @@ class RecorderService : Service() {
     private const val RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
     private const val UPLOAD_DRAIN_MS = 2_000L
 
+    /** How long the service waits for the queue before it lets go of itself (issue #27 N1/N2). */
+    private const val DRAIN_TIMEOUT_MS = 30_000L
+
     const val ACTION_START = "com.xpin.recording.action.START"
     const val ACTION_PAUSE = "com.xpin.recording.action.PAUSE"
     const val ACTION_RESUME = "com.xpin.recording.action.RESUME"
@@ -72,6 +75,12 @@ class RecorderService : Service() {
   private var engine: RecorderEngine? = null
   private var isForeground = false
 
+  /**
+   * Set while a 停止 is still flushing the last segments: the service keeps running (and keeps its
+   * notification up, saying so) until the queue is empty or the wait is abandoned (issue #27 N1).
+   */
+  private var stopDrain: StopDrain? = null
+
   @Volatile
   private var capturing = false
 
@@ -95,6 +104,9 @@ class RecorderService : Service() {
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   private lateinit var sink: SegmentRecorder
+
+  /** Wakes up at the stop deadline even when nothing else triggers an upload pass. */
+  private val stopDeadline = Runnable { finishStopIfDrained() }
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     mainHandler.post { handleAudioFocusChange(focusChange) }
@@ -161,7 +173,7 @@ class RecorderService : Service() {
       queue = queue,
       uploader = queueUploader,
       reconcileIfDue = { reconcileIfDue() },
-      onStatusChanged = { mainHandler.post { refreshForegroundUi() } },
+      onStatusChanged = { mainHandler.post { onUploadPassFinished() } },
       wakeLater = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
       nowMs = { System.currentTimeMillis() },
       log = { message, error -> Log.e(TAG, message, error) },
@@ -221,14 +233,20 @@ class RecorderService : Service() {
     super.onDestroy()
   }
 
-  /** The upload loop reads `queue.db`, so it has to be off the executor before the database closes. */
+  /**
+   * The upload loop reads `queue.db`, so it has to be off the executor before the database closes.
+   * It is asked to finish what it is doing instead of being interrupted: `shutdownNow()` killed the
+   * last segment's PUT in flight and left it `pending` with no service left to retry it (#27 N1).
+   */
   private fun stopUploadExecutor() {
-    uploadExecutor.shutdownNow()
+    uploadExecutor.shutdown()
     try {
       if (!uploadExecutor.awaitTermination(UPLOAD_DRAIN_MS, TimeUnit.MILLISECONDS)) {
         Log.w(TAG, "the upload thread did not stop within ${UPLOAD_DRAIN_MS} ms")
+        uploadExecutor.shutdownNow()
       }
     } catch (e: InterruptedException) {
+      uploadExecutor.shutdownNow()
       Thread.currentThread().interrupt()
     }
   }
@@ -261,6 +279,8 @@ class RecorderService : Service() {
     }
     newEngine.start()
     engine = newEngine
+    // A new recording supersedes a stop that is still flushing the previous one.
+    stopDrain = null
     captureRecovery = CaptureRecovery(
       engine = newEngine,
       onRestart = {
@@ -319,12 +339,44 @@ class RecorderService : Service() {
     abandonAudioFocus()
     releaseWakeLock()
     stopTicker()
+    RecorderRuntime.publish(finalStatus)
+    // The last segment is only queued at this point: the service stays up until the queue is
+    // uploaded instead of taking the upload thread down with it (issue #27 N1).
+    if (stopDrain == null) {
+      stopDrain = StopDrain(DRAIN_TIMEOUT_MS, { System.currentTimeMillis() }, { message ->
+        Log.w(TAG, message)
+      }).also { it.begin() }
+      // A row waiting out a backoff triggers no pass, so the deadline needs its own wake-up.
+      mainHandler.postDelayed(stopDeadline, DRAIN_TIMEOUT_MS)
+    }
+    refreshForegroundUi()
+    scheduleUpload()
+    finishStopIfDrained()
+  }
+
+  /** One upload pass finished: refresh what is shown, then let a pending stop go. */
+  private fun onUploadPassFinished() {
+    refreshForegroundUi()
+    finishStopIfDrained()
+  }
+
+  /**
+   * After 停止 the service lives until the queue is empty, and no longer than [DRAIN_TIMEOUT_MS]:
+   * a segment that cannot be uploaded stays queued for the next run instead of holding the service.
+   */
+  private fun finishStopIfDrained() {
+    val drain = stopDrain ?: return
+    val pending = queue.pendingCount()
+    if (drain.shouldStay(pending)) {
+      refreshForegroundUi()
+      return
+    }
+    stopDrain = null
+    mainHandler.removeCallbacks(stopDeadline)
     if (isForeground) {
       stopForeground(STOP_FOREGROUND_REMOVE)
       isForeground = false
     }
-    RecorderRuntime.publish(finalStatus)
-    engine = null
     stopSelf()
   }
 
@@ -636,14 +688,6 @@ class RecorderService : Service() {
     }
   }
 
-  private fun notificationTitle(status: RecorderStatus): String = when (status.state) {
-    RecorderState.RECORDING -> "录音中"
-    RecorderState.PAUSED ->
-      if (status.pauseReason == InterruptionBefore.CALL) "来电暂停" else "已暂停"
-    RecorderState.STOPPED -> "已停止"
-    RecorderState.IDLE -> "未录音"
-  }
-
   private fun buildNotification(status: RecorderStatus): Notification {
     val builder = if (Build.VERSION.SDK_INT >= 26) {
       Notification.Builder(this, CHANNEL_ID)
@@ -665,9 +709,9 @@ class RecorderService : Service() {
     )
     builder
       .setSmallIcon(R.drawable.ic_notification)
-      .setContentTitle(notificationTitle(status))
+      .setContentTitle(RecorderNotice.title(status))
       .setContentText(
-        "已录 ${TimeFormats.formatDuration(status.todayRecordedMs)} · 待上传 ${status.pendingUploads} 段",
+        RecorderNotice.content(status, if (stopDrain == null) null else status.pendingUploads),
       )
       .setOngoing(true)
       .setOnlyAlertOnce(true)

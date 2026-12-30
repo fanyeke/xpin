@@ -110,6 +110,18 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 
 保留时长来自设置项 `cleanup_after_hours`，默认 24 小时（`Reconciler.DEFAULT_RETENTION_MS`）。
 
+## 5.1 停止时把最后几段传完（#27 N1）
+
+用户点停止（通知的“停止”或首页的停止）时，最后一段只做到“关段入队”。服务不再立刻 `stopSelf()`，而是先留在前台把队列冲干净：
+
+- 通知标题照旧是“已停止”，正文改成“正在上传最后 N 段”，N 是最新一轮 `pendingCount()`；
+- 每跑完一轮上传（`UploadLoop` 的 `onStatusChanged`）看一次队列：空了就 `stopForeground(STOP_FOREGROUND_REMOVE)` + `stopSelf()`；
+- 上限 30 秒（`RecorderService.DRAIN_TIMEOUT_MS`），到点由 `StopDrain` 放弃并写一条 `Log.w`（"gave up waiting after 30000 ms with N segment(s) still pending"），行留在队列里等下次启动，服务本身照常退出；`pendingCount` 只是退避中的行时不会每轮触发上传，所以期限另有 `Handler` 定时器兜底；
+- 这段等待期间 `engine` 不置空，状态快照仍然是 `stopped`（首页显示“已停止”而不是“未录音”）；此时用户再点“开始”会新建引擎并取消这次等待；
+- `onDestroy` 的 `stopUploadExecutor()` 改成 `shutdown()` + `awaitTermination(2 s)`，超时才 `shutdownNow()`：原来的 `shutdownNow()` 会打断在途的 PUT，让最后一段变成 `RETRYABLE_FAILURE` 退避，而此刻已经没有存活的组件再来重试。
+
+`StopDrain` 与通知文案（`RecorderNotice`）都是纯 Kotlin，规则由 `StopDrainTest` / `RecorderNoticeTest` 覆盖。
+
 ## 6. 缺口记录（6.6）
 
 `GapRecord(startedAtMs, endedAtMs, reason)`，线上值 `pause` / `call` / `focus-loss` / `app-killed` / `silent`，形状与 `docs/04` 的 `Gap` 一致。
