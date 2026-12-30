@@ -189,6 +189,69 @@ print(round(dark / max(total, 1), 4))
 PY
 }
 
+# last_audio_slice: "<segmentId> <bytes>" of the last audio response the mock served, so the
+# slice file on the phone can be checked against what the computer actually sent.
+last_audio_slice() {
+  python3 - "$MOCK_LOG" <<'PY'
+import json, sys
+found = None
+for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    line = line.strip()
+    if not line.startswith('{'):
+        continue
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if str(entry.get('result', '')).startswith('AUDIO 20'):
+        found = entry
+if found is None:
+    sys.exit(1)
+print(found.get('segmentId', ''), found.get('bytes', 0))
+PY
+}
+
+# assert_audio_slice <segmentId> <served-bytes>: the file handed to MediaPlayer has to be a WAV.
+# The computer answers a Range request with bare PCM, so the phone writes the 44 byte RIFF header
+# itself; without it MediaPlayer refuses to prepare (logcat: `audio playback failed`). The release
+# package is not debuggable, so the private cache is read through the emulator's adb root.
+assert_audio_slice() {
+  local segment_id="$1" served="$2"
+  local name file size magic
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device
+  name=$(printf '%s' "$segment_id" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-64)
+  file="/data/data/com.xpin/cache/xpin-audio/${name}.wav"
+  size=$(adb shell "stat -c '%s' '$file' 2>/dev/null" | tr -d '\r')
+  if [ -z "$size" ]; then
+    bad "取不到切片文件 ${file}（adb root 读不到应用私有目录？）"
+    return
+  fi
+  magic=$(adb exec-out "cat '$file'" 2>/dev/null | head -c 4 | LC_ALL=C tr -d '\0')
+  if [ "$magic" = "RIFF" ]; then
+    ok "切片文件 ${name}.wav 以 RIFF 开头"
+  else
+    bad "切片文件 ${name}.wav 不是 RIFF 开头（前 4 字节 $(adb exec-out "cat '$file'" 2>/dev/null | head -c 4 | xxd -p)）"
+  fi
+  if [ "$size" = "$((44 + served))" ]; then
+    ok "切片长度 ${size} = 44 字节 RIFF 头 + 服务端给的 ${served} 字节 PCM"
+  else
+    bad "切片长度 ${size} ≠ 44 + ${served}（服务端这一片给了 ${served} 字节）"
+  fi
+}
+
+# assert_no_audio_error: MediaPlayer must prepare and play the slice; a prepare failure surfaces
+# as a warning on the XpinAudio tag.
+assert_no_audio_error() {
+  local hits
+  hits=$(adb logcat -d -s XpinAudio 2>/dev/null | grep -iE "failed|error|exception" || true)
+  if [ -z "$hits" ]; then
+    ok "logcat -s XpinAudio 没有 prepare/播放错误"
+  else
+    bad "XpinAudio 里有播放错误：$(printf '%s' "$hits" | tr '\n' ' ' | cut -c1-240)"
+  fi
+}
+
 # assert_card_body <label>: the top card must really draw its body (a WebView with a real height
 # whose rectangle carries ink). A card whose body collapsed to 0 has no node, no height and paper
 # where the text should be.
@@ -499,12 +562,19 @@ else
   bad "切主题后截图没有变化"
 fi
 before=$(feedback_count)
+adb logcat -c
 ui_tap 听原音 || true
 sleep 3
 if [ "$(grep -ac '"result":"AUDIO 20[06]"' "$MOCK_LOG" 2>/dev/null || true)" -gt "$audio_before_app" ]; then
   ok "听原音请求到 mock（带 Range）"
 else
   bad "没有音频请求"
+fi
+assert_no_audio_error
+if audio_slice=$(last_audio_slice); then
+  assert_audio_slice $audio_slice
+else
+  bad "mock 日志里没有音频响应，取不到切片"
 fi
 
 log "summary"
