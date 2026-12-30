@@ -2,6 +2,7 @@
   "name": "xpin-server",
   "version": "0.1.3",
   "private": true,
+  "license": "MIT",
   "description": "xpin computer side: inbox watcher, local ASR, timeline API and timeline page",
   "type": "module",
   "engines": {

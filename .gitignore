@@ -22,3 +22,6 @@ phone/android/.idea/
 .ui-explore/
 # agent scratch
 .agents/scratch/
+
+# Alma app workspace snapshots (local, never published)
+.alma-snapshots/
