@@ -22,15 +22,56 @@ type Props = {
 };
 
 /**
- * Deterministic stand-in for the computer's QR code (design/index.html #p5 draws the same kind of
- * placeholder): three finder squares plus a fixed module grid, so the layout is what you check
- * here — the real code lives on the computer screen.
+ * Deterministic stand-in for the computer's QR code (design/index.html #p5 uses the same kind of
+ * placeholder): three finder squares, the timing rows and a fixed data pattern, so the block reads
+ * as a code instead of a handful of floating squares. The real code lives on the computer screen.
  */
-const QR_MODULES: ReadonlyArray<readonly [number, number]> = [
-  [0, 0], [0, 1], [0, 2], [0, 4], [0, 5], [1, 0], [1, 2], [1, 4], [2, 0], [2, 1], [2, 2], [2, 5],
-  [3, 3], [3, 5], [4, 0], [4, 1], [4, 4], [4, 5], [5, 0], [5, 2], [5, 5], [1, 1], [3, 1], [4, 2],
-];
-const QR_GRID = 6;
+const QR_GRID = 21;
+
+function qrModules(): Array<[number, number]> {
+  const dark = new Set<string>();
+  const add = (row: number, col: number) => {
+    dark.add(`${row}:${col}`);
+  };
+  const finder = (row0: number, col0: number) => {
+    for (let row = 0; row < 7; row += 1) {
+      for (let col = 0; col < 7; col += 1) {
+        const edge = row === 0 || row === 6 || col === 0 || col === 6;
+        const core = row >= 2 && row <= 4 && col >= 2 && col <= 4;
+        // 外圈与中心方块之间留一圈空白，才是二维码的定位点。
+        if (edge || core) add(row0 + row, col0 + col);
+      }
+    }
+  };
+  finder(0, 0);
+  finder(0, QR_GRID - 7);
+  finder(QR_GRID - 7, 0);
+  for (let index = 8; index < QR_GRID - 8; index += 2) {
+    add(6, index);
+    add(index, 6);
+  }
+  // 固定种子，同一个占位码每次画出来一模一样，不会在重渲染时抖。
+  let seed = 20261229;
+  for (let row = 0; row < QR_GRID; row += 1) {
+    for (let col = 0; col < QR_GRID; col += 1) {
+      const reserved =
+        (row < 8 && col < 8) ||
+        (row < 8 && col >= QR_GRID - 8) ||
+        (row >= QR_GRID - 8 && col < 8) ||
+        row === 6 ||
+        col === 6;
+      if (reserved) continue;
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      if (Math.floor(seed / 65536) % 2 === 0) add(row, col);
+    }
+  }
+  return [...dark].map(entry => {
+    const [row, col] = entry.split(':');
+    return [Number(row), Number(col)] as [number, number];
+  });
+}
+
+const QR_MODULES = qrModules();
 
 function QrPlaceholder({size}: {size: number}) {
   const theme = useTheme();
@@ -47,9 +88,8 @@ function QrPlaceholder({size}: {size: number}) {
           key={index}
           x={col * cell}
           y={row * cell}
-          width={cell * 0.82}
-          height={cell * 0.82}
-          rx={1}
+          width={cell}
+          height={cell}
           fill={theme.ink}
         />
       ))}

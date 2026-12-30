@@ -61,6 +61,9 @@ const CONTROL_LABELS: Record<ControlName, string> = {
 /** Height of the record control row; the sheet's bottom padding clears it plus the safe area. */
 export const CONTROL_ROW_HEIGHT = 44;
 
+/** 三个次级入口（保活引导 / 权限 / 设置）并排：紧凑档，四个字不折行。 */
+const NAV_ROW_HEIGHT = 40;
+
 function toneOf(status: RecorderStatus): TicketTone {
   if (status.state === 'recording') return 'recording';
   if (status.state === 'paused') return 'paused';
@@ -122,7 +125,7 @@ export function HomeScreen({
   return (
     <ThemeProvider theme={tokensFor(theme)}>
       <Screen
-        fade="home"
+        fade={paused ? 'dim' : 'home'}
         coverUri={coverUri}
         sheetTop={sheetTop}
         scroll
@@ -340,27 +343,23 @@ function SheetBody({
       ) : null}
 
       <View style={styles.navRow}>
-        <PillButton
-          testID="nav-keepalive"
-          label="保活引导"
-          variant="glass"
-          onPress={onOpenGuide}
-          style={styles.navButton}
-        />
-        <PillButton
-          testID="nav-permissions"
-          label="权限"
-          variant="glass"
-          onPress={onOpenPermissions}
-          style={styles.navButton}
-        />
-        <PillButton
-          testID="nav-settings"
-          label="设置"
-          variant="glass"
-          onPress={onOpenSettings}
-          style={styles.navButton}
-        />
+        {(
+          [
+            ['nav-keepalive', '保活引导', onOpenGuide],
+            ['nav-permissions', '权限', onOpenPermissions],
+            ['nav-settings', '设置', onOpenSettings],
+          ] as Array<[string, string, () => void]>
+        ).map(([testID, label, onPress]) => (
+          <GlassButton
+            key={testID}
+            testID={testID}
+            label={label}
+            height={NAV_ROW_HEIGHT}
+            compact
+            onPress={onPress}
+            style={styles.navButton}
+          />
+        ))}
       </View>
     </>
   );

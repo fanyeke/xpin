@@ -369,7 +369,7 @@ function InboxView({
                 onPress={onDislike}
                 style={styles.swipeButton}
               />
-              <Mono size={11} color={shared.coverText} style={styles.swipeHint}>
+              <Mono size={11} color={tokens.muted} style={styles.swipeHint}>
                 左滑没用，右滑有用
               </Mono>
               <GlassButton
@@ -387,7 +387,8 @@ function InboxView({
       contentStyle={[
         styles.body,
         {
-          paddingTop: insets.top + 148,
+          // 画上的标题区占掉 insets + 113；列表模式多一排「全部 / 已反馈」，再让出 26。
+          paddingTop: insets.top + (feedMode ? 174 : 148),
           // The deck runs down to the top of the swipe row (design: `.deck-wrap` 从 190 到 120，
           // 盖住整块画，卡片下沿 44 的堆叠边正好落在按钮上方)。
           paddingBottom: insets.bottom + (deckMode ? 124 : 110),
