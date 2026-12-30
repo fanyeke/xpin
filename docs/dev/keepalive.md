@@ -18,7 +18,7 @@
 | `phone/src/keepalive/guide.ts` | RN 侧：按 brandId 取品牌条目、`去设置` / 退化文案 |
 | `phone/src/keepalive/format.ts` | 自查摘要、事件文案、失败项中文名 |
 | `phone/src/keepalive/SelfCheckCard.tsx` | 状态页的自查摘要与"立即自查" |
-| `phone/src/keepalive/screens/GuideScreen.tsx` | 引导页（1.5） |
+| `phone/src/keepalive/screens/GuideScreen.tsx` | 引导页（1.5）；顶部的「预览其他机型」选择器列出 `oem-guides.json` 的 11 个品牌，选中即按该品牌渲染步骤，并显示「当前识别：X」（识别不到时选择器默认展开，见 #27） |
 | `phone/scripts/sync-compat.mjs` | 把 `compat/oem-guides.json` 同步到 RN 与安卓两处 assets |
 
 ## 2. 品牌判定（1.5）
@@ -146,7 +146,7 @@ bash phone/scripts/smoke-keepalive.sh
 
 - 所有 OEM 的 Intent 组件都**没有真机实测**：数据来自社区与涛声源码（见 05 文档），组件名随版本变；实现一律 try/catch 回退应用详情页，不在 UI 上承诺"一定能打开"。
 - 真机上的自查频率受系统限制：WorkManager 的 15 分钟在 Doze、省电模式、Android 16 作业配额下会被延迟，模拟器上无法验证真实延迟。
-- 模拟器只有 Google / AOSP 品牌，非 Pixel 品牌的判定只用单测覆盖，没在真机上跑过引导页。
+- 模拟器只有 Google / AOSP 品牌，非 Pixel 品牌的**自动识别**仍只用单测覆盖；引导页加了「预览其他机型」选择器后，vivo / OPPO / 小米 的引导页可以在模拟器上手动选出来截图实证（`smoke-keepalive.sh` 出 `/tmp/xpin-guide-{vivo,oppo,xiaomi}.png`），但 ROM 上的真实开关行为仍只能真机验证。
 - 开机广播只在模拟器上能手动 `am broadcast` 验证（脚本没做），真机重启后的通知与 Doze 白名单保持性要真机确认。
 - `recent_segment` 在 VAD 打开、环境长时间安静时会误报（见第 5 节）。
 - 电脑端的管理页展示与事件存储不在本分支。

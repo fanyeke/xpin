@@ -1,15 +1,20 @@
-import React from 'react';
+import React, {useState} from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import {Card, Notice, PillButton, Screen} from '../../recorder/components';
 import {colors, fonts, spacing} from '../../recorder/theme';
 import type {DeviceProfile} from '../../recorder/types';
 import {BOOT_PROMPT_TEXT, BOOT_PROMPT_TITLE} from '../copy';
-import {guideFor, stepActionLabel, stepDegradedNote} from '../guide';
+import {brands, guideFor, stepActionLabel, stepDegradedNote} from '../guide';
 import type {BrandGuide, GuideStep} from '../guide';
 
 type Props = {
   device: DeviceProfile | null;
+  /** The guide on screen: the detected brand, or the one picked in the preview selector. */
+  brand: BrandGuide | null;
+  /** The brand picked in the preview selector; null while the detected one is shown. */
+  previewBrandId: string | null;
   doneSteps: string[];
+  onSelectBrand: (brandId: string) => void;
   onToggleStep: (stepId: string, done: boolean) => void;
   onOpenStep: (stepId: string) => void;
   onBack: () => void;
@@ -63,12 +68,17 @@ function StepCard({
 
 function GuideBody({
   brand,
+  detectedName,
+  previewing,
   device,
   doneSteps,
   onToggleStep,
   onOpenStep,
 }: {
   brand: BrandGuide;
+  /** The brand this phone was recognised as; null when recognition failed. */
+  detectedName: string | null;
+  previewing: boolean;
   device: DeviceProfile | null;
   doneSteps: string[];
   onToggleStep: (stepId: string, done: boolean) => void;
@@ -76,21 +86,30 @@ function GuideBody({
 }) {
   const done = new Set(doneSteps);
   const allDone = brand.steps.every(step => done.has(step.id));
-  const unrecognised = !device?.brandId || device.brandId !== brand.id;
   return (
     <>
       <Card>
         <Text testID="guide-device" style={styles.device}>
           {deviceLine(device)}
         </Text>
+        <Text testID="guide-detected" style={styles.detected}>
+          {`当前识别：${detectedName ?? '未识别'}`}
+        </Text>
         <Text style={styles.osNames}>
           {`${brand.displayNames.join(' / ')} · ${brand.osNames.join(' / ')}`}
         </Text>
       </Card>
-      {unrecognised ? (
+      {detectedName === null ? (
         <Notice>
           <Text testID="guide-fallback-note">
             {`没认出这台机型，先按 ${brand.displayNames[0]} 的步骤走`}
+          </Text>
+        </Notice>
+      ) : null}
+      {previewing && detectedName !== null ? (
+        <Notice>
+          <Text testID="guide-preview-note">
+            {`正在预览 ${brand.displayNames[0]} 的步骤，本机识别为 ${detectedName}`}
           </Text>
         </Notice>
       ) : null}
@@ -120,18 +139,57 @@ function GuideBody({
   );
 }
 
-export function GuideScreen({device, doneSteps, onToggleStep, onOpenStep, onBack}: Props) {
-  const brand = guideFor(device?.brandId ?? '');
+export function GuideScreen({
+  device,
+  brand,
+  previewBrandId,
+  doneSteps,
+  onSelectBrand,
+  onToggleStep,
+  onOpenStep,
+  onBack,
+}: Props) {
+  // `guideFor` always answers with a fallback, so recognition is judged by the id it was asked for.
+  const detected = guideFor(device?.brandId ?? '');
+  const recognised = detected !== null && detected.id === (device?.brandId ?? '');
+  const detectedName = recognised ? detected.displayNames[0] : null;
+  // 识别不到品牌时选择器默认展开，用户自己挑一个机型；识别到了就先收起，点一下再展开。
+  const [expanded, setExpanded] = useState(!recognised);
+  const catalog = brands();
   return (
     <Screen title="保活" caption="按机型一步步打开系统开关" onBack={onBack}>
       {brand ? (
-        <GuideBody
-          brand={brand}
-          device={device}
-          doneSteps={doneSteps}
-          onToggleStep={onToggleStep}
-          onOpenStep={onOpenStep}
-        />
+        <>
+          <PillButton
+            testID="guide-preview-brands"
+            label={expanded ? '收起机型预览' : '预览其他机型'}
+            variant="glass"
+            onPress={() => setExpanded(open => !open)}
+          />
+          {expanded ? (
+            <View style={styles.brandPicker}>
+              {catalog.map(entry => (
+                <PillButton
+                  key={entry.id}
+                  testID={`guide-brand-${entry.id}`}
+                  label={entry.displayNames[0]}
+                  variant={entry.id === brand.id ? 'primary' : 'glass'}
+                  onPress={() => onSelectBrand(entry.id)}
+                  style={styles.brandChip}
+                />
+              ))}
+            </View>
+          ) : null}
+          <GuideBody
+            brand={brand}
+            detectedName={detectedName}
+            previewing={previewBrandId !== null}
+            device={device}
+            doneSteps={doneSteps}
+            onToggleStep={onToggleStep}
+            onOpenStep={onOpenStep}
+          />
+        </>
       ) : (
         <Notice>
           <Text testID="guide-unavailable">
@@ -174,6 +232,19 @@ const styles = StyleSheet.create({
     color: colors.inkPrimary,
     fontFamily: fonts.mono,
     fontSize: 14,
+  },
+  detected: {
+    color: colors.inkPrimary,
+    fontSize: 13,
+  },
+  brandPicker: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  brandChip: {
+    minHeight: 36,
+    paddingHorizontal: spacing.md,
   },
   osNames: {
     color: colors.inkMuted,

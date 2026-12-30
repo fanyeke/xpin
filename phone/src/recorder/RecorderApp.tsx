@@ -108,7 +108,13 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     }
   }, [activeBridge]);
 
-  const brand = useMemo(() => guideFor(device?.brandId ?? ''), [device]);
+  const [previewBrandId, setPreviewBrandId] = useState<string | null>(null);
+  const detectedBrandId = device?.brandId ?? '';
+  // 机型识别不到时可以手动选一个品牌预览，选中后步骤与进度都跟着那个品牌。
+  const brand = useMemo(
+    () => guideFor(previewBrandId ?? detectedBrandId),
+    [previewBrandId, detectedBrandId],
+  );
 
   const refreshDevice = useCallback(async () => {
     try {
@@ -355,6 +361,18 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     [activeBridge, refreshSettings],
   );
 
+  const handleSelectGuideBrand = useCallback(
+    async (brandId: string) => {
+      setPreviewBrandId(brandId);
+      try {
+        setGuideDone(await activeBridge.getGuideProgress(brandId));
+      } catch {
+        setGuideDone([]);
+      }
+    },
+    [activeBridge],
+  );
+
   const handleToggleGuideStep = useCallback(
     async (stepId: string, done: boolean) => {
       if (!brand) {
@@ -449,7 +467,10 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
     return (
       <GuideScreen
         device={device}
+        brand={brand}
+        previewBrandId={previewBrandId}
         doneSteps={guideDone}
+        onSelectBrand={handleSelectGuideBrand}
         onToggleStep={handleToggleGuideStep}
         onOpenStep={handleOpenGuideStep}
         onBack={() => setScreen('home')}
