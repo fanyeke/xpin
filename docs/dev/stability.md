@@ -70,6 +70,7 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 `QueueUploader.processDue()` 一轮的行为：
 
 - 2xx / 409 → `done`，记 `uploaded_at_ms`；
+- 204 且带 `X-Xpin-Dropped: day-deleted`（用户删掉了这一天，见 [retention.md](retention.md)）→ 行标 `dropped`、删本地 WAV 与 `.meta`，不记 `done`，不进"待上传"；
 - 5xx / 其它 4xx / 网络异常 → `attempts+1` 并按上表排下次时间，到 10 次标 `failed`；
 - 401 → 立刻停下整轮，回调和 `unauthorized` 置位，相关行恢复成原来的 `pending`（不涨 `attempts`），等重新配对后 `clearUnauthorized()`；
 - 413 → 只把这一段标 `failed` 并记 `413 payload too large`，继续下一段；
@@ -100,8 +101,8 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 
 | 情况 | 动作 |
 | --- | --- |
-| 本地 `done` 行、该日期、服务端列表里没有、WAV 还在，且服务端没给 `deletedAt`（或 `uploadedAtMs >= deletedAt`） | 重新入队（`pending`、`attempts=0`、立即到期） |
-| 本地 `done` 行、服务端没列出、且 `uploadedAtMs < deletedAt`（用户已在电脑端删掉这一天） | 不重新入队，保留 `done`，删本地 WAV，记进 `ReconcileReport.dropped` |
+| 本地 `done` 行、该日期、服务端列表里没有、WAV 还在，且服务端没给 `deletedAt`（或 `startedAtMs >= deletedAt`） | 重新入队（`pending`、`attempts=0`、立即到期） |
+| 本地 `done` 行、服务端没列出、且 `startedAtMs < deletedAt`（用户已在电脑端删掉这一天） | 不重新入队，保留 `done`，删本地 WAV，记进 `ReconcileReport.dropped` |
 | 同上但 WAV 已被删 | 记进 `missingLocal`，不改状态 |
 | 本地 `done` 行、服务端有、`now - uploadedAt ≥ 保留时长` | 删除本地 WAV 并写日志（`reconciler: deleted uploaded wav …`） |
 | 服务端有但手机不认识的分段 | 不动 |

@@ -133,6 +133,25 @@ class SegmentUploaderTest {
   }
 
   @Test
+  fun `a 204 carrying the dropped header means the day was deleted, not delivered`() {
+    val baseUrl = server.url("/").toString()
+
+    // A plain 204 is the idempotent re-upload: the segment is on the computer.
+    server.enqueue(MockResponse().setResponseCode(204))
+    assertEquals(UploadOutcome.SUCCESS, uploader(baseUrl).upload(wavFile(), meta()))
+
+    // The same status with the drop header: the user deleted that day, the audio is gone.
+    server.enqueue(
+      MockResponse().setResponseCode(204).setHeader("X-Xpin-Dropped", "day-deleted"),
+    )
+    assertEquals(UploadOutcome.DROPPED, uploader(baseUrl).upload(wavFile(), meta()))
+
+    // An unknown drop reason is not treated as a drop: only the value this client knows does.
+    server.enqueue(MockResponse().setResponseCode(204).setHeader("X-Xpin-Dropped", "who-knows"))
+    assertEquals(UploadOutcome.SUCCESS, uploader(baseUrl).upload(wavFile(), meta()))
+  }
+
+  @Test
   fun `blank server url fails fast without a request`() {
     assertEquals(UploadOutcome.NOT_CONFIGURED, uploader("").upload(wavFile(), meta()))
     assertEquals(0, server.requestCount)

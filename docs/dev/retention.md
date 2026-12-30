@@ -41,7 +41,8 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 
 - `GET /v1/status?day=YYYY-MM-DD` 多返回一个 `deletedAt`：有墓碑就是那一天的毫秒时间戳，没有就是 `null`。
 - 新分段到达时（上传或 inbox 落库，`storeSegment`），先同步读这一天在转码完成后是否已有墓碑：
-  - 分段的 `startedAt` **不晚于** `deletedAt`（录制于删除之前）：**不落库**，删掉刚转码出的音频，写 `ingest.dropped_deleted_day`；走 HTTP 上传时回 `204`（手机记为成功，不会反复重传），墓碑保留。转码期间这一天被删也是同一条规则，所以 inbox 转码中删天不会把那天重新 insert 回来。
+  - 分段的 `startedAt` **不晚于** `deletedAt`（录制于删除之前）：**不落库**，删掉刚转码出的音频，写 `ingest.dropped_deleted_day`；走 HTTP 上传时回 `204` 并带响应头 `X-Xpin-Dropped: day-deleted`，墓碑保留。转码期间这一天被删也是同一条规则，所以 inbox 转码中删天不会把那天重新 insert 回来。
+  - 手机按响应头而不是状态码认这件事：普通 `204` 是幂等重传（分段已在电脑上），带 `X-Xpin-Dropped: day-deleted` 的 `204` 才把行标 `dropped` 并删本地 WAV，不记 `done`（#27 O1）。手机端 `Reconciler` 比较的字段也换成 `startedAt`，与服务端一致——按上传时间判会让"离线积压、删除后才传上来"的段每 10 分钟重传一次。
   - 分段的 `startedAt` **晚于** `deletedAt`（删除之后录的新数据）：正常落库，并清掉墓碑。
 - 一条墓碑不随重启丢失（在 sqlite 里），也不随"删除没删到东西"（`404 unknown_day`）写入。
 - 删除一天本身（`DELETE /v1/days/{day}` 或保留策略的整天删除）照旧级联删行与文件，`deleted_days` 不在 `DAY_TABLES` 里，不会被自己删掉。

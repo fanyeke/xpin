@@ -12,6 +12,12 @@ import java.util.TimeZone
 enum class UploadOutcome {
   SUCCESS,
 
+  /**
+   * 204 with `X-Xpin-Dropped: day-deleted`: the user deleted that day on the computer, so the
+   * segment was not stored. Nothing is retried and the local audio goes.
+   */
+  DROPPED,
+
   /** 5xx, other 4xx and network errors: wait for the backoff and try again. */
   RETRYABLE_FAILURE,
 
@@ -77,6 +83,10 @@ class SegmentUploader(
     return try {
       client.newCall(builder.build()).execute().use { response ->
         when {
+          // The day was deleted on the computer: the 204 is a drop, not a delivery. A plain 204
+          // is the idempotent re-upload, so the header is what tells them apart (issue #27 O1).
+          response.code == 204 && response.header(DROPPED_HEADER) == DROPPED_DAY_DELETED ->
+            UploadOutcome.DROPPED
           response.isSuccessful -> UploadOutcome.SUCCESS
           response.code == 409 -> UploadOutcome.SUCCESS
           response.code == 401 -> UploadOutcome.UNAUTHORIZED
@@ -91,5 +101,7 @@ class SegmentUploader(
 
   private companion object {
     const val CONTENT_TYPE = "audio/wav"
+    const val DROPPED_HEADER = "X-Xpin-Dropped"
+    const val DROPPED_DAY_DELETED = "day-deleted"
   }
 }
