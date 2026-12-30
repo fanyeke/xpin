@@ -6,7 +6,7 @@ xpin is a personal "life context recorder": an Android phone captures audio all 
 
 - Sole user and owner: the repository owner (self-use first). Chinese for human-facing docs, English for agent instructions.
 - This checkout owns planning docs, the phone app and the computer service. There is no separate implementation repo.
-- Current state (2026-12-30): all ten v0.1.0–v0.1.9 increments are built and sit in open PRs #14–#25 (none merged yet); the integrated stack is branch `integration/v0.1.x-stack`. Test counts from that branch's CI: server 521, jest 191, Kotlin 194. Private repo `github.com/fanyeke/xpin`, tracker GitHub Issues (binding `.agents/dev-flow.json`), parent issue #1 (children #2–#13).
+- Current state (2026-12-30): all ten v0.1.0–v0.1.9 increments plus the docs alignment are merged to `main` (PRs #14–#26, merged 2026-12-30 10:08 CST after two review/fix rounds); a third fix round (stop-state reconcile, tombstone, list height, brand preview) is issue #27 / PR #28. Test counts on `main`: server 612, jest 242, Kotlin 235 (`bash scripts/ci.sh` → PASS). Private repo `github.com/fanyeke/xpin`, tracker GitHub Issues (binding `.agents/dev-flow.json`), parent issue #1 (children #2–#13, #27).
 
 ## Stack and layout
 
@@ -29,7 +29,7 @@ xpin is a personal "life context recorder": an Android phone captures audio all 
 
 ## Working commands
 
-- CI runs on this Mac only (GitHub Actions quota exhausted; no workflow files): `bash scripts/ci.sh` from the root. It runs verify-docs, server typecheck/lint/tests, phone jest and Android unit tests when those parts exist. `SKIP_ANDROID=1` skips the Gradle step.
+- CI runs on this Mac: `bash scripts/ci.sh` from the root is the gate. It runs verify-docs, server typecheck/lint/tests, phone jest and Android unit tests. `SKIP_ANDROID=1` skips the Gradle step. `.github/workflows/ci-light.yml` (docs + server only) is manual-dispatch only (`gh workflow run ci-light.yml`); it never triggers on PR or push, so it does not spend Actions minutes.
 - After changing guidance or docs, run from the root: `node .agents/scripts/verify-docs.mjs --root .`
 - Tracker inventory: `gh issue list -R fanyeke/xpin --state all --limit 100`; pickup tree: `node ~/.config/alma/skills/dev-flow/scripts/pickup.mjs '#1' --root .`
 - Binding check: `node ~/.config/alma/skills/dev-init/scripts/init.mjs check --root . --lang zh --platform github --repo fanyeke/xpin --remote origin --base main`

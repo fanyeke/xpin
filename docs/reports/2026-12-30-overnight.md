@@ -152,6 +152,29 @@
 - WorkManager 15 分钟的真实延迟、VAD 在真实环境下的召回与 20 分钟断流阈值都要真机调。
 - v0.1.2 冒烟脚本最后一行修复后未整条重跑；结论由 mock 日志与通知佐证。
 
+
+## 第三轮：合并与收尾（10:05–11:05）
+
+用户 10:03 授权「自行合并」。
+
+### 合并
+
+- 堆叠 PR 的 base 全部改到 main 后，把已验证的整合分支 `29dbdb4` 合进 main（`69d353d`），GitHub 将 **#14–#26 全部标为 MERGED**。
+- 合并时发现一个只在大小写不敏感文件系统上暴露的缺陷：`cardHtml.ts` 与 `CardHtml.tsx` 只差大小写，main 上 `./CardHtml` 解析到 helper，收件箱 jest 全红。重命名为 `cardDocument.ts` 后 242 全绿（`36368c2`）。
+- GitHub Actions：实测额度已恢复，加了 `ci-light`（文档 + server）。第一次运行暴露两个 Linux 可移植性问题并修掉：依赖 whisper 的集成测试在无二进制机器上超时而非跳过（加 `integration/ready.ts` 守卫）；`runCommand` 取消只杀 shell、孙进程握着管道导致等满 30 秒（改杀进程组并立即拒绝）。第四次运行 success。按用户「CI 只在本机」的要求，workflow 已改为**仅手动触发**，不随 PR 消耗额度；本机 `scripts/ci.sh` 仍是门禁。
+- 第三轮修复 issue #27 / PR #28（`ab9d80f`）已合并：停止时先冲完队列再退服务、维护模式核对（回前台与「立即核对」）、墓碑按 `startedAt` 比较并认 `X-Xpin-Dropped`、列表模式只量 `.card` 高度、引导页「预览其他机型」选择器（11 品牌）。jest 263、Kotlin 240、CI PASS。
+- 冒烟 `smoke-round3.sh` 在模拟器上 **11/11 PASS**：停止后 30 秒内尾段全部上传（PUT +5，pending 0）；电脑端删掉今天后退桌面再回 App，本地 WAV 清空且无重传，维护模式跑完自己停；列表卡正文与卡片高度差 < 20%；vivo / OPPO / 小米引导页各截一张（`/tmp/xpin-guide-{vivo,oppo,xiaomi}.png`）。前两次冒烟失败是脚本时序（点按前不重新 dump），已修。
+
+### 证据索引
+
+| 要求 | 证据 |
+|---|---|
+| DevFlow | tracker 树 `pickup.mjs '#1'`：父 #1，子 #2–#13、#27；绑定 `.agents/dev-flow.json`；13 个 PR 全部 MERGED，正文 `Refs`，每个 issue 下有实施与修复报告评论；两轮独立审查、两轮独立验收报告在 `docs/reports/` |
+| 严格 TDD | main 243 个提交：`test:` 50（红）、`feat:` 88、`fix:` 54；样例 `43a4c8d test: 录制引擎状态机测试（红）` → `bbebea0 feat: 纯 Kotlin 录制引擎与状态机`；每条审查缺陷的修复报告都写了红绿证据 |
+| 机型兼容 | `compat/oem-guides.json` 11 品牌 46 步 88 来源；`BrandResolver` 单测 11 条；引导页按品牌渲染单测 13 条；模拟器上 vivo / OPPO / 小米 三张截图 |
+| 本机 CI | `bash scripts/ci.sh` 在 main 上 PASS：server 612、jest 263、Kotlin 240、verify-docs PASS |
+| 端到端 | 第一轮 5 项缺陷 → 第二轮 12/13 PASS → 第三轮冒烟 11/11 PASS |
+
 ## 更新记录
 
 - 01:50 #14、#15、#16、#17 开出；v0.1.2、v0.1.3、v0.1.4 派出。
@@ -162,3 +185,4 @@
 - 04:09 集成试合并完成，5 个 PR 冲突已解；发现 `/v1/inbox` 鉴权让"生成"按钮 401，04:25 在 #19 分支修掉并重新合入。
 - 04:48 两条手机冒烟补跑全过；#24 @ 119ced0、#25 @ 3738d60。
 - 04:55 集成分支最终头 5c2a6d7，整树 CI: PASS。
+- 10:08 用户授权合并，#14–#26 MERGED；11:04 第三轮 PR #28 MERGED。
