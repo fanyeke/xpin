@@ -1,6 +1,6 @@
 # xpin — 仅用一部安卓手机做 24 小时人生上下文记录
 
-状态（2026-12-30）：v0.1.0–v0.1.9 十个版本与文档对齐已全部合并到 `main`（PR #14–#26），经过两轮独立审查与两轮端到端验收。测试数（main）：server 612、jest 242、Kotlin 235；本机 `bash scripts/ci.sh` 为门禁。第三轮修复（停止态核对等）见 issue #27。
+状态（2026-12-30）：仓库已按 MIT 开源，Release [v0.1.9](https://github.com/fanyeke/xpin/releases/tag/v0.1.9) 附安卓安装包。v0.1.0–v0.1.9 十个版本与文档对齐已全部合并到 `main`（PR #14–#26），经过两轮独立审查与两轮端到端验收。测试数（main）：server 612、jest 242、Kotlin 235；本机 `bash scripts/ci.sh` 为门禁。第三轮修复（停止态核对等）见 issue #27。
 
 ## 是什么
 
