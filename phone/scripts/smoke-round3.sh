@@ -124,7 +124,9 @@ ui_tap_scroll() {
   for _ in 1 2 3; do
     ui_scroll_top
     for _ in $(seq 1 6); do
-      if ui_tap_python "$label"; then
+      # Every attempt needs a fresh dump: the text tree is what ui_tap_python reads, and a stale
+      # one from before the scroll can never contain a button that was below the fold.
+      if ui_dump && ui_tap_python "$label"; then
         return 0
       fi
       ui_scroll_down
@@ -288,9 +290,14 @@ else
   bad "首页没有渲染出来"
   adb logcat -d -s ReactNativeJS:* AndroidRuntime:E 2>/dev/null | tail -10
 fi
-sleep 8
-ui_tap_scroll 设置
-sleep 2
+# Fabric's text tree lags the first frame after a cold start; give it time, and retry the hop into
+# Settings until the pairing entry is really on screen.
+sleep 15
+for _ in 1 2 3; do
+  ui_tap_scroll 设置
+  if wait_for_text 配对 20; then break; fi
+  sleep 3
+done
 ui_tap_scroll 配对
 sleep 2
 pair_code=$(new_pair_code)
