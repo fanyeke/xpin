@@ -48,11 +48,11 @@ class RecorderService : Service() {
     /** How long the service waits for the queue before it lets go of itself (issue #27 N1/N2). */
     private const val DRAIN_TIMEOUT_MS = 30_000L
 
-    const val ACTION_START = "com.xpin.recording.action.START"
-    const val ACTION_PAUSE = "com.xpin.recording.action.PAUSE"
-    const val ACTION_RESUME = "com.xpin.recording.action.RESUME"
-    const val ACTION_STOP = "com.xpin.recording.action.STOP"
-    const val ACTION_CONFIG_CHANGED = "com.xpin.recording.action.CONFIG_CHANGED"
+    const val ACTION_START = ServiceStarts.ACTION_START
+    const val ACTION_PAUSE = ServiceStarts.ACTION_PAUSE
+    const val ACTION_RESUME = ServiceStarts.ACTION_RESUME
+    const val ACTION_STOP = ServiceStarts.ACTION_STOP
+    const val ACTION_CONFIG_CHANGED = ServiceStarts.ACTION_CONFIG_CHANGED
   }
 
   private lateinit var settings: RecorderSettings
@@ -81,6 +81,10 @@ class RecorderService : Service() {
    */
   private var stopDrain: StopDrain? = null
 
+  /** Set while a maintenance start is running: the service ends when its work is done (#27 N2). */
+  @Volatile
+  private var maintenance: MaintenanceRun? = null
+
   @Volatile
   private var capturing = false
 
@@ -107,6 +111,9 @@ class RecorderService : Service() {
 
   /** Wakes up at the stop deadline even when nothing else triggers an upload pass. */
   private val stopDeadline = Runnable { finishStopIfDrained() }
+
+  /** Wakes up at the maintenance deadline for the same reason. */
+  private val maintenanceDeadline = Runnable { finishMaintenanceIfDone() }
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     mainHandler.post { handleAudioFocusChange(focusChange) }
@@ -200,13 +207,15 @@ class RecorderService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    when (intent?.action) {
-      ACTION_START -> handleStart()
-      ACTION_PAUSE -> handlePause()
-      ACTION_RESUME -> handleResume()
-      ACTION_STOP -> handleStop()
-      ACTION_CONFIG_CHANGED -> handleConfigChanged()
-      else -> finishIfNotForeground()
+    val start = ServiceStarts.of(intent?.action, intent?.getStringExtra(ServiceStarts.EXTRA_MODE))
+    when (start) {
+      ServiceStart.RECORD -> handleStart()
+      ServiceStart.PAUSE -> handlePause()
+      ServiceStart.RESUME -> handleResume()
+      ServiceStart.STOP -> handleStop()
+      ServiceStart.CONFIG_CHANGED -> handleConfigChanged()
+      ServiceStart.MAINTENANCE -> handleMaintenance()
+      ServiceStart.NOTHING -> finishIfNotForeground()
     }
     return START_NOT_STICKY
   }
@@ -279,8 +288,12 @@ class RecorderService : Service() {
     }
     newEngine.start()
     engine = newEngine
-    // A new recording supersedes a stop that is still flushing the previous one.
+    // A new recording supersedes a stop that is still flushing, and any maintenance run: neither
+    // may stop the service once the user asked for audio again.
     stopDrain = null
+    maintenance = null
+    mainHandler.removeCallbacks(stopDeadline)
+    mainHandler.removeCallbacks(maintenanceDeadline)
     captureRecovery = CaptureRecovery(
       engine = newEngine,
       onRestart = {
@@ -354,10 +367,11 @@ class RecorderService : Service() {
     finishStopIfDrained()
   }
 
-  /** One upload pass finished: refresh what is shown, then let a pending stop go. */
+  /** One upload pass finished: refresh what is shown, then let a pending stop or maintenance go. */
   private fun onUploadPassFinished() {
     refreshForegroundUi()
     finishStopIfDrained()
+    finishMaintenanceIfDone()
   }
 
   /**
@@ -619,11 +633,64 @@ class RecorderService : Service() {
   }
 
   /**
+   * The app came back to the foreground while paired (issue #27 N2): upload what is queued and ask
+   * the computer once about today and yesterday, without capturing audio and without the recording
+   * notification. The service stops itself as soon as that is done, so nothing stays resident.
+   */
+  private fun handleMaintenance() {
+    if (engine != null || stopDrain != null || maintenance != null) {
+      // A recording — or a stop that is still flushing, or a run already under way — owns the
+      // service: just nudge the queue.
+      scheduleUpload()
+      return
+    }
+    // A maintenance start is the user opening the app: audit even if the ten minute window is not
+    // up, otherwise a day deleted while the phone was recording would wait to be cleaned.
+    lastReconcileAtMs = 0L
+    maintenance = MaintenanceRun(
+      DRAIN_TIMEOUT_MS,
+      { System.currentTimeMillis() },
+      { message -> Log.w(TAG, message) },
+    )
+    scheduleUpload()
+    mainHandler.postDelayed(maintenanceDeadline, DRAIN_TIMEOUT_MS)
+    finishMaintenanceIfDone()
+  }
+
+  /** A maintenance start has nothing left to do: let go of the service. */
+  private fun finishMaintenanceIfDone() {
+    val run = maintenance ?: return
+    if (queueUploader.unauthorized) {
+      // A stale token: neither the queue nor the reconcile can move until the phone pairs again.
+      finishMaintenance()
+      return
+    }
+    if (run.shouldStay(queue.pendingCount())) return
+    finishMaintenance()
+  }
+
+  private fun finishMaintenance() {
+    maintenance = null
+    mainHandler.removeCallbacks(maintenanceDeadline)
+    stopSelf()
+  }
+
+  /**
    * With the queue empty and a paired token, asks the computer what it actually holds for today
    * and yesterday and repairs the difference: missing segments go back into the queue, uploaded
-   * WAVs older than the retention window are deleted. Runs at most every ten minutes.
+   * WAVs older than the retention window are deleted. Runs at most every ten minutes, unless a
+   * maintenance start reset the window.
    */
   private fun reconcileIfDue() {
+    try {
+      reconcileOnce()
+    } finally {
+      // A maintenance run ends once it has had its answer, whatever the answer was.
+      maintenance?.reconcileFinished()
+    }
+  }
+
+  private fun reconcileOnce() {
     val now = System.currentTimeMillis()
     if (now - lastReconcileAtMs < RECONCILE_INTERVAL_MS) return
     if (!settings.isPaired()) return

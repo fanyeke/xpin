@@ -133,6 +133,7 @@ export function makeFakeBridge(
     pause: jest.fn(async () => {}),
     resume: jest.fn(async () => {}),
     stop: jest.fn(async () => {}),
+    reconcileNow: jest.fn(async () => {}),
     getDeviceProfile: jest.fn(async () => device),
     getGuideProgress: jest.fn(async (brandId: string) => [
       ...(guideProgress.get(brandId) ?? []),

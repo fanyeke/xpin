@@ -97,7 +97,16 @@ Android 侧接线都在 `RecorderService.kt`（前台服务）与 `XpinRecording
 
 `StatusClient.fetch(day)` 调 `GET /v1/status?day=YYYY-MM-DD`（带 Bearer），返回 `{day, received, transcribed, segmentIds, deletedAt}`；`deletedAt` 是用户在电脑端删掉这一天的时刻（毫秒，没删过是 `null`，读不成数字也按没删处理），401 单独回 `Unauthorized`。
 
-`RecorderService` 在上传队列空、已配对时触发核对（同一进程里最多每 10 分钟一次，网络恢复时提前），对今天和昨天各做一次。`Reconciler.reconcile` 的规则：
+`RecorderService` 在上传队列空、已配对时触发核对（同一进程里最多每 10 分钟一次，网络恢复时提前），对今天和昨天各做一次。
+
+服务不在录音时由**维护模式**接手（#27 N2）：`RecorderService` 的 intent extra `mode=maintenance`（`ServiceStarts.of` 认它，且它永远不等于一次录音）只跑上传队列与一次核对，不采集、不进前台、不显示录音通知；队列空且核对返回后自己 `stopSelf()`，30 秒（`DRAIN_TIMEOUT_MS`）兜底退出，另有 `Handler` 定时器到点检查。原生模块的 `reconcileNow()` 起这次维护，`react-native` 侧 `RecorderApp` 有两个入口：
+
+- App 回前台（`AppState` 变 `active`）且已配对时调用，60 秒节流（`shouldRequestReconcile`）；打开 App 也算一次（冷启动不发 `AppState` 变化事件）；
+- 首页的「立即核对」按钮（只在已配对时显示），不受节流限制，失败在首页显示错误。
+
+维护启动会把 10 分钟窗口清零，所以「停止录音 → 电脑上删掉今天 → 回 App」不必等下一个核对周期，24 小时本地清理也走同一次核对。
+
+`Reconciler.reconcile` 的规则：
 
 | 情况 | 动作 |
 | --- | --- |

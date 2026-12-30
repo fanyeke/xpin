@@ -28,6 +28,8 @@ type Props = {
   theme: ThemeManifest | null;
   keepAlive: KeepAliveStatus;
   onRunSelfCheck: () => void;
+  /** Uploads the queue and reconciles today and yesterday with the computer right now (#27 N2). */
+  onReconcile: () => void;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -51,6 +53,7 @@ export function HomeScreen({
   theme,
   keepAlive,
   onRunSelfCheck,
+  onReconcile,
   onStart,
   onPause,
   onResume,
@@ -176,6 +179,15 @@ export function HomeScreen({
         label="保活引导"
         onPress={onOpenGuide}
       />
+
+      {settings?.paired ? (
+        <PillButton
+          testID="control-reconcile"
+          label="立即核对"
+          variant="glass"
+          onPress={onReconcile}
+        />
+      ) : null}
 
       <View style={styles.navRow}>
         <PillButton
