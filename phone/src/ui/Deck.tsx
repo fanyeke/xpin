@@ -53,14 +53,31 @@ export function Deck({cards, theme, feedbackOf, playingId, onPlay, onFeedback, o
   const y = useSharedValue(0);
   /** Mirrors `drag.flying` for the UI thread so a second touch cannot steer a flying card. */
   const flying = useSharedValue(false);
+  // 工作线程要读的宽度与减少动效都走 shared value。ref.current 一旦被 worklet 捕获，
+  // 之后每次渲染改它都会触发 worklets 的 "modifying key current" 警告，开发包上还会弹出
+  // LogBox 提示条盖住界面。
+  const widthSV = useSharedValue(width);
+  const reducedSV = useSharedValue(reduced);
 
-  const latest = useRef({top, onSwipe, width, reduced});
-  latest.current = {top, onSwipe, width, reduced};
-
-  /** Filled in below; the drag controller calls it when the fly-out animation has landed. */
-  const landRef = useRef<(dir: SwipeDirection, finished: boolean) => void>(() => {});
+  /** JS 线程自己要用的回调，不进 worklet。 */
+  const callbacks = useRef({top, onSwipe});
+  callbacks.current = {top, onSwipe};
 
   const drag = useRef<DeckDrag | null>(null);
+
+  const land = useCallback(
+    (dir: SwipeDirection, finished: boolean) => {
+      flying.value = false;
+      drag.current?.landed(dir, finished);
+    },
+    [flying],
+  );
+
+  useEffect(() => {
+    widthSV.value = width;
+    reducedSV.value = reduced;
+  }, [reduced, reducedSV, width, widthSV]);
+
   if (drag.current === null) {
     drag.current = new DeckDrag({
       track: (dx, dy) => {
@@ -69,30 +86,25 @@ export function Deck({cards, theme, feedbackOf, playingId, onPlay, onFeedback, o
       },
       flyOut: (dir, dy) => {
         flying.value = true;
-        const travel = latest.current.width * FLY_OUT_FACTOR;
+        const travel = widthSV.value * FLY_OUT_FACTOR;
         const target = dir === 'left' ? -travel : travel;
-        const duration = latest.current.reduced ? DURATIONS.reduced : DURATIONS.flyOut;
+        const duration = reducedSV.value ? DURATIONS.reduced : DURATIONS.flyOut;
         x.value = withTiming(target, {duration, easing: EASE_OUT}, finished => {
           'worklet';
-          runOnJS(landRef.current)(dir, finished === true);
+          runOnJS(land)(dir, finished === true);
         });
-        y.value = returnAnimation(dy, latest.current.reduced);
+        y.value = returnAnimation(dy, reducedSV.value);
       },
       springBack: () => {
-        x.value = returnAnimation(0, latest.current.reduced);
-        y.value = returnAnimation(0, latest.current.reduced);
+        x.value = returnAnimation(0, reducedSV.value);
+        y.value = returnAnimation(0, reducedSV.value);
       },
       commit: dir => {
-        const card = latest.current.top;
-        if (card !== undefined) latest.current.onSwipe(card, dir);
+        const card = callbacks.current.top;
+        if (card !== undefined) callbacks.current.onSwipe(card, dir);
       },
     });
   }
-
-  landRef.current = (dir, finished) => {
-    flying.value = false;
-    drag.current?.landed(dir, finished);
-  };
 
   useEffect(() => {
     // A new card is on top: everything the last gesture touched goes back to rest.
@@ -141,9 +153,9 @@ export function Deck({cards, theme, feedbackOf, playingId, onPlay, onFeedback, o
   });
 
   const topStyle = useAnimatedStyle(() => {
-    const ratio = latest.current.width === 0 ? 0 : x.value / latest.current.width;
+    const ratio = widthSV.value === 0 ? 0 : x.value / widthSV.value;
     const clamped = Math.max(-1, Math.min(1, ratio));
-    const opacity = reduced ? 1 : 1 - Math.min(1, Math.abs(ratio) / 1.1);
+    const opacity = reducedSV.value ? 1 : 1 - Math.min(1, Math.abs(ratio) / 1.1);
     return {
       opacity,
       transform: [
