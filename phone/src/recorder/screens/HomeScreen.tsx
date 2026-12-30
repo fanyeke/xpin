@@ -1,5 +1,6 @@
 import React from 'react';
 import {StyleSheet, View, useWindowDimensions} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {SelfCheckCard} from '../../keepalive/SelfCheckCard';
 import {Card, Notice, PillButton} from '../components';
 import {controlEnabled} from '../controls';
@@ -57,6 +58,9 @@ const CONTROL_LABELS: Record<ControlName, string> = {
   stop: '停止',
 };
 
+/** Height of the record control row; the sheet's bottom padding clears it plus the safe area. */
+export const CONTROL_ROW_HEIGHT = 44;
+
 function toneOf(status: RecorderStatus): TicketTone {
   if (status.state === 'recording') return 'recording';
   if (status.state === 'paused') return 'paused';
@@ -101,6 +105,7 @@ export function HomeScreen({
   onOpenGuide,
 }: Props) {
   const {height} = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const enabled = controlEnabled(status, permissions?.microphone === true);
   const main = mainControlOf(status);
   const gaps = status.recentGaps.slice(0, 5);
@@ -120,6 +125,7 @@ export function HomeScreen({
         fade="home"
         coverUri={coverUri}
         sheetTop={sheetTop}
+        scroll
         coverTestID="cover-image"
         header={
           <View style={styles.header}>
@@ -146,6 +152,7 @@ export function HomeScreen({
                 key={name}
                 testID={`control-${name}`}
                 label={CONTROL_LABELS[name]}
+                height={CONTROL_ROW_HEIGHT}
                 compact
                 variant={name === main && enabled[name] ? 'primary' : 'glass'}
                 disabled={!enabled[name]}
@@ -155,7 +162,12 @@ export function HomeScreen({
             ))}
           </View>
         }
-        contentStyle={styles.sheet}>
+        contentStyle={[
+          styles.sheet,
+          // 纸面滚到底时，最后一行要停在按钮区上面：留出整条按钮区（控件 + 安全区 + 类内边距），
+          // 再多留一段空白，按钮下面才不会透出文字。
+          {paddingBottom: insets.bottom + CONTROL_ROW_HEIGHT + spacing.lg + spacing.lg},
+        ]}>
         <SheetBody
           status={status}
           paused={paused}
@@ -362,8 +374,6 @@ const styles = StyleSheet.create({
   sheet: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.lg,
-    // Room for the fixed record control bar under the sheet.
-    paddingBottom: 116,
     gap: spacing.md,
   },
   paused: {

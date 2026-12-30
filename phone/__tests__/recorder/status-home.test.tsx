@@ -1,9 +1,25 @@
 import React from 'react';
+import {StyleSheet} from 'react-native';
 import {render, screen} from '@testing-library/react-native';
 import {RecorderApp} from '../../src/recorder/RecorderApp';
+import {CONTROL_ROW_HEIGHT} from '../../src/recorder/screens/HomeScreen';
+import {spacing} from '../../src/ui/tokens';
 import {makeFakeBridge, statusOf} from '../../test-utils/fakeBridge';
 
 describe('状态首页', () => {
+  test('滚动内容给底部按钮区留出空间，按钮下面不透出文字', async () => {
+    const bridge = makeFakeBridge({status: statusOf({state: 'recording'})});
+    await render(<RecorderApp bridge={bridge} />);
+    await screen.findByText('录音中');
+
+    const content = StyleSheet.flatten(
+      screen.getByTestId('screen-scroll').props.contentContainerStyle,
+    ) as {paddingBottom?: number};
+    // 底部按钮区 = 控件高 + insets.bottom + spacing.lg；测试里的安全区是 0。
+    // 内容区底部留白必须至少盖住整条按钮区，否则滚到底时文字会压在按钮下面。
+    expect(content.paddingBottom).toBeGreaterThanOrEqual(CONTROL_ROW_HEIGHT + spacing.lg);
+  });
+
   test('录音中显示状态、今日已录时长、待上传与已上传段数和电量', async () => {
     const bridge = makeFakeBridge({
       status: statusOf({

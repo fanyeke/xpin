@@ -83,6 +83,19 @@ describe('Screen · 四层结构', () => {
     expect(screen.getByTestId('screen-overlay').props.pointerEvents).toBe('box-none');
   });
 
+  test('有纸面又要滚动时，滚动区撑满纸面剩下的高度', async () => {
+    await render(
+      <Screen sheetTop={430} scroll>
+        <Text>内容</Text>
+      </Screen>,
+    );
+
+    const style = styleOf('screen-scroll');
+    // 纸面是 absolute + top/bottom，高度是定值；滚动区不 flex: 1 就会按内容高度长出去，
+    // 后面的内容被纸面裁掉，滚也滚不动。
+    expect(style.flex).toBe(1);
+  });
+
   test('底部操作条和返回按钮都由 Screen 摆在安全区里', async () => {
     const onBack = jest.fn();
     await render(

@@ -105,6 +105,8 @@ export function Screen({
   const body =
     scroll && sheetTop !== undefined ? (
       <ScrollView
+        testID="screen-scroll"
+        style={styles.scroll}
         contentContainerStyle={[styles.scrollContent, contentStyle]}
         showsVerticalScrollIndicator={false}>
         {children}
@@ -211,6 +213,10 @@ const styles = StyleSheet.create({
     ...absoluteFill,
   },
   fillContent: {
+    flex: 1,
+  },
+  // The paper has a definite height, so the scrolling body has to take what is left of it.
+  scroll: {
     flex: 1,
   },
   scrollContent: {
