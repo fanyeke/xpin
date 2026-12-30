@@ -25,3 +25,6 @@ phone/android/.idea/
 
 # Alma app workspace snapshots (local, never published)
 .alma-snapshots/
+
+# local git worktrees (APFS build checkouts)
+.worktrees/
