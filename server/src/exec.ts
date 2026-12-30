@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 
 export type ExecResult = { stdout: string; stderr: string };
 
@@ -37,16 +37,23 @@ export function runCommand(bin: string, args: string[], options?: RunOptions): P
       return;
     }
 
+    // A new process group on POSIX: when the caller gives up, the whole group dies, including
+    // grandchildren a shell left behind (`sh -c 'sleep 30'`), instead of only the shell.
     const child = spawn(bin, args, {
       cwd: options?.cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     });
     const stdout = tailBuffer();
     const stderr = tailBuffer();
+    let settled = false;
 
     const onAbort = (): void => {
-      // The child is reaped by the close handler below, so nothing is left running after a timeout.
-      child.kill('SIGKILL');
+      killGroup(child);
+      // Reject now: an orphaned grandchild can keep the stdio pipes open for its whole lifetime,
+      // so waiting for `close` would defeat the point of the timeout.
+      settled = true;
+      reject(new Error(`${bin} was cancelled: ${describeReason(signal?.reason)}`));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -58,6 +65,7 @@ export function runCommand(bin: string, args: string[], options?: RunOptions): P
     });
     child.on('close', (code, closeSignal) => {
       signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
       if (signal?.aborted === true) {
         reject(new Error(`${bin} was cancelled: ${describeReason(signal.reason)}`));
         return;
@@ -70,6 +78,23 @@ export function runCommand(bin: string, args: string[], options?: RunOptions): P
       reject(new Error(`${bin} failed (${reason}): ${stderr.text().trim().split('\n').slice(-3).join(' | ')}`));
     });
   });
+}
+
+/** SIGKILL the child's process group when it has one, else the child itself. Never throws. */
+function killGroup(child: ChildProcessWithoutNullStreams): void {
+  try {
+    if (child.pid !== undefined && process.platform !== 'win32') {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    }
+  } catch {
+    // The group may already be gone (ESRCH); fall through to the direct kill.
+  }
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // Already exited.
+  }
 }
 
 function describeReason(reason: unknown): string {
