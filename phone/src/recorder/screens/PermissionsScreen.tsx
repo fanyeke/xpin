@@ -1,7 +1,10 @@
 import React from 'react';
-import {StyleSheet, Text, View} from 'react-native';
-import {Card, Notice, PillButton, Screen} from '../components';
-import {colors} from '../theme';
+import {StyleSheet, View} from 'react-native';
+import {PillButton, Screen} from '../components';
+import {GlassButton} from '../../ui/GlassButton';
+import {Sans} from '../../ui/text';
+import {useTheme} from '../../ui/theme';
+import {radii, shared, spacing} from '../../ui/tokens';
 import type {PermissionStatus} from '../types';
 
 type Props = {
@@ -11,6 +14,8 @@ type Props = {
   onRequestNotification: () => void;
   onOpenBatterySettings: () => void;
   onOpenGuide: () => void;
+  /** Cover art of the current pack; `null` falls back to the bundled 星夜列车 cover. */
+  coverUri?: string | null;
   onBack: () => void;
 };
 
@@ -25,7 +30,7 @@ type Step = {
   degrade: string | null;
 };
 
-function buildSteps(props: Props): Step[] {
+function buildSteps(props: PermissionsScreenProps): Step[] {
   const {permissions, onRequestMic, onRequestNotification, onOpenBatterySettings} = props;
   const microphoneGranted = permissions?.microphone === true;
   const notificationsGranted = permissions?.notifications === true;
@@ -98,41 +103,61 @@ function buildSteps(props: Props): Step[] {
     : [microphone, notifications, battery];
 }
 
+type PermissionsScreenProps = Props;
+
+/**
+ * Permissions: one group on the sunken paper tone, rows told apart by white space and a hairline,
+ * not by a bordered card per step (design/DESIGN.md「Do's and Don'ts」: 不要细直角框堆叠).
+ */
 export function PermissionsScreen(props: Props) {
+  const tokens = useTheme();
   const steps = buildSteps(props);
   return (
-    <Screen title="权限" caption="逐项授权，拒绝时会说明降级后果" onBack={props.onBack}>
-      {steps.map(step => (
-        <View key={step.key} testID={`permission-step-${step.key}`}>
-          <Card>
+    <Screen
+      title="权限"
+      caption="逐项授权，拒绝时会说明降级后果"
+      coverUri={props.coverUri ?? null}
+      onBack={props.onBack}>
+      <View style={[styles.group, {backgroundColor: tokens.paper2, borderRadius: radii.card}]}>
+        {steps.map((step, index) => (
+          <View
+            key={step.key}
+            testID={`permission-step-${step.key}`}
+            style={[styles.step, index > 0 && {borderTopWidth: 1, borderTopColor: tokens.line}]}>
             <View style={styles.headerRow}>
-              <Text style={styles.stepTitle}>{step.title}</Text>
-              <Text style={[styles.status, step.granted ? styles.statusOk : styles.statusWarn]}>
+              <Sans bold color={tokens.ink} style={styles.stepTitle}>
+                {step.title}
+              </Sans>
+              <Sans
+                role="caption"
+                bold
+                color={step.granted ? shared.successInk : tokens.muted}>
                 {step.statusText}
-              </Text>
+              </Sans>
             </View>
-            <Text style={styles.explanation}>{step.explanation}</Text>
+            <Sans role="caption" color={tokens.muted}>
+              {step.explanation}
+            </Sans>
             {step.degrade ? (
-              <Notice>
-                <Text>{step.degrade}</Text>
-              </Notice>
+              <Sans role="label" color={tokens.accent}>
+                {step.degrade}
+              </Sans>
             ) : null}
             {step.actionLabel ? (
-              <PillButton
+              <GlassButton
                 testID={`permission-action-${step.key}`}
                 label={step.actionLabel}
-                enabled={!step.granted}
+                height={40}
+                compact
+                disabled={step.granted}
                 onPress={step.onAction}
+                style={styles.action}
               />
             ) : null}
-          </Card>
-        </View>
-      ))}
-      <PillButton
-        testID="permissions-refresh"
-        label="刷新状态"
-        onPress={props.onRefresh}
-      />
+          </View>
+        ))}
+      </View>
+      <PillButton testID="permissions-refresh" label="刷新状态" onPress={props.onRefresh} />
       <PillButton
         testID="permissions-to-guide"
         label="下一步：按机型保活引导"
@@ -144,29 +169,24 @@ export function PermissionsScreen(props: Props) {
 }
 
 const styles = StyleSheet.create({
+  group: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  step: {
+    paddingVertical: spacing.md,
+    gap: spacing.sm,
+  },
   headerRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
   },
   stepTitle: {
-    color: colors.inkPrimary,
-    fontSize: 16,
-    fontWeight: '600',
+    flex: 1,
   },
-  status: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  statusOk: {
-    color: colors.successInk,
-  },
-  statusWarn: {
-    color: colors.inkMuted,
-  },
-  explanation: {
-    color: colors.inkMuted,
-    fontSize: 13,
-    lineHeight: 20,
+  action: {
+    alignSelf: 'flex-start',
   },
 });

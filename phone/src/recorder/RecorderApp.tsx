@@ -15,6 +15,7 @@ import {HomeScreen} from './screens/HomeScreen';
 import {PairingScreen} from './screens/PairingScreen';
 import {PermissionsScreen} from './screens/PermissionsScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
+import {ThemeProvider, tokensFor} from '../ui/theme';
 import {INITIAL_KEEP_ALIVE, INITIAL_STATUS} from './types';
 import type {
   DeviceProfile,
@@ -465,16 +466,20 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
 
   if (screen === 'keepalive') {
     return (
-      <GuideScreen
-        device={device}
-        brand={brand}
-        previewBrandId={previewBrandId}
-        doneSteps={guideDone}
-        onSelectBrand={handleSelectGuideBrand}
-        onToggleStep={handleToggleGuideStep}
-        onOpenStep={handleOpenGuideStep}
-        onBack={() => setScreen('home')}
-      />
+      <ThemeProvider theme={tokensFor(theme)}>
+        <GuideScreen
+          coverUri={coverUri}
+          device={device}
+          brand={brand}
+          previewBrandId={previewBrandId}
+          doneSteps={guideDone}
+          onSelectBrand={handleSelectGuideBrand}
+          onToggleStep={handleToggleGuideStep}
+          onOpenStep={handleOpenGuideStep}
+          onBack={() => setScreen('home')}
+        />
+      </ThemeProvider>
+
     );
   }
 
@@ -512,40 +517,48 @@ export function RecorderApp({bridge, inboxClientFactory}: Props) {
 
   if (screen === 'permissions') {
     return (
-      <PermissionsScreen
-        permissions={permissions}
-        onRefresh={() => {
-          refreshPermissions();
-        }}
-        onRequestMic={handleRequestMic}
-        onRequestNotification={handleRequestNotification}
-        onOpenBatterySettings={handleOpenBatterySettings}
-        onOpenGuide={() => setScreen('keepalive')}
-        onBack={() => setScreen('home')}
-      />
+      <ThemeProvider theme={tokensFor(theme)}>
+        <PermissionsScreen
+          coverUri={coverUri}
+          permissions={permissions}
+          onRefresh={() => {
+            refreshPermissions();
+          }}
+          onRequestMic={handleRequestMic}
+          onRequestNotification={handleRequestNotification}
+          onOpenBatterySettings={handleOpenBatterySettings}
+          onOpenGuide={() => setScreen('keepalive')}
+          onBack={() => setScreen('home')}
+        />
+      </ThemeProvider>
+
     );
   }
 
   if (screen === 'settings') {
     return (
-      <SettingsScreen
-        settings={settings}
-        serverUrl={serverUrlDraft}
-        token={tokenDraft}
-        onChangeServerUrl={setServerUrlDraft}
-        onChangeToken={setTokenDraft}
-        onSave={handleSaveSettings}
-        onUnpair={handleUnpair}
-        onToggleVad={handleVadToggle}
-        themes={themes?.themes ?? []}
-        themeId={themeId}
-        onSelectTheme={handleSelectTheme}
-        onOpenPairing={() => {
-          setPairingOutcome(null);
-          setScreen('pairing');
-        }}
-        onBack={() => setScreen('home')}
-      />
+      <ThemeProvider theme={tokensFor(theme)}>
+        <SettingsScreen
+          coverUri={coverUri}
+          settings={settings}
+          serverUrl={serverUrlDraft}
+          token={tokenDraft}
+          onChangeServerUrl={setServerUrlDraft}
+          onChangeToken={setTokenDraft}
+          onSave={handleSaveSettings}
+          onUnpair={handleUnpair}
+          onToggleVad={handleVadToggle}
+          themes={themes?.themes ?? []}
+          themeId={themeId}
+          onSelectTheme={handleSelectTheme}
+          onOpenPairing={() => {
+            setPairingOutcome(null);
+            setScreen('pairing');
+          }}
+          onBack={() => setScreen('home')}
+        />
+      </ThemeProvider>
+
     );
   }
 
