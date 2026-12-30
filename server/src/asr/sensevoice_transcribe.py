@@ -6,7 +6,9 @@ is recognised on its own; the segment bounds become the timestamps (docs/04 §6.
 
 Prints one JSON object on stdout:
     {"lines": [{"startMs": 40, "endMs": 1540, "text": "..."}]}
-Errors go to stderr with a non-zero exit code; nothing is ever reported as an empty transcript.
+Errors go to stderr with a non-zero exit code, so a crash is never mistaken for silence. A file in
+which VAD finds no speech yields `{"lines": []}`: SenseVoice hallucinates a word ("我") when handed
+a whole stretch of silence, so there is no whole-file fallback recognition.
 """
 
 import argparse
@@ -120,13 +122,10 @@ def main() -> None:
                 }
             )
 
-    if not lines and len(samples) > 0:
-        # VAD found nothing to cut on (quiet or unpunctuated audio): fall back to one whole-file pass
-        # rather than reporting silence we have not actually checked.
-        text = recognise(recognizer, samples)
-        if text:
-            lines.append({"startMs": 0, "endMs": round(len(samples) * 1000 / SAMPLE_RATE), "text": text})
-
+    # No whole-file fallback: over a silent file the recogniser invents a word ("我"), which would
+    # land in the timeline and in the review cards as if the owner had said it. Silero VAD is the
+    # speech gate; if it finds nothing, the answer is an empty transcript, and the segment is still
+    # marked transcribed (empty is empty).
     print(json.dumps({"lines": lines}, ensure_ascii=False))
 
 

@@ -31,12 +31,13 @@ function timelineSegment(segment: SegmentRecord): TimelineSegment {
 }
 
 /**
- * Derived gaps describe holes in the audio; a gap the phone reported explains one. Where they cover
- * the same silence the reported reason wins, so the timeline never says "not recorded" about a call
- * the phone already named.
+ * Derived gaps describe holes in the audio; a gap the phone reported (the `gaps` table) explains
+ * one. Where they cover the same silence the reported row is the one shown: the derivation is only
+ * a fallback for silences nobody reported, so the timeline never lists one hole twice nor calls a
+ * call "not recorded". A failed transcription keeps its own derived row.
  */
 function mergeGaps(derived: Gap[], reported: Gap[]): Gap[] {
-  const kept = derived.filter((gap) => gap.reason !== 'not_recorded' || !reported.some((shown) => overlaps(shown, gap)));
+  const kept = derived.filter((gap) => gap.reason === 'asr_failed' || !reported.some((shown) => overlaps(shown, gap)));
   return [...kept, ...reported].sort((a, b) => ms(a.start) - ms(b.start));
 }
 

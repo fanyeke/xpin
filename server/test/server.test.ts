@@ -140,6 +140,19 @@ describe('HTTP API (docs/04 §4 接口一览)', () => {
     expect((await fetch(`${server.url}/v1/audio/does-not-exist`)).status).toBe(404);
   });
 
+  it('answers 400 for a path segment that is not a valid percent escape (H9)', async () => {
+    const audio = await fetch(`${server.url}/v1/audio/%zz`);
+    expect(audio.status).toBe(400);
+    expect(await audio.json()).toEqual({ error: 'invalid_segment_id' });
+
+    const truncated = await fetch(`${server.url}/v1/audio/%E0%A4%A`);
+    expect(truncated.status).toBe(400);
+
+    const timeline = await fetch(`${server.url}/v1/days/%zz/timeline`);
+    expect(timeline.status).toBe(400);
+    expect(await timeline.json()).toMatchObject({ error: 'invalid_day' });
+  });
+
   it('renders the timeline page at the root with the stored transcript', async () => {
     const response = await fetch(`${server.url}/`);
     expect(response.status).toBe(200);

@@ -119,10 +119,13 @@ describe('PUT /v1/segments/{id} (docs/04 §4, §5.1)', () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ segmentId: 'phone1-0007', day: DAY, state: 'received' });
 
-    // Not 16 kHz mono, so it goes through the transcoder: from a .tmp next to the destination.
+    // Not 16 kHz mono, so it goes through the transcoder: from a per-request .tmp next to the destination.
     expect(transcodeCalls).toHaveLength(1);
     expect(transcodeCalls[0]!.dest).toBe(storedPath('phone1-0007'));
-    expect(transcodeCalls[0]!.src).toBe(`${storedPath('phone1-0007')}.tmp`);
+    const tmp = transcodeCalls[0]!.src;
+    expect(tmp.startsWith(`${storedPath('phone1-0007')}.`)).toBe(true);
+    expect(tmp.endsWith('.tmp')).toBe(true);
+    expect(tmp).not.toBe(`${storedPath('phone1-0007')}.tmp`);
     expect(existsSync(storedPath('phone1-0007'))).toBe(true);
     expect(readdirSync(join(dataDir, 'audio', DAY))).toEqual(['phone1-0007.wav']);
 
@@ -154,6 +157,42 @@ describe('PUT /v1/segments/{id} (docs/04 §4, §5.1)', () => {
     expect(db.getSegment('phone1-0008')).toMatchObject({ durationMs: 2000, sampleRate: 16_000, trigger: 'continuous' });
     expect(db.getSegment('phone1-0008')).not.toHaveProperty('interruptionBefore');
     expect(db.getSegment('phone1-0008')).not.toHaveProperty('prevGapMs');
+  });
+
+  it('clears the old provider lines, judgements and reported gap when the same id is uploaded again (H5)', async () => {
+    const first = await put(
+      'phone1-0007',
+      headers({ 'x-xpin-prev-gap-ms': '1140000', 'x-xpin-interruption-before': 'call' }),
+    );
+    expect(first.status).toBe(201);
+    for (const provider of ['whisper.cpp', 'sensevoice']) {
+      db.saveTranscriptLines({
+        segmentId: 'phone1-0007',
+        day: DAY,
+        provider,
+        lines: [{ offsetMs: 0, endOffsetMs: 1000, text: '旧音频的转写' }],
+      });
+    }
+    db.saveJudgement({
+      day: DAY,
+      segmentId: 'phone1-0007',
+      offsetMs: 0,
+      leftProvider: 'sensevoice',
+      rightProvider: 'whisper.cpp',
+      judgement: 'left',
+      judgedAt: STARTED_AT.toISOString(),
+    });
+    expect(db.listDayGaps(DAY).map((gap) => gap.reason)).toEqual(['call']);
+
+    const second = await put('phone1-0007', headers({ 'x-xpin-interruption-before': 'pause' }));
+
+    expect(second.status).toBe(204);
+    expect(db.listDayTranscriptLines(DAY, 'whisper.cpp')).toEqual([]);
+    expect(db.listDayTranscriptLines(DAY, 'sensevoice')).toEqual([]);
+    expect(db.listDayJudgements(DAY)).toEqual([]);
+    expect(db.listDayGaps(DAY)).toEqual([
+      { start: STARTED_AT.toISOString(), end: STARTED_AT.toISOString(), reason: 'pause' },
+    ]);
   });
 
   it('answers 204 on a repeated PUT and replaces the file and the index row', async () => {
@@ -257,7 +296,8 @@ describe('PUT /v1/segments/{id} (docs/04 §4, §5.1)', () => {
     expect(transcodeCalls).toEqual([]);
     expect(db.getSegment('phone1-0007')).toBeUndefined();
     expect(existsSync(storedPath('phone1-0007'))).toBe(false);
-    expect(existsSync(`${storedPath('phone1-0007')}.tmp`)).toBe(false);
+    const dayDir = join(dataDir, 'audio', DAY);
+    expect(existsSync(dayDir) ? readdirSync(dayDir) : []).toEqual([]);
   });
 
   it('records the presented token and the reported metadata without validating or logging the token', async () => {

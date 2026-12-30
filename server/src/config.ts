@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalProviderId } from './asr/providers.ts';
+import { isLoopback } from './host.ts';
 import { parseRunAt } from './retention.ts';
 
 export type SenseVoiceConfig = {
@@ -129,9 +130,19 @@ export function loadConfig(env: Record<string, string | undefined>, cwd: string)
     );
   }
 
+  const host = env.XPIN_HOST || '127.0.0.1';
+  const skipAuth = flag(env, 'XPIN_SKIP_AUTH');
+  // The escape hatch is for loopback tests and CI only. On a LAN address it would open every route
+  // — pages, deletes, uploads — to anyone on the network, so it is a configuration error (H7).
+  if (skipAuth && !isLoopback(host)) {
+    throw new Error(
+      `XPIN_SKIP_AUTH=1 is only allowed on a loopback host (127.0.0.1 / localhost / ::1), got XPIN_HOST=${JSON.stringify(host)}`,
+    );
+  }
+
   return {
     dataDir,
-    host: env.XPIN_HOST || '127.0.0.1',
+    host,
     port: integer(env, 'XPIN_PORT', 8787, 1, 65_535),
     whisperBin: env.XPIN_WHISPER_BIN || 'whisper-cli',
     whisperModel: expandHome(env.XPIN_WHISPER_MODEL || DEFAULT_WHISPER_MODEL),
@@ -146,7 +157,7 @@ export function loadConfig(env: Record<string, string | undefined>, cwd: string)
       vadModel: expandHome(env.ASR_SENSEVOICE_VAD || join(XPIN_MODELS, 'silero_vad.onnx')),
     },
     cloudApi: cloud,
-    skipAuth: flag(env, 'XPIN_SKIP_AUTH'),
+    skipAuth,
     retentionDays,
     transcriptRetentionDays,
     retentionAt: retentionAt(env),

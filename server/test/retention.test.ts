@@ -236,6 +236,26 @@ describe('audio retention (docs/04 §9.3)', () => {
     expect(second.purgedAudio).toEqual([]);
     expect(second.bytesFreed).toBe(0);
   });
+
+  it('defers a day whose segment is still being transcribed instead of purging under it (H2)', () => {
+    seedDay(PURGE_OLD);
+    db.updateSegmentState(`pixel8-${PURGE_OLD}-0001`, 'transcribing');
+
+    // A preview must not promise a purge the run will refuse to do.
+    expect(retention.preview().audioPurge.map((plan) => plan.day)).not.toContain(PURGE_OLD);
+
+    const first = retention.run();
+    expect(first.purgedAudio).toEqual([]);
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(true);
+    expect(db.listDaySegments(PURGE_OLD).map((record) => record.state)).toEqual(['transcribing', 'transcribed']);
+
+    // Once the provider answers, the next run purges the day as usual.
+    db.updateSegmentState(`pixel8-${PURGE_OLD}-0001`, 'transcribed');
+    const second = retention.run();
+    expect(second.purgedAudio.map((plan) => plan.day)).toEqual([PURGE_OLD]);
+    expect(db.listDaySegments(PURGE_OLD).map((record) => record.state)).toEqual(['purged', 'purged']);
+    expect(existsSync(join(dataDir, 'audio', PURGE_OLD))).toBe(false);
+  });
 });
 
 describe('transcript retention (docs/04 §9.3)', () => {

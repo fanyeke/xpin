@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, join, normalize, sep } from 'node:path';
@@ -10,6 +10,8 @@ import { LEFT_PROVIDER, RIGHT_PROVIDER, samplePairs, tallyJudgements } from './a
 import { adoptCanonicalWav } from './audio.ts';
 import type { XpinDb } from './db.ts';
 import { deleteDay, type DayDeleteDeps } from './day-delete.ts';
+import { isLoopback } from './host.ts';
+import { failingChecks, hasReportedGap, HealthBodyError, parseHealthEvent, type HealthEvent } from './health.ts';
 import { segmentFile, storeSegment, type IngestDeps, type Transcode } from './ingest.ts';
 import { localDay, type Logger } from './log.ts';
 import { refreshPreferences } from './memory/preferences.ts';
@@ -88,10 +90,33 @@ class HttpError extends Error {
   }
 }
 
-/** True for hosts only this machine can reach; those keep the local drop-a-file flow open. */
-export function isLoopback(host: string): boolean {
-  const bare = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return bare === '127.0.0.1' || bare === 'localhost' || bare === '::1';
+/** Re-exported so existing callers (and tests) keep importing it from the server module. */
+export { isLoopback };
+
+/**
+ * A write coming from another site. Any page open in the owner's browser can post to
+ * 127.0.0.1, so the loopback-only server would delete days for a stranger's page without this.
+ * Browsers label such requests with `Sec-Fetch-Site: cross-site` or an `Origin` whose host differs
+ * from the `Host` header; curl and the phone send neither, so they are unaffected. Anything that
+ * cannot be read (a missing Host, an unparseable Origin such as `null`) is refused, never waved
+ * through (docs/dev/server.md).
+ */
+export function isCrossSiteRequest(req: IncomingMessage): boolean {
+  const site = req.headers['sec-fetch-site'];
+  if (typeof site === 'string' && site.trim().toLowerCase() === 'cross-site') return true;
+
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string') return false;
+
+  const host = req.headers.host;
+  if (host === undefined || host.trim() === '') return true;
+  let originHost: string;
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    return true;
+  }
+  return originHost.toLowerCase() !== host.trim().toLowerCase();
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -143,6 +168,8 @@ export function needsToken(method: string, parts: string[], auth: ServerAuth): b
   if (method === 'PUT' && section === 'v1/segments') return true;
   if (method === 'POST' && section === 'v1/segments') return true;
   if (section === 'v1/status') return true;
+  // The phone's health report is a phone endpoint: it always carries the token, like /v1/status.
+  if (method === 'POST' && section === 'v1/health') return true;
   if (method === 'DELETE' && section === 'v1/days') return true;
   // /v1/inbox follows the default rule: the inbox page fetches it from the browser without a
   // token, so loopback stays open and the LAN still requires it.
@@ -197,13 +224,13 @@ function decodePart(part: string): string | undefined {
 }
 
 /** Reads a small JSON body (feedback); anything unreadable is a 400, never a silent default. */
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readJsonBody(req: IncomingMessage, maxBytes: number = MAX_JSON_BODY_BYTES): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += buffer.length;
-    if (size > MAX_JSON_BODY_BYTES) throw new HttpError(413, 'body_too_large');
+    if (size > maxBytes) throw new HttpError(413, 'body_too_large');
     chunks.push(buffer);
   }
   try {
@@ -344,11 +371,12 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       return;
     }
 
-    const replaced = deps.db.getSegment(segmentId) !== undefined;
     const { day, relPath } = segmentFile(meta.startedAt, segmentId);
     // The body lands as a .tmp next to its destination, so the final rename stays on one filesystem
-    // whatever the upload turns out to need (docs/04 §5.1 atomic rename).
-    const tmpPath = join(deps.dataDir, `${relPath}.tmp`);
+    // whatever the upload turns out to need (docs/04 §5.1 atomic rename). The name carries a
+    // per-request uuid: two PUTs for one id must never stream into the same file, or the second
+    // request writes into the renamed audio while the first one adopts it (H4).
+    const tmpPath = join(deps.dataDir, `${relPath}.${randomUUID()}.tmp`);
     mkdirSync(dirname(tmpPath), { recursive: true });
 
     try {
@@ -366,7 +394,7 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       // A body that already is 16 kHz mono is moved into place; everything else goes through ffmpeg,
       // then the row joins the same transcription queue as a dropped file.
       const transcode: Transcode = async (input) => adoptCanonicalWav(input) ?? deps.transcode(input);
-      const record = await storeSegment({ ...ingestDeps, transcode }, {
+      const stored = await storeSegment({ ...ingestDeps, transcode }, {
         segmentId,
         srcFile: tmpPath,
         startedAt: meta.startedAt,
@@ -378,7 +406,22 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         ...(meta.interruptionBefore === undefined ? {} : { interruptionBefore: meta.interruptionBefore }),
         ...(meta.prevGapMs === undefined ? {} : { prevGapMs: meta.prevGapMs }),
       });
-      if (record === undefined) throw new Error(`storeSegment refused to replace ${segmentId}`);
+
+      if (stored.status === 'day_deleted') {
+        // The owner deleted this day while the body was arriving: a segment recorded before that
+        // delete is not new data, and the phone is told "success" so it stops re-sending it.
+        deps.log.info('upload.dropped_deleted_day', {
+          segmentId,
+          day: stored.day,
+          startedAt: meta.startedAt.toISOString(),
+          deletedAt: stored.deletedAt,
+        });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (stored.status === 'already_indexed') throw new Error(`storeSegment refused to replace ${segmentId}`);
+      const record = stored.record;
 
       deps.onSegmentStored?.(record);
       deps.log.info('upload.accepted', {
@@ -389,9 +432,9 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
         auth: meta.auth,
         sampleRate: meta.sampleRate,
         ...(meta.durationMs === undefined ? {} : { reportedDurationMs: meta.durationMs }),
-        replaced,
+        replaced: stored.replaced,
       });
-      if (replaced) {
+      if (stored.replaced) {
         res.writeHead(204);
         res.end();
         return;
@@ -572,6 +615,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     const parts = url.pathname.split('/').filter((part) => part !== '');
     const method = req.method ?? 'GET';
 
+    // Nothing but a read is allowed to change state on a request a foreign page started. This runs
+    // before the token check: a cross-site request is refused whether or not it carries a token.
+    if (method !== 'GET' && method !== 'HEAD' && isCrossSiteRequest(req)) {
+      sendJson(res, 403, { error: 'cross_site_refused' });
+      return;
+    }
+
     if (needsToken(method, parts, deps.auth) && !presentedTokenMatches(req.headers.authorization, deps.auth.token)) {
       sendJson(res, 401, { error: 'unauthorized' });
       return;
@@ -697,8 +747,8 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
 
     if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'days' && parts[3] === 'timeline' && parts.length === 4) {
-      const day = decodeURIComponent(parts[2]!);
-      if (!DAY_PATTERN.test(day)) {
+      const day = decodePart(parts[2]!);
+      if (day === undefined || !DAY_PATTERN.test(day)) {
         sendJson(res, 400, { error: 'invalid_day', detail: 'day must be YYYY-MM-DD' });
         return;
       }
@@ -716,7 +766,13 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
     }
 
     if ((method === 'GET' || method === 'HEAD') && parts[0] === 'v1' && parts[1] === 'audio' && parts.length === 3) {
-      handleAudio(req, res, decodeURIComponent(parts[2]!));
+      // A malformed escape is an id that cannot name a segment, not a server error (H9).
+      const segmentId = decodePart(parts[2]!);
+      if (segmentId === undefined) {
+        sendJson(res, 400, { error: 'invalid_segment_id' });
+        return;
+      }
+      handleAudio(req, res, segmentId);
       return;
     }
 
@@ -761,7 +817,15 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
               runAt: deps.retention.policy.runAt,
               preview: deps.retention.preview(),
             };
-      sendHtml(res, method, renderAdminPage({ days, ...(retention === undefined ? {} : { retention }) }));
+      sendHtml(
+        res,
+        method,
+        renderAdminPage({
+          days,
+          healthEvents: deps.db.listHealthEvents(50),
+          ...(retention === undefined ? {} : { retention }),
+        }),
+      );
       return;
     }
 
@@ -974,13 +1038,54 @@ export async function startServer(deps: ServerDeps, options: StartOptions = {}):
       }
       const segments = deps.db.listDaySegments(requested);
       // `received` counts every segment the server holds for the day, not just the untranscribed
-      // ones: the phone uses it to check that its uploads arrived (docs/04 §5.5).
+      // ones: the phone uses it to check that its uploads arrived (docs/04 §5.5). `deletedAt` tells
+      // the reconciler the owner deleted this day, so it stops re-uploading it (docs/dev/retention.md).
       sendJson(res, 200, {
         day: requested,
         received: segments.length,
         transcribed: segments.filter((segment) => segment.state === 'transcribed').length,
         segmentIds: segments.map((segment) => segment.id),
+        deletedAt: deps.db.getDeletedDay(requested) ?? null,
       });
+      return;
+    }
+
+    // --- health events the phone reports (docs/dev/health.md) ---
+    if (method === 'POST' && parts[0] === 'v1' && parts[1] === 'health' && parts.length === 2) {
+      let raw: unknown;
+      try {
+        raw = await readJsonBody(req, 16_384);
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
+      let event: HealthEvent;
+      try {
+        event = parseHealthEvent(raw);
+      } catch (error) {
+        if (!(error instanceof HealthBodyError)) throw error;
+        sendJson(res, 400, { error: 'invalid_body', detail: error.detail });
+        return;
+      }
+      const day = localDay(new Date(event.ts));
+      deps.db.saveHealthEvent({ ...event, day });
+      // A kill or a boot hole explains a stretch of silence: it belongs in the gaps the timeline shows.
+      if (hasReportedGap(event)) {
+        deps.db.saveGap(localDay(new Date(event.gap.startedAtMs)), {
+          start: new Date(event.gap.startedAtMs).toISOString(),
+          end: new Date(event.gap.endedAtMs).toISOString(),
+          reason: event.gap.reason,
+        });
+      }
+      deps.log.info('health.received', {
+        day,
+        deviceId: event.deviceId,
+        type: event.type,
+        ok: event.ok,
+        failing: failingChecks(event.checks),
+      });
+      sendJson(res, 200, { ok: true, stored: 1 });
       return;
     }
     // --- end v0.1.3 routes ---

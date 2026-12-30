@@ -70,21 +70,46 @@ function sha256File(file: string): Promise<string> {
 }
 
 /**
- * Turns one source file into data/audio/<day>/<id>.wav and indexes it as "received".
- * Returns undefined when the segment id is already indexed, so ingest stays idempotent (docs/04 §5.3, §5.4);
- * with `replace` the existing row and its transcript give way to the new upload instead.
+ * What happened to one ingest: stored (new row), already indexed (idempotent no-op), or dropped
+ * because the segment's day was deleted before the segment was recorded (docs/dev/retention.md).
  */
-export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): Promise<SegmentRecord | undefined> {
+export type StoreResult =
+  | { status: 'stored'; record: SegmentRecord; replaced: boolean }
+  | { status: 'already_indexed' }
+  | { status: 'day_deleted'; day: string; deletedAt: number };
+
+/**
+ * Turns one source file into data/audio/<day>/<id>.wav and indexes it as "received".
+ * When the segment id is already indexed the ingest is idempotent (docs/04 §5.3, §5.4); with
+ * `replace` the existing row and its transcript give way to the new upload instead.
+ * `replaced` says whether a row with this id existed when this ingest committed: two concurrent
+ * uploads of one id commit one after the other, so exactly one of them is the first (H4).
+ */
+export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): Promise<StoreResult> {
   const replace = input.replace ?? false;
   const existing = deps.db.getSegment(input.segmentId);
   // Already indexed (same content hash landed before): idempotent no-op, not worth a log line.
-  if (existing !== undefined && !replace) return undefined;
+  if (existing !== undefined && !replace) return { status: 'already_indexed' };
 
   const { day, relPath } = segmentFile(input.startedAt, input.segmentId);
-  const info = await deps.transcode({
-    src: input.srcFile,
-    dest: join(deps.dataDir, relPath),
-  });
+  const dest = join(deps.dataDir, relPath);
+  const info = await deps.transcode({ src: input.srcFile, dest });
+
+  // The transcoder ran for a while, so the day it belongs to may have been deleted meanwhile.
+  // Re-read the tombstone synchronously: a segment recorded before the delete is not new data,
+  // and the day's audio directory has to stay gone (docs/dev/retention.md).
+  const deletedAt = deps.db.getDeletedDay(day);
+  if (deletedAt !== undefined && input.startedAt.getTime() <= deletedAt) {
+    rmSync(dest, { force: true });
+    deps.log.info('ingest.dropped_deleted_day', {
+      segmentId: input.segmentId,
+      day,
+      source: input.sourceName,
+      startedAt: input.startedAt.toISOString(),
+      deletedAt,
+    });
+    return { status: 'day_deleted', day, deletedAt };
+  }
 
   const record: SegmentRecord = {
     id: input.segmentId,
@@ -102,29 +127,35 @@ export async function storeSegment(deps: IngestDeps, input: StoreSegmentInput): 
     ...(input.prevGapMs === undefined ? {} : { prevGapMs: input.prevGapMs }),
   };
 
-  // A silence or interruption the phone reported is a fact about this segment; store it so the
-  // timeline can explain the hole instead of guessing (docs/04 §5.4, §6.4).
-  const gap = reportedGap(record);
-  if (gap !== undefined) deps.db.saveGap(record.day, gap);
-
+  // The row as the commit point sees it: another upload for the same id may have landed while the
+  // transcoder was running, so the entry-time lookup is only good for the early-out above.
+  const current = deps.db.getSegment(input.segmentId);
   if (replace) {
     deps.db.replaceSegment(record);
     // A re-upload filed under another day must not leave the previous audio behind.
-    if (existing !== undefined && existing.path !== relPath) {
-      rmSync(join(deps.dataDir, existing.path), { force: true });
+    if (current !== undefined && current.path !== relPath) {
+      rmSync(join(deps.dataDir, current.path), { force: true });
     }
   } else if (!deps.db.insertSegment(record)) {
-    return undefined;
+    return { status: 'already_indexed' };
   }
+  // A silence or interruption the phone reported is a fact about this segment; store it after the
+  // row so a replace that clears the segment's old gaps cannot take the new one with it. The gap
+  // carries the segment id, so a later re-upload of this id drops it together with the old audio.
+  const gap = reportedGap(record);
+  if (gap !== undefined) deps.db.saveGap(record.day, gap, record.id);
+  // A segment recorded after the delete is new data: the day is live again.
+  if (deletedAt !== undefined) deps.db.clearDeletedDay(day);
+
   deps.log.info('ingest.stored', {
     segmentId: record.id,
     day,
     durationMs: info.durationMs,
     source: input.sourceName,
     trigger: input.trigger,
-    ...(replace && existing !== undefined ? { replaced: true } : {}),
+    ...(current !== undefined ? { replaced: true } : {}),
   });
-  return record;
+  return { status: 'stored', record, replaced: current !== undefined };
 }
 
 /**
@@ -144,7 +175,7 @@ export async function ingestFile(deps: IngestDeps, file: string): Promise<Segmen
 
   const digest = await sha256File(file);
   // A dropped file carries no recording time, so its own timestamp is the closest fact we have.
-  return storeSegment(deps, {
+  const result = await storeSegment(deps, {
     segmentId: `inbox-${slugify(basename(file, ext))}-${digest.slice(0, 8)}`,
     srcFile: file,
     startedAt: stat.mtime,
@@ -153,4 +184,5 @@ export async function ingestFile(deps: IngestDeps, file: string): Promise<Segmen
     trigger: 'inbox',
     deviceId: 'local',
   });
+  return result.status === 'stored' ? result.record : undefined;
 }

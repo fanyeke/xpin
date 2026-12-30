@@ -199,6 +199,18 @@ describe('transcription pipeline (docs/04 §6.1, §6.2a)', () => {
     expect(db.getSegment(segment.id)?.state).toBe('transcribed');
   });
 
+  it('marks a segment transcribed with no lines when the provider hears nothing (H8)', async () => {
+    const segment = received();
+    const silence: AsrProvider = { id: 'sensevoice', transcribe: async () => [] };
+
+    expect(await pipeline([silence]).runOnce()).toBe(1);
+
+    // Empty is empty: a silent segment is done, not failed and not retried forever.
+    expect(db.getSegment(segment.id)).toMatchObject({ state: 'transcribed' });
+    expect(db.listDayUtterances(localDay(RECORDED_AT))).toEqual([]);
+    expect(db.getSegment(segment.id)?.error).toBeUndefined();
+  });
+
   it('fails the segment when the decoder returns an unreadable payload', async () => {
     const segment = received();
     await pipeline([whisperWith(async () => ({ unexpected: true }))]).runOnce();
@@ -207,6 +219,112 @@ describe('transcription pipeline (docs/04 §6.1, §6.2a)', () => {
     expect(stored?.state).toBe('failed');
     expect(stored?.error).toMatch(/transcription/);
     expect(db.listDayUtterances(localDay(RECORDED_AT))).toEqual([]);
+  });
+});
+
+describe('a transcription result that lands after the row changed (H2)', () => {
+  /** A provider that answers only when the test says so, so the middle of a run is reachable. */
+  function gatedProvider(gate: Promise<void>, calls: string[] = []): AsrProvider {
+    return {
+      id: 'sensevoice',
+      transcribe: async (_wav, ctx) => {
+        calls.push(ctx.segmentId);
+        await gate;
+        return [
+          {
+            id: `${ctx.segmentId}-u0000`,
+            day: localDay(RECORDED_AT),
+            start: ctx.startedAt,
+            end: new Date(RECORDED_AT.getTime() + 500).toISOString(),
+            text: '迟到的转写',
+            segmentId: ctx.segmentId,
+            offsetMs: 0,
+            asrProvider: 'sensevoice',
+          },
+        ];
+      },
+    };
+  }
+
+  function gate(): { promise: Promise<void>; release: () => void } {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { promise, release };
+  }
+
+  it('drops the result when the day was deleted while the provider was running', async () => {
+    const segment = received();
+    const day = localDay(RECORDED_AT);
+    const running = gate();
+    const run = pipeline([gatedProvider(running.promise)]).runOnce();
+    expect(db.getSegment(segment.id)?.state).toBe('transcribing');
+
+    db.deleteDay(day);
+    running.release();
+    expect(await run).toBe(1);
+
+    expect(db.getSegment(segment.id)).toBeUndefined();
+    expect(db.listDayUtterances(day)).toEqual([]);
+    expect(logText()).toContain('"event":"asr.dropped"');
+    expect(logText()).not.toContain('asr.transcribed');
+  });
+
+  it('drops the result when the segment was replaced while the provider was running', async () => {
+    const segment = received();
+    const day = localDay(RECORDED_AT);
+    const running = gate();
+    const run = pipeline([gatedProvider(running.promise)]).runOnce();
+
+    // A re-upload replaces the row with a fresh "received" one and rewrites the audio.
+    db.replaceSegment({ ...segment, state: 'received', durationMs: 4000 });
+    running.release();
+    expect(await run).toBe(1);
+
+    // The old result must not mark the new audio transcribed, nor carry its text.
+    expect(db.getSegment(segment.id)).toMatchObject({ state: 'received', durationMs: 4000 });
+    expect(db.listDayUtterances(day)).toEqual([]);
+    expect(db.listDayTranscriptLines(day, 'sensevoice')).toEqual([]);
+    expect(logText()).toContain('"event":"asr.dropped"');
+  });
+
+  it('drops the result when retention purged the segment while the provider was running', async () => {
+    const segment = received();
+    const day = localDay(RECORDED_AT);
+    const running = gate();
+    const run = pipeline([gatedProvider(running.promise)]).runOnce();
+
+    db.updateSegmentState(segment.id, 'purged');
+    running.release();
+    expect(await run).toBe(1);
+
+    // Audio deleted on purpose stays "purged": the caller must get 410, not a transcribed row.
+    expect(db.getSegment(segment.id)?.state).toBe('purged');
+    expect(db.listDayUtterances(day)).toEqual([]);
+    expect(logText()).toContain('"event":"asr.dropped"');
+  });
+
+  it('marks the segment failed only when it is still the one being transcribed', async () => {
+    const segment = received();
+    const day = localDay(RECORDED_AT);
+    let fail!: (error: Error) => void;
+    const provider: AsrProvider = {
+      id: 'sensevoice',
+      transcribe: () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    };
+    const run = pipeline([provider]).runOnce();
+
+    db.replaceSegment({ ...segment, state: 'received' });
+    fail(new Error('sensevoice crashed'));
+    expect(await run).toBe(1);
+
+    expect(db.getSegment(segment.id)).toMatchObject({ state: 'received' });
+    expect(db.getSegment(segment.id)?.error).toBeUndefined();
+    expect(db.listDayUtterances(day)).toEqual([]);
   });
 });
 

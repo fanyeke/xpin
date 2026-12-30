@@ -33,7 +33,18 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 
 为什么文件删除失败不回滚：索引是"这一天还剩什么"的权威，行已经删了而文件删不掉时回滚会让行指向可能已经不在的音频。所以单文件失败只写 `day.file_failed` 警告日志，列进响应的 `fileErrors`，其余照删。删库与文件之间进程被杀同理：留下孤儿文件，下次清理按天目录年龄兜底（见下）。
 
-删除后写一条 `day.deleted` 日志，字段：`day`、`source`（`api` / `admin` / `retention`）、`forced`、`rows`、`bytes`、`files`、`fileErrors`。
+删除后写一条 `day.deleted` 日志，字段：`day`、`source`（`api` / `admin` / `retention`）、`forced`、`rows`、`bytes`、`files`、`fileErrors`、`deletedAt`。
+
+### 删除墓碑（`deleted_days`）
+
+删掉一天会在 `deleted_days(day TEXT PRIMARY KEY, deleted_at INTEGER)` 留一条墓碑，`deleted_at` 是毫秒时间戳（`deleteDay` 用注入的 `now`，默认是当时时钟）。它解决的是"电脑上删了天，手机 10 分钟内核对又把同一天传回来"。手机 v0.1.9 的 Reconciler 按这个契约读 `GET /v1/status?day=` 的 `deletedAt` 并停手。
+
+- `GET /v1/status?day=YYYY-MM-DD` 多返回一个 `deletedAt`：有墓碑就是那一天的毫秒时间戳，没有就是 `null`。
+- 新分段到达时（上传或 inbox 落库，`storeSegment`），先同步读这一天在转码完成后是否已有墓碑：
+  - 分段的 `startedAt` **不晚于** `deletedAt`（录制于删除之前）：**不落库**，删掉刚转码出的音频，写 `ingest.dropped_deleted_day`；走 HTTP 上传时回 `204`（手机记为成功，不会反复重传），墓碑保留。转码期间这一天被删也是同一条规则，所以 inbox 转码中删天不会把那天重新 insert 回来。
+  - 分段的 `startedAt` **晚于** `deletedAt`（删除之后录的新数据）：正常落库，并清掉墓碑。
+- 一条墓碑不随重启丢失（在 sqlite 里），也不随"删除没删到东西"（`404 unknown_day`）写入。
+- 删除一天本身（`DELETE /v1/days/{day}` 或保留策略的整天删除）照旧级联删行与文件，`deleted_days` 不在 `DAY_TABLES` 里，不会被自己删掉。
 
 ## 保留策略
 
@@ -42,7 +53,13 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 1. `retention.started` 先记下这一趟要动的天（`audioPurge`、`dayDelete`、`starred`），再做任何删除。
 2. **整天删除**：超过 `XPIN_TRANSCRIPT_RETENTION_DAYS` 且未标星的天，走与 `DELETE /v1/days/{day}` 同一套代码（`source: "retention"`）。
 3. **只删原音**：超过 `XPIN_RETENTION_DAYS` 且未标星的天，`segments.state = 'purged'`，删掉 `data/audio/<day>/`。`utterances` 保留，时间轴的该分段多一个 `audioPurged: true`，回听 `GET /v1/audio/{id}` 返回 410 `{ error: "audio_purged" }`（不是 404，音频是有意删掉的）。
-4. `retention.finished` 记下结果：`deletedDays`、`purgedDays`、`bytesFreed`、`errors`。
+4. `retention.finished` 记下结果：`deletedDays`、`purgedDays`、`deferred`、`bytesFreed`、`errors`。
+
+**转写在途的天先留着**：某天只要还有分段处于 `transcribing`，这一趟就跳过它的原音清理，记进 `deferred`（预览、`retention.started` / `retention.finished` 日志和管理页的预览行都会写出来），等那一趟转写落了库，下一趟再清。`markDayAudioPurged` 自己也不会把 `transcribing` 的行标成 `purged`。否则在 provider 还在读 WAV 的时候删目录并改了状态，转写结果会落在一个"已清理"的行上。
+
+### 转写在途时的写回一致性
+
+`pipeline.runOnce` 在 `await chain.transcribe()` 之后、写库之前**同步**重读那一行：`state` 已经不是 `transcribing` 就丢弃结果并写 `asr.dropped`（字段 `segmentId`、`state`，失败时还有 `reason`），不写 `utterances`、不写 `asr_transcripts`、不改状态；失败路径同理，只把仍是 `transcribing` 的行标成 `failed`。sqlite 是同步 API，检查与随后的写入之间没有 `await`，所以不会被插队。这样按天删除、重传覆盖（`received`）与保留清理（`purged`）都不会被在途的转写结果覆盖：删掉的天不会复活出一句，重传后的新音频不会被旧文本标成 `transcribed`，已清理的段回听仍然是 410。
 
 边界按整点本地日算：`cutoffDay(now, N)` 是今天往前 N 天的那一天，`day < cutoff` 才算"超过 N 天"。所以 N=30、今天 2026-12-31 时，2026-12-01 还在窗口内，2026-11-30 才会被清。
 

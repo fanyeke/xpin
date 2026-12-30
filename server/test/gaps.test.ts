@@ -84,6 +84,18 @@ describe('gaps in the day timeline (docs/04 §6.4)', () => {
     expect(timeline.stats.gapMs).toBe(600_000);
   });
 
+  it('lists a reported silence once even when the segment row explains it too (H5)', () => {
+    const first = segment({ id: 'a', startedAt: new Date(AT.getTime() - 660_000).toISOString(), durationMs: 60_000 });
+    // The segment row alone would derive the same 'call' gap from interruptionBefore.
+    const second = segment({ id: 'b', interruptionBefore: 'call' });
+    const stored = reportedGap({ startedAt: second.startedAt, prevGapMs: 600_000, interruptionBefore: 'call' })!;
+
+    const timeline = buildDayTimeline({ day: DAY, segments: [first, second], utterances: [], gaps: [stored] });
+
+    expect(timeline.gaps).toEqual([stored]);
+    expect(timeline.stats.gapMs).toBe(600_000);
+  });
+
   it('shows a stored gap on a day whose segments are otherwise back to back', () => {
     const stored = reportedGap({ startedAt: segment().startedAt, prevGapMs: 120_000, interruptionBefore: 'app-killed' })!;
 

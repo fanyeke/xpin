@@ -54,7 +54,7 @@ export type AsrProvider = {
 | `ASR_CLOUD_BASE_URL` | — | 云 API 前缀，例如 `https://dashscope.aliyuncs.com/compatible-mode/v1`（结尾斜杠会被去掉） |
 | `ASR_CLOUD_API_KEY` | — | 云 API key |
 | `ASR_CLOUD_MODEL` | — | 云 API 模型名 |
-| `XPIN_SKIP_AUTH` | 关 | `1` 时跳过 Bearer 校验，只给本机测试与 CI 用 |
+| `XPIN_SKIP_AUTH` | 关 | `1` 时跳过 Bearer 校验，只给本机测试与 CI 用；`XPIN_HOST` 不是本机回环地址（`127.0.0.1` / `localhost` / `::1`）时直接启动报错，不会静默全开 |
 
 `ASR_CLOUD_*` 三项要么都给、要么都不给：只给一部分直接报错；`ASR_PROVIDER` 里写了 `api` 却没配三项也报错。其余变量见 [server.md](server.md)。
 
@@ -78,7 +78,7 @@ uv pip install --python .venv/bin/python sherpa-onnx numpy
 
 任务里写的模型名 `sherpa-onnx-sense-voice-zh-int-2025-09-09` 在 k2-fsa 的 release 里不存在，实际下载的是 2025-09-09 那版 SenseVoice int8（中英日韩粤）。脚本对已存在的文件跳过，可重复跑；下载失败直接退出，不会留半截文件当模型用。
 
-`sensevoice_transcribe.py` 的约定：`--model-dir --vad-model --wav --language`，stdout 打一行 JSON `{"lines":[{"startMs":…,"endMs":…,"text":"…"}]}`；出错写 stderr 并返回非零。VAD 一点语音没切到时会整段再识别一次，不会把有声音的音频报成空。
+`sensevoice_transcribe.py` 的约定：`--model-dir --vad-model --wav --language`，stdout 打一行 JSON `{"lines":[{"startMs":…,"endMs":…,"text":"…"}]}`；出错写 stderr 并返回非零（崩溃不会被当成静音）。**没有整段兜底识别**：VAD 一点语音都没切到就输出 `{"lines": []}`——拿整段静音去问 SenseVoice 会幻觉出一个"我"（验收时 20 秒纯静音实测如此），那句话会进时间轴和复盘卡片。空就是空：分段仍然标 `transcribed`、句子数为 0（`test/pipeline.test.ts` 有这条），真静音不会永远卡在待转写。
 
 **没装模型也能跑**：`ASR_PROVIDER` 默认第一项是 `sensevoice`，Python 或模型缺失时它抛错，链自动退到 `whisper.cpp`，时间轴照常出字，`asrProvider` 记 `whisper.cpp`。
 
@@ -118,29 +118,31 @@ curl -X POST http://127.0.0.1:8787/v1/pair -H 'content-type: application/json' -
 
 4. 之后手机的请求都带 `Authorization: Bearer <token>`。**始终要 token 的接口**：`PUT /v1/segments/{id}`（含 `POST /v1/segments` 别名）、`GET /v1/status`、`DELETE /v1/days`、`POST /v1/health`（v0.1.x 修复中）。其余接口 loopback 开放、LAN 要 token，规则见 [server.md](server.md)。不对或没带 → `401 {"error":"unauthorized"}`，请求体一个字节都不会落盘。
 5. 只监听本机（`127.0.0.1` / `localhost` / `::1`）时，页面和读取接口不鉴权，`data/inbox/` 拖文件的流程不需要 token（本机 `/admin`、`/admin/asr` 也不鉴权）。一旦 `XPIN_HOST` 是 `0.0.0.0` 这类局域网地址，除 `/pair` 与 `/v1/pair` 外**所有**接口都要 token，`/pair` 与 `/v1/pair` 保持开放，否则手机没法加入。
-6. 测试与 CI 用 `XPIN_SKIP_AUTH=1` 跳过校验；真实 token 的路径在 `test/auth-http.test.ts` 里覆盖（配对码、错码、过期、一次性、带 token 200、无 token 401）。
+6. 测试与 CI 用 `XPIN_SKIP_AUTH=1` 跳过校验；它只在本机回环地址上允许：`XPIN_SKIP_AUTH=1` 配上 `XPIN_HOST=0.0.0.0`（或任何非回环地址）在 `loadConfig` 里就报错退出，不会静默把全部接口打开。真实 token 的路径在 `test/auth-http.test.ts` 里覆盖（配对码、错码、过期、一次性、带 token 200、无 token 401）。
 
 ## 状态接口（5.5）
 
 ```bash
 curl -H 'Authorization: Bearer <token>' 'http://127.0.0.1:8787/v1/status?day=2026-12-29'
-# 200 {"day":"2026-12-29","received":3,"transcribed":1,"segmentIds":["…0007","…0008","…0009"]}
+# 200 {"day":"2026-12-29","received":3,"transcribed":1,"segmentIds":["…0007","…0008","…0009"],"deletedAt":null}
 ```
 
-- `received` 是**当天索引里的分段总数**（不是"待转写"），手机用它核对上传是否到达；`transcribed` 是状态为 `transcribed` 的数量；`segmentIds` 是当天的全部分段 id。失败和待转写的分辨留给后续版本。
+- `received` 是**当天索引里的分段总数**（不是"待转写"），手机用它核对上传是否到达；`transcribed` 是状态为 `transcribed` 的数量；`segmentIds` 是当天的全部分段 id；`deletedAt` 是这一天被按天删除时的时间（毫秒时间戳），没被删过是 `null`——手机据此停止重传（见 [retention.md](retention.md) 的"删除墓碑"）。失败和待转写的分辨留给后续版本。
 - `day` 不是 `YYYY-MM-DD` 或没给 → `400 {"error":"invalid_day"}`；这一天没有音频 → 200 且三个计数都是 0 和空数组。
 - 按天删除的墓碑上线后，响应多一个 `deletedAt`（毫秒或 null）：手机核对时不得重传墓碑之前的分段。v0.1.x 修复中，服务端还没这个字段。
 
 ## 缺口记录（6.6、5.4）
 
-`PUT /v1/segments/{id}` 带下面任一情况就写一行 `gaps(day, start, end, reason)`：
+`PUT /v1/segments/{id}` 带下面任一情况就写一行 `gaps(day, start, end, reason, segment_id)`：
 
 - `X-Xpin-Prev-Gap-Ms` > 15000 → `reason` 是 `X-Xpin-Interruption-Before` 给的值，没给就是 `not_recorded`；
 - `X-Xpin-Interruption-Before` 不是 `none`（`call` / `focus-loss` / `pause`）→ 即便没给毫秒数也记一行，长度未知时 `start == end`（标在分段开始时间上）。
 
 **语义**：`X-Xpin-Prev-Gap-Ms` 是"这一段开始前那段静音的毫秒数"，所以 `start = 开始时间 − prevGapMs`，`end = 开始时间`。手机端要按这个口径上报。
 
-时间轴 JSON 的 `gaps` = 从分段推导的缺口（`not_recorded` / `asr_failed`）+ 表里存的缺口；两者覆盖同一段静音时保留手机给的原因，不会把来电说成"没录到"。
+`gaps` 表是手机上报缺口的权威，`segment_id` 记住是哪一段报的（v0.1.8 之前建的库在打开时自动加这一列，老行的 `segment_id` 是 NULL）。时间轴 JSON 的 `gaps` = **表里的行** + 从分段推导的缺口（`not_recorded` / `asr_failed`）：同一段静音两边都有时只留表里那行（推导那份丢掉，所以既不会把来电说成"没录到"，也不会把同一个缺口列两遍），`asr_failed` 则总是保留。被重传覆盖的分段（同 id 再 PUT，204）连它的 `gaps` 行一起清掉。
+
+重传同 id（204）会在同一个事务里清掉旧的 `utterances`、`asr_transcripts`（两家提供方的行）、`asr_judgements` 和归属这个分段的 `gaps` 行：旧音频的转写不会再和新音频并排出现在 `/admin/asr`，也不会留下幽灵缺口。
 
 ## 管理页（8.5 基础）
 

@@ -23,6 +23,12 @@ const CTX: AsrContext = { segmentId: 'it-say-10s', startedAt: STARTED_AT.toISOSt
 /** The SenseVoice side needs both the downloaded model (scripts/fetch-models.sh) and the venv. */
 const SENSEVOICE_READY =
   existsSync(join(SENSEVOICE_MODEL, 'model.int8.onnx')) && existsSync(SENSEVOICE_VAD) && existsSync(PYTHON);
+if (!SENSEVOICE_READY) {
+  // Never let a run without the model look like a green SenseVoice check: say what was skipped.
+  console.warn(
+    `skipped: model missing — sensevoice cases did not run (model at ${SENSEVOICE_MODEL}, vad at ${SENSEVOICE_VAD}, python at ${PYTHON})`,
+  );
+}
 
 let dataDir: string;
 let whisper: Utterance[];

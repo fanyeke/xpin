@@ -86,6 +86,11 @@ export function deleteDay(deps: DayDeleteDeps, day: string, options: DayDeleteOp
     return { status: 'not_found', day };
   }
 
+  // The tombstone tells the phone (via /v1/status) to stop re-uploading a day its owner deleted,
+  // and tells an ingest that finishes afterwards that this day is gone (docs/dev/retention.md).
+  const deletedAt = (deps.now ?? ((): Date => new Date()))().getTime();
+  deps.db.markDayDeleted(day, deletedAt);
+
   const fileErrors: string[] = [];
   const attempt = (path: string): void => {
     try {
@@ -116,6 +121,7 @@ export function deleteDay(deps: DayDeleteDeps, day: string, options: DayDeleteOp
     bytes,
     files,
     fileErrors,
+    deletedAt,
   });
 
   return { status: 'deleted', day, rows, bytes, files, fileErrors, forced };

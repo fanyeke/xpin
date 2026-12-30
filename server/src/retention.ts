@@ -43,6 +43,8 @@ export type RetentionResult = {
   today: string;
   purgedAudio: AudioPurgePlan[];
   deletedDays: string[];
+  /** Days left alone because a segment of theirs is still being transcribed. */
+  deferred: string[];
   bytesFreed: number;
   errors: string[];
 };
@@ -57,6 +59,8 @@ export type RetentionPlan = {
   dayDelete: DayDeletePlan[];
   /** Days kept forever because they are starred (docs/04 §8.4). */
   starred: string[];
+  /** Days whose audio purge waits: a segment of theirs is still being transcribed. */
+  deferred: string[];
   /** Paths the run could not read or remove; empty means the plan is complete. */
   errors: string[];
 };
@@ -104,8 +108,10 @@ export function createRetention(deps: RetentionDeps): RetentionService {
   /**
    * Days whose original audio goes: older than the audio window, not starred, and not already
    * purged. Disk-only directories count too, otherwise a crashed ingest keeps its files forever.
+   * A day with a segment still being transcribed is deferred to the next run: deleting its audio
+   * under the provider would lose the transcript and turn a deliberate 410 into a missing file.
    */
-  function audioPlans(at: Date): { plans: AudioPurgePlan[]; errors: string[] } {
+  function audioPlans(at: Date): { plans: AudioPurgePlan[]; deferred: string[]; errors: string[] } {
     const cutoff = cutoffDay(at, deps.audioDays);
     const starred = new Set(deps.db.listStarredDays());
     const byDay = new Map(deps.db.listAdminDays().map((summary) => [summary.day, summary]));
@@ -116,6 +122,7 @@ export function createRetention(deps: RetentionDeps): RetentionService {
     const days = [...new Set([...byDay.keys(), ...(onDisk ?? [])])].sort();
 
     const plans: AudioPurgePlan[] = [];
+    const deferred: string[] = [];
     for (const day of days) {
       // Days are YYYY-MM-DD in the computer's zone, so string order is date order.
       if (day >= cutoff || starred.has(day)) continue;
@@ -123,9 +130,13 @@ export function createRetention(deps: RetentionDeps): RetentionService {
       const hasFiles = existsSync(join(audioRoot, day));
       const unpurged = summary === undefined ? 0 : summary.segmentCount - summary.purged;
       if (!hasFiles && unpurged === 0) continue;
+      if (deps.db.listDaySegments(day).some((segment) => segment.state === 'transcribing')) {
+        deferred.push(day);
+        continue;
+      }
       plans.push({ day, bytes: dayAudioBytes(deps.dataDir, day), segments: summary?.segmentCount ?? 0 });
     }
-    return { plans, errors };
+    return { plans, deferred, errors };
   }
 
   /**
@@ -152,7 +163,7 @@ export function createRetention(deps: RetentionDeps): RetentionService {
   function plan(at: Date): RetentionPlan {
     const dayDelete = deletePlans(at);
     const deleting = new Set(dayDelete.map((item) => item.day));
-    const { plans, errors } = audioPlans(at);
+    const { plans, deferred, errors } = audioPlans(at);
     return {
       today: localDay(at),
       audioDays: deps.audioDays,
@@ -160,6 +171,7 @@ export function createRetention(deps: RetentionDeps): RetentionService {
       audioPurge: plans.filter((item) => !deleting.has(item.day)),
       dayDelete,
       starred: deps.db.listStarredDays(),
+      deferred,
       errors,
     };
   }
@@ -192,6 +204,7 @@ export function createRetention(deps: RetentionDeps): RetentionService {
       audioPurge: ahead.audioPurge.map((item) => item.day),
       dayDelete: ahead.dayDelete.map((item) => item.day),
       starred: ahead.starred,
+      deferred: ahead.deferred,
     });
 
     // Whole days first: a day that goes entirely must not also be listed as an audio purge.
@@ -212,10 +225,18 @@ export function createRetention(deps: RetentionDeps): RetentionService {
       today: ahead.today,
       deletedDays,
       purgedDays: purgedAudio.map((item) => item.day),
+      deferred: ahead.deferred,
       bytesFreed,
       errors: ahead.errors,
     });
-    return { today: ahead.today, purgedAudio, deletedDays, bytesFreed, errors: ahead.errors };
+    return {
+      today: ahead.today,
+      purgedAudio,
+      deletedDays,
+      deferred: ahead.deferred,
+      bytesFreed,
+      errors: ahead.errors,
+    };
   }
 
   const deleteDeps: DayDeleteDeps = {

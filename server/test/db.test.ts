@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,17 +52,19 @@ describe('sqlite index (docs/04 §5.4)', () => {
       .all()
       .map((row) => String(row.name));
     raw.close();
-    // Six from docs/04 §5.4 (segments..feedback), two for the v0.1.4 inbox (cards, runs), two for
-    // the v0.1.3 transcription quality dashboard (§6.7) and the v0.1.8 star table that keeps a day
-    // out of retention (§9.3).
+    // Six from docs/04 §5.4 (segments..feedback), two for the transcription quality dashboard (§6.7),
+    // the v0.1.8 star table that keeps a day out of retention (§9.3), the phone health events and
+    // the tombstone of deleted days.
     expect(tables).toEqual([
       'asr_judgements',
       'asr_transcripts',
       'cards',
       'days',
+      'deleted_days',
       'events',
       'feedback',
       'gaps',
+      'health_events',
       'reviews',
       'runs',
       'segments',
@@ -198,6 +200,94 @@ describe('admin day summary (docs/04 §8.4)', () => {
     expect(db.listDayUtterances('2026-12-29')).toEqual([]);
     expect(db.listDayGaps('2026-12-29')).toEqual([]);
     expect(db.listDaySegments('2026-12-28')).toHaveLength(1);
+    db.close();
+  });
+});
+
+describe('replacing a segment (H5)', () => {
+  const DAY = '2026-12-29';
+
+  it('clears the old provider lines, judgements and reported gap while leaving other segments alone', () => {
+    const db = openDb(join(dir, 'db', 'xpin.sqlite'));
+    db.insertSegment({ ...segment, state: 'transcribed' });
+    db.insertSegment({ ...segment, id: 'inbox-other-9999ffff', state: 'transcribed', path: 'audio/2026-12-29/other.wav' });
+    db.saveUtterances(segment.id, [utterance]);
+    for (const provider of ['whisper.cpp', 'sensevoice']) {
+      db.saveTranscriptLines({
+        segmentId: segment.id,
+        day: DAY,
+        provider,
+        lines: [{ offsetMs: 0, endOffsetMs: 1000, text: '旧音频的转写' }],
+      });
+    }
+    db.saveTranscriptLines({
+      segmentId: 'inbox-other-9999ffff',
+      day: DAY,
+      provider: 'whisper.cpp',
+      lines: [{ offsetMs: 0, endOffsetMs: 1000, text: '别的分段' }],
+    });
+    db.saveJudgement({
+      day: DAY,
+      segmentId: segment.id,
+      offsetMs: 0,
+      leftProvider: 'sensevoice',
+      rightProvider: 'whisper.cpp',
+      judgement: 'left',
+      judgedAt: '2026-12-29T10:00:00.000Z',
+    });
+    db.saveJudgement({
+      day: DAY,
+      segmentId: 'inbox-other-9999ffff',
+      offsetMs: 0,
+      leftProvider: 'sensevoice',
+      rightProvider: 'whisper.cpp',
+      judgement: 'right',
+      judgedAt: '2026-12-29T10:00:00.000Z',
+    });
+    db.saveGap(DAY, { start: '2026-12-29T09:59:00.000Z', end: '2026-12-29T10:00:00.000Z', reason: 'call' }, segment.id);
+    db.saveGap(DAY, { start: '2026-12-29T10:30:00.000Z', end: '2026-12-29T10:31:00.000Z', reason: 'pause' }, 'inbox-other-9999ffff');
+
+    db.replaceSegment({ ...segment, state: 'received', durationMs: 5000, path: 'audio/2026-12-29/new.wav' });
+
+    expect(db.listDayUtterances(DAY)).toEqual([]);
+    expect(db.listDayTranscriptLines(DAY, 'whisper.cpp')).toEqual([
+      { segmentId: 'inbox-other-9999ffff', offsetMs: 0, endOffsetMs: 1000, text: '别的分段' },
+    ]);
+    expect(db.listDayTranscriptLines(DAY, 'sensevoice')).toEqual([]);
+    expect(db.listDayJudgements(DAY).map((row) => row.segmentId)).toEqual(['inbox-other-9999ffff']);
+    expect(db.listDayGaps(DAY)).toEqual([
+      { start: '2026-12-29T10:30:00.000Z', end: '2026-12-29T10:31:00.000Z', reason: 'pause' },
+    ]);
+    db.close();
+  });
+
+  it('adds the segment_id column to a gaps table created before it existed', () => {
+    const file = join(dir, 'db', 'xpin.sqlite');
+    mkdirSync(join(dir, 'db'), { recursive: true });
+    const old = new DatabaseSync(file);
+    old.exec(
+      'CREATE TABLE gaps (day TEXT NOT NULL, start TEXT NOT NULL, "end" TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY (day, start))',
+    );
+    old.exec(
+      `INSERT INTO gaps (day, start, "end", reason) VALUES ('2026-12-29', '2026-12-29T09:00:00.000Z', '2026-12-29T09:01:00.000Z', 'call')`,
+    );
+    old.close();
+
+    const db = openDb(file);
+    // The row written before the migration is still there, with no segment to attribute it to.
+    expect(db.listDayGaps(DAY)).toEqual([
+      { start: '2026-12-29T09:00:00.000Z', end: '2026-12-29T09:01:00.000Z', reason: 'call' },
+    ]);
+
+    db.insertSegment(segment);
+    db.saveGap(DAY, { start: '2026-12-29T10:00:00.000Z', end: '2026-12-29T10:01:00.000Z', reason: 'pause' }, segment.id);
+    expect(db.listDayGaps(DAY)).toHaveLength(2);
+
+    db.replaceSegment({ ...segment, state: 'received' });
+    // The segment's own gap goes with it; the migrated row without a segment stays.
+    expect(db.listDayGaps(DAY)).toEqual([
+      { start: '2026-12-29T09:00:00.000Z', end: '2026-12-29T09:01:00.000Z', reason: 'call' },
+    ]);
     db.close();
   });
 });

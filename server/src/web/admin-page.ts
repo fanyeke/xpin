@@ -1,9 +1,11 @@
-import type { DayAdminSummary } from '../db.ts';
+import type { DayAdminSummary, HealthEventRecord } from '../db.ts';
 import type { RetentionPlan } from '../retention.ts';
 
 export type AdminPageInput = {
   /** One row per day, newest first. */
   days: (DayAdminSummary & { bytes: number | undefined })[];
+  /** The latest health events the phone reported, newest first (docs/dev/health.md). */
+  healthEvents?: HealthEventRecord[];
   /**
    * Retention policy and what a clean would do right now (docs/04 §8.4, §9.3). Absent in servers
    * built without a retention service: the page then shows the days alone.
@@ -133,11 +135,17 @@ function renderRetention(input: NonNullable<AdminPageInput['retention']>): strin
   const del = preview.dayDelete.length;
   const delList = preview.dayDelete.map((plan) => plan.day).join('、');
   const starred = preview.starred.length;
+  const deferred = preview.deferred.length;
+  const deferredList = preview.deferred.join('、');
 
   return `<section class="sheet retention" data-retention="1">
 <h2>保留策略</h2>
 <p>原音保留 <strong>${input.audioDays}</strong> 天，转写与卡片保留 <strong>${input.transcriptDays}</strong> 天，每天 <strong>${escapeHtml(input.runAt)}</strong> 自动清理。标星的天永久保留，不参与自动清理。</p>
-<p class="muted" data-preview-purge="${purge}" data-preview-delete="${del}" data-preview-starred="${starred}">此刻预览：会清掉 ${purge} 天的原音${purge === 0 ? '' : `（${escapeHtml(purgeList)}）`}，整天删除 ${del} 天${del === 0 ? '' : `（${escapeHtml(delList)}）`}，标星保留 ${starred} 天。${
+<p class="muted" data-preview-purge="${purge}" data-preview-delete="${del}" data-preview-starred="${starred}" data-preview-deferred="${deferred}">此刻预览：会清掉 ${purge} 天的原音${purge === 0 ? '' : `（${escapeHtml(purgeList)}）`}，整天删除 ${del} 天${del === 0 ? '' : `（${escapeHtml(delList)}）`}，标星保留 ${starred} 天。${
+    deferred === 0
+      ? ''
+      : `另有 ${deferred} 天的分段还在转写，这一趟先留着它们的原音（${escapeHtml(deferredList)}）。`
+  }${
     preview.errors.length === 0 ? '' : `有 ${preview.errors.length} 处读不出，这次预览可能不完整。`
   }</p>
 <div class="actions">
@@ -160,6 +168,50 @@ const SCRIPT = `
   });
 })();
 `;
+
+/** A phone timestamp in the computer's local time: the admin page is read where the audio lives. */
+function localTime(ts: number): string {
+  const date = new Date(ts);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** The health events table: when, which device, what kind, whether it was ok and what failed. */
+function renderHealthEvents(events: HealthEventRecord[]): string {
+  if (events.length === 0) {
+    return `<section class="sheet health" data-health="1">
+<h2>最近健康事件</h2>
+<p class="muted">还没有收到健康事件。手机上报自查、被杀、开机和缺口后，这里按时间倒序列出最近 50 条。</p>
+</section>`;
+  }
+
+  const rows = events
+    .map((event) => {
+      const checks = event.checks;
+      const failing = checks === 'unknown' ? 'unknown' : Object.entries(checks).filter(([, passed]) => !passed).map(([name]) => name);
+      const failingText = failing === 'unknown' ? '读不出' : failing.length === 0 ? '—' : failing.join('、');
+      const failingAttr = failing === 'unknown' ? 'unknown' : failing.join(',');
+      return `<tr data-health-ts="${event.ts}" data-health-type="${escapeHtml(event.type)}" data-health-ok="${event.ok}" data-health-failing="${escapeHtml(failingAttr)}">
+<td>${localTime(event.ts)}</td>
+<td>${escapeHtml(event.deviceId)}</td>
+<td>${escapeHtml(event.type)}</td>
+<td>${event.ok ? 'ok' : '失败'}</td>
+<td>${escapeHtml(failingText)}</td>
+</tr>`;
+    })
+    .join('\n');
+
+  return `<section class="sheet health" data-health="1">
+<h2>最近健康事件</h2>
+<table>
+<thead><tr><th>时间</th><th>设备</th><th>类型</th><th>ok</th><th>异常项</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+<p class="muted">最近 50 条手机上报（自查 selfcheck、被杀 killed、开机 booted、缺口 gap）。异常项 = checks 里为 false 的项。</p>
+</section>`;
+}
 
 function renderDayRow(day: DayAdminSummary & { bytes: number | undefined }): string {
   const name = escapeHtml(day.day);
@@ -204,6 +256,7 @@ ${rows}
 <p class="muted">收到 = 这一天索引里的分段总数；已转写 / 失败 / 已清理 = 分段当前状态（已清理 = 原音被保留策略删除，转写还在）；卡片来自当天复盘，还没有复盘时是 0；反馈来自手机对卡片表的反馈。删除某天需要先在输入框里敲一遍当天日期。</p>`;
 
   const retention = input.retention === undefined ? '' : renderRetention(input.retention);
+  const health = renderHealthEvents(input.healthEvents ?? []);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -218,6 +271,7 @@ ${rows}
 <main>
 ${retention}
 ${body}
+${health}
 </main>
 <script>${SCRIPT}</script>
 </body>
