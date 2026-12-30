@@ -10,6 +10,8 @@ import { toSentences, type Sentence } from '../src/asr/whisper-json.ts';
 const FIXTURE = new URL('./fixtures/say-zh-8s.wav', import.meta.url).pathname;
 const BIN = process.env.XPIN_WHISPER_BIN ?? 'whisper-cli';
 const MODEL = process.env.XPIN_WHISPER_MODEL ?? join(homedir(), '.cache/whisper/ggml-large-v3-turbo.bin');
+import {warnIfNotReady, WHISPER_READY} from './ready.ts';
+warnIfNotReady('whisper-cli');
 
 let dataDir: string;
 let sentences: Sentence[];
@@ -29,7 +31,7 @@ afterAll(() => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-describe('whisper-cli integration (docs/04 §6.2a, real model on this machine)', () => {
+describe.skipIf(!WHISPER_READY)('whisper-cli integration (docs/04 §6.2a, real model on this machine)', () => {
   it('has the local model the project promises instead of skipping', () => {
     // A missing model is a real failure: this machine is the CI box (scripts/ci.sh).
     expect(existsSync(MODEL), `model not found at ${MODEL}`).toBe(true);

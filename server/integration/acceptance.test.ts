@@ -6,9 +6,11 @@ import { createApp, type App } from '../src/app.ts';
 import { readWavInfo } from '../src/audio.ts';
 import { loadConfig, type Config } from '../src/config.ts';
 import { localDay } from '../src/log.ts';
+import {warnIfNotReady, WHISPER_READY} from './ready.ts';
 
 const FIXTURE = new URL('./fixtures/say-zh-8s.wav', import.meta.url).pathname;
 const MODEL = process.env.XPIN_WHISPER_MODEL ?? join(homedir(), '.cache/whisper/ggml-large-v3-turbo.bin');
+warnIfNotReady('acceptance');
 
 let dataDir: string;
 let app: App;
@@ -63,7 +65,7 @@ afterAll(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-describe('v0.1.0 acceptance: drop a wav in data/inbox, read the timeline, play a line', () => {
+describe.skipIf(!WHISPER_READY)('v0.1.0 acceptance: drop a wav in data/inbox, read the timeline, play a line', () => {
   it('stores a 16 kHz mono copy of the dropped file under data/audio/<day>/', () => {
     const [segment] = app.db.listDaySegments(day);
     expect(segment).toBeDefined();

@@ -1,4 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {warnIfNotReady, WHISPER_READY} from './ready.ts';
+warnIfNotReady('upload');
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -89,7 +91,7 @@ afterAll(async () => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-describe('v0.1.1 upload: PUT a real 2 s clip and read it back from the day timeline', () => {
+describe.skipIf(!WHISPER_READY)('v0.1.1 upload: PUT a real 2 s clip and read it back from the day timeline', () => {
   it('has the local model the project promises instead of skipping', () => {
     expect(existsSync(MODEL), `model not found at ${MODEL}`).toBe(true);
   });

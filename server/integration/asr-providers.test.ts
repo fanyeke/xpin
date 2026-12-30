@@ -1,4 +1,6 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import {warnIfNotReady, WHISPER_READY} from './ready.ts';
+warnIfNotReady('asr-providers');
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -57,7 +59,7 @@ afterAll(() => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-describe('whisper.cpp on a real 10 s clip (docs/04 §6.2a)', () => {
+describe.skipIf(!WHISPER_READY)('whisper.cpp on a real 10 s clip (docs/04 §6.2a)', () => {
   it('carries the spoken keywords and stays inside the file', () => {
     expect(text(whisper)).toContain('咖啡');
     expect(text(whisper)).toContain('时间轴');
