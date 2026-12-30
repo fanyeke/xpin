@@ -126,3 +126,54 @@ bash scripts/ci.sh
 
 模拟器（`xpin-api36`）里的截图与设计稿并排对比见 issue #29 的报告；`design/` 只读，
 设计稿截图用 `node ~/.config/alma/skills/ui-craft/scripts/shoot.mjs` 对着本地 http.server 拍。
+
+## 8. Phase B：余下页面与布局规则
+
+写于 2026-12-30，issue #29 Phase B（修模拟器暴露的问题 + 信息流、保活引导、设置、权限四屏，
+三主题各截一轮）。组件库没加新概念，下列规则是从实测的四个 bug 里落下来的写法约定。
+
+### 8.1 屏幕级布局（`Screen` / `Sheet`）
+
+- **没有纸面的屏，内容层必须四边贴满**：`screen-overlay` 是 `absoluteFill` + `pointerEvents="box-none"`。
+  只写 `bottom` 不给 `top` 时高度是内容高度，里面 `flex: 1` 的 `Deck` 拿到 0 高，`absolute + top/bottom`
+  的卡片会被算成负高，整叠塌成几条边（Phase B 的 P0）。`box-none` 是为了别吃掉画上标题和分段控件的触摸。
+- **纸面里的滚动区要 `flex: 1`**（`screen-scroll`）：纸面是 `absolute + top/bottom`，高度定死，
+  滚动区不抢剩余高度就会按内容长出去，后面的行被裁掉且滚不动。
+- **底部固定条要在滚动内容里留出来**：内容区 `paddingBottom = insets.bottom + 控件高 + 间距`，
+  直接用 `CONTROL_ROW_HEIGHT` 这类常量算，别写死 116 这种数（改按钮高度会再压回去）。
+- **画上只有一个标题和一张车票**；指标条、设备状态（已上传 / 电量）都在纸面里。
+  顺序按设计稿 #p1：标题 → 扇形预览 → 指标条 → 按钮（`InboxEntry` 的 `metrics` 槽就是给这个顺序留的）。
+
+### 8.2 行向容器里的 flex
+
+- **行向容器里的正文不能用 `flex: 1`**：flex-grow 子节点会把整行顶成可用宽度，父级再写
+  `alignSelf: / alignItems: 'flex-start'` 也收不回来。车票卡就是这么被拉满整行的，改成
+  `flexShrink: 1` 之后按内容收窄到 223×63（设计稿 215×64）。要“随内容宽度”的块（车票、Chip）照此办理。
+- 需要撑满的才用 `flex: 1`，并确认父级有一条定值的高度（`CardShell.fill`、`Deck` 的顶层卡）。
+
+### 8.3 工作线程
+
+- **别把 `ref.current` 传进 worklet**：reanimated 会序列化 worklet 捕获的对象，之后每次渲染改它的
+  `.current` 都会刷一条 `[Worklets] Tried to modify key current`，开发包上还弹 LogBox 提示条盖住界面。
+  工作线程要读的量走 `useSharedValue`（`Deck` 的 `widthSV` / `reducedSV`），JS 线程自己用的回调
+  放在不会被 worklet 捕获的 ref 里，落地回调写成定值的 `useCallback`。
+- 手势照旧：TRACK 段 1:1 跟手，RELEASE 段交给弹簧 / 飞出，随时可打断。
+
+### 8.4 颜色与控件
+
+- **画上的字用 `onCover` / `shared.coverText`，纸上的字用 `ink` / `muted`**，不能混。收件箱滑动区的
+  提示字原来是画上的近白色，落在纸面上等于看不见，改成 `muted`。
+- **分组用留白 + 一档色阶（`paper2` 块），不叠描边框卡片**（设置、权限、保活引导三屏都按这个来）；
+  行之间用 1px `line` 发丝分隔，需要边缘的只有输入框。
+- 开关统一用主题色 `Switch`（`trackColor` 用 `line` / `accent`，`thumbColor` 用 `card`），
+  品牌选择器与主题选择器都用 `Chip`，不再各写一套 pill。
+- 保活引导页按设计稿 #p6：步骤是一组行——序号 / 勾选圆片 + 衬线步骤名 + 等宽路径 + 玻璃
+  「去设置」与「标记已做」；品牌选择器是 Chip 组。
+- 配对页的二维码是占位（真码在电脑屏幕上），用 21×21 的固定模块网格（三个定位点 + 时序行 +
+  固定种子的数据区），每次渲染一模一样。
+
+### 8.5 主题
+
+- `RecorderApp` 用 `ThemeProvider` 把当前主题包发给所有屏，并把 `coverUri` 交给设置、权限、
+  保活引导三屏，换主题时封面与纸色一起换（之前这三屏固定读 `recorder/theme` 的星夜列车色值）。
+- `recorder/theme.ts` 只剩老测试与旧组件在用，新代码一律 `useTheme()`。
