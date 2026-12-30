@@ -55,6 +55,34 @@ describe('Screen · 四层结构', () => {
     expect(screen.getByText('压在封面上')).toBeOnTheScreen();
   });
 
+  test('没有纸面的屏，内容区撑满整屏，flex:1 的子节点才有高度', async () => {
+    await render(
+      <Screen fade="top">
+        <Text>压在封面上</Text>
+      </Screen>,
+    );
+
+    // 收件箱的卡片堆叠靠 `flex: 1` 撑开；内容区只有 bottom 没有 top 时高度是内容高度，
+    // 里面的 absolute + top/bottom 卡片会被算成 0 高，整叠塌成几条边。
+    const style = styleOf('screen-overlay');
+    expect(style.position).toBe('absolute');
+    expect(style.top).toBe(0);
+    expect(style.left).toBe(0);
+    expect(style.right).toBe(0);
+    expect(style.bottom).toBe(0);
+  });
+
+  test('内容层不吃掉画上控件的触摸（分段控件在它下面一层）', async () => {
+    const onPress = jest.fn();
+    await render(
+      <Screen fade="top" header={<Text onPress={onPress}>卡片</Text>}>
+        <Text>压在封面上</Text>
+      </Screen>,
+    );
+
+    expect(screen.getByTestId('screen-overlay').props.pointerEvents).toBe('box-none');
+  });
+
   test('底部操作条和返回按钮都由 Screen 摆在安全区里', async () => {
     const onBack = jest.fn();
     await render(

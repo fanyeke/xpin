@@ -166,7 +166,9 @@ export function Screen({
           {body}
         </Sheet>
       ) : (
-        <View style={[styles.overlay, contentStyle]}>{children}</View>
+        <View testID="screen-overlay" pointerEvents="box-none" style={[styles.overlay, contentStyle]}>
+          {children}
+        </View>
       )}
 
       {bottomBar !== undefined ? (
@@ -202,9 +204,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: shared.glassLine,
   },
+  // No paper: the content layer fills the whole screen and the screen's own padding keeps it clear
+  // of the header and the bottom bar. Anything less than a definite height collapses `flex: 1`
+  // children, which is what flattened the card stack. `box-none` so the header stays tappable.
   overlay: {
     ...absoluteFill,
-    top: undefined,
   },
   fillContent: {
     flex: 1,

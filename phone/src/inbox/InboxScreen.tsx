@@ -388,7 +388,9 @@ function InboxView({
         styles.body,
         {
           paddingTop: insets.top + 148,
-          paddingBottom: insets.bottom + (deckMode ? 196 : 110),
+          // The deck runs down to the top of the swipe row (design: `.deck-wrap` 从 190 到 120，
+          // 盖住整块画，卡片下沿 44 的堆叠边正好落在按钮上方)。
+          paddingBottom: insets.bottom + (deckMode ? 124 : 110),
         },
       ]}>
       {error !== null ? (
