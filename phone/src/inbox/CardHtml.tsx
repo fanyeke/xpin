@@ -5,11 +5,23 @@ import {cardDocumentHtml} from './cardDocument';
 import type {Card} from './types';
 import type {ThemeManifest} from './themeVars';
 
-/** Reports the rendered height so the card can size itself instead of scrolling inside the deck. */
+/**
+ * Reports the rendered height so the card can size itself instead of scrolling inside the deck.
+ *
+ * Only the `.card` element is measured: `documentElement.scrollHeight` is the viewport height
+ * whenever the content is shorter than the WebView, so the card reported its own height back to
+ * itself and every list card grew to a full screen (issue #27 N3). A `ResizeObserver` on the same
+ * element re-reports when fonts or images change the content height.
+ */
 const HEIGHT_SCRIPT =
-  '(function(){var d=document.documentElement,b=document.body;' +
-  'var h=Math.ceil(Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0));' +
-  'if(window.ReactNativeWebView){window.ReactNativeWebView.postMessage(String(h));}})();true;';
+  '(function(){' +
+  'var card=document.querySelector(".card");' +
+  'function report(){if(!card||!window.ReactNativeWebView)return;' +
+  'var h=Math.ceil(card.getBoundingClientRect().height);' +
+  'if(h>0)window.ReactNativeWebView.postMessage(String(h));}' +
+  'if(window.ResizeObserver&&card){new ResizeObserver(report).observe(card);}' +
+  'document.addEventListener("DOMContentLoaded",report);' +
+  'report();})();true;';
 
 const MIN_HEIGHT = 60;
 
