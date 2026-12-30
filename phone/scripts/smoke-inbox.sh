@@ -41,6 +41,7 @@ DECK_SHOT="/tmp/xpin-inbox-deck.png"
 DECK_FIXED_SHOT="/tmp/xpin-inbox-deck-fixed.png"
 LIST_SHOT="/tmp/xpin-inbox-list.png"
 THEME_SHOT="/tmp/xpin-inbox-theme.png"
+THEME_BEFORE_SHOT="/tmp/xpin-inbox-theme-before.png"
 SERVER_URL="http://10.0.2.2:${PORT}"
 APK=""
 fail=0
@@ -542,6 +543,15 @@ echo "screenshot=$LIST_SHOT"
 
 ensure_device
 log "10/10 theme switch: cover art and card variables follow"
+# Both screenshots have to be taken in the same card state, otherwise the md5 differs even
+# without a theme switch: go into the inbox first with the old theme, then walk the same path
+# again after picking the new one.
+ui_tap 返回
+sleep 2
+ui_tap 打开收件箱
+sleep 3
+adb exec-out screencap -p > "$THEME_BEFORE_SHOT"
+echo "screenshot=$THEME_BEFORE_SHOT"
 ui_tap 返回
 sleep 2
 ui_tap 设置
@@ -556,10 +566,10 @@ ui_tap 打开收件箱
 sleep 3
 adb exec-out screencap -p > "$THEME_SHOT"
 echo "screenshot=$THEME_SHOT"
-if [ "$(md5 -q "$DECK_SHOT")" != "$(md5 -q "$THEME_SHOT")" ]; then
-  ok "切主题后收件箱截图与切换前不同（md5 $(md5 -q "$DECK_SHOT" | cut -c1-8) → $(md5 -q "$THEME_SHOT" | cut -c1-8)）"
+if [ "$(md5 -q "$THEME_BEFORE_SHOT")" != "$(md5 -q "$THEME_SHOT")" ]; then
+  ok "同一状态下切主题后的收件箱截图不同（md5 $(md5 -q "$THEME_BEFORE_SHOT" | cut -c1-8) → $(md5 -q "$THEME_SHOT" | cut -c1-8)）"
 else
-  bad "切主题后截图没有变化"
+  bad "同一状态下切主题后截图没有变化"
 fi
 before=$(feedback_count)
 adb logcat -c

@@ -146,6 +146,43 @@ describe('手机侧卡片 HTML 白名单', () => {
     expect(result.html).toBe('<div class="moodring">x</div>');
   });
 
+  test('拆开再拼回的 script 标签不会变成可执行标签', () => {
+    const result = sanitizeCardHtml({html: '<scr<script>alert(1)</script>ipt>tail'});
+
+    expect(result.html).not.toMatch(/<[^>]*script/i);
+    expect(result.html).not.toContain('<script');
+    expect(result.removed).toContain('script');
+    // 拼回来的 <script> 被当成没闭合的 script，后面一整段按既有规则吞掉，不留代码
+    expect(result.html).toBe('');
+  });
+
+  test('属性值里的换行与换行分隔的属性都不会溜出 on* 属性', () => {
+    const result = sanitizeCardHtml({
+      html: '<p class="ctx\nonclick=alert(1)">a</p><p\nonclick="steal()">b</p>',
+    });
+
+    expect(result.html).toBe('<p class="ctx">a</p><p>b</p>');
+    expect(result.html).not.toMatch(/on[a-z]+\s*=/i);
+  });
+
+  test('斜杠自闭合的 svg 事件标签连 tag 一起删掉', () => {
+    const result = sanitizeCardHtml({html: '<p>前</p><svg/onload=alert(1)>'});
+
+    expect(result.html).toBe('<p>前</p>');
+    expect(result.html).not.toContain('onload');
+    expect(result.html).not.toContain('<svg');
+    expect(result.removed).toContain('svg');
+  });
+
+  test('img 的 onerror 不写进输出，img 标签本身也去掉', () => {
+    const result = sanitizeCardHtml({html: '<p>图</p><img onerror=alert(1) src="http://evil.test/x.png">'});
+
+    expect(result.html).toBe('<p>图</p>');
+    expect(result.html).not.toContain('onerror');
+    expect(result.html).not.toContain('img');
+    expect(result.removed).toContain('img');
+  });
+
   test('输出里没有任何可执行属性（兜底自检）', () => {
     const nasty =
       '<p ONMOUSEOVER="a()" style="height:10%" class="ctx">x</p>' +

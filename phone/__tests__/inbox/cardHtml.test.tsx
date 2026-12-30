@@ -204,6 +204,25 @@ describe('CardHtml 组件', () => {
     expect(webview.props.originWhitelist).toEqual(['about:blank']);
   });
 
+  test('WebView 的安全开关逐个锁住：不读写文件、不加载混合内容、只放 about:blank', async () => {
+    await render(<CardHtml card={card} theme={hoshizora} testID="html-c1" />);
+
+    const webview = screen.getByTestId('html-c1');
+    // 高度上报脚本要跑，所以 JS 开着；卡片文档本身不带脚本（见上一条）。
+    expect(webview.props.javaScriptEnabled).toBe(true);
+    expect(webview.props.domStorageEnabled).toBe(false);
+    expect(webview.props.allowFileAccess).toBe(false);
+    expect(webview.props.allowFileAccessFromFileURLs).toBe(false);
+    expect(webview.props.allowUniversalAccessFromFileURLs).toBe(false);
+    expect(webview.props.mixedContentMode).toBe('never');
+
+    const allow = webview.props.onShouldStartLoadWithRequest as (request: {url: string}) => boolean;
+    expect(allow({url: 'about:blank'})).toBe(true);
+    expect(allow({url: 'https://evil.test/'})).toBe(false);
+    expect(allow({url: 'file:///data/data/com.xpin/cache/x'})).toBe(false);
+    expect(allow({url: 'javascript:alert(1)'})).toBe(false);
+  });
+
   test('换主题重渲染后 WebView 的 html 变化', async () => {
     const {rerender} = await render(<CardHtml card={card} theme={hoshizora} testID="html-c1" />);
     const before = screen.getByTestId('html-c1').props.source.html as string;
