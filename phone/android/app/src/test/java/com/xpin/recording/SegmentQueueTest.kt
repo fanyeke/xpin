@@ -219,4 +219,17 @@ class SegmentQueueTest {
     assertEquals(500L, queue.get("dev-1-1-2")!!.nextAttemptAtMs)
     assertEquals(2, queue.due(1_000L).size)
   }
+
+  @Test
+  fun `doneCount counts only the rows the computer confirmed`() {
+    queue.enqueue(entry("dev-1-1-1"))
+    queue.enqueue(entry("dev-1-1-2"))
+    queue.enqueue(entry("dev-1-1-3"))
+    queue.markDone("dev-1-1-1", 5_000L)
+    queue.markUploading("dev-1-1-2")
+    queue.markFailed("dev-1-1-3", "boom")
+
+    assertEquals(1, queue.doneCount())
+    assertEquals(2, queue.pendingCount())
+  }
 }

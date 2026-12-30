@@ -99,6 +99,9 @@ class SegmentQueue(private val db: SqlDatabase) {
 
   fun pendingCount(): Int = count("WHERE status <> ?", listOf(QueueStatus.DONE.wire))
 
+  /** Rows the computer confirmed: what the home screen's "已上传 N 段" shows. */
+  fun doneCount(): Int = count("WHERE status = ?", listOf(QueueStatus.DONE.wire))
+
   /** Earliest `next_attempt_at_ms` among pending rows, or null when no row is waiting. */
   fun nextPendingAtMs(): Long? =
     db.query(

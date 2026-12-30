@@ -225,6 +225,27 @@ class QueueUploaderTest {
   }
 
   @Test
+  fun `a delivered segment loses its meta sidecar so the home screen can count it`() {
+    addSegment("dev-1-1")
+    val store = SegmentStore(File(temp.root, "segments"))
+    store.wavFile("dev-1-1").writeBytes(ByteArray(64) { 1 })
+    store.metaFile("dev-1-1").writeText("segmentId=dev-1-1\n")
+    server.enqueue(MockResponse().setResponseCode(200))
+    val worker = QueueUploader(
+      queue,
+      SegmentUploader({ baseUrl }, { token }, shanghai),
+      clock,
+      store = store,
+    )
+
+    assertEquals(1, worker.processDue())
+
+    assertFalse("the sidecar is only a pending marker", store.metaFile("dev-1-1").exists())
+    assertEquals(1, queue.doneCount())
+    assertEquals(0, queue.pendingCount())
+  }
+
+  @Test
   fun `without a server address no row is written and nothing is attempted`() {
     addSegment("dev-1-1")
     val counting = CountingSqlDatabase(JdbcSqlDatabase.open(File(temp.root, "queue.db")))

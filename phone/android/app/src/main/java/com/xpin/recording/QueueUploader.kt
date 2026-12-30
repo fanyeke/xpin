@@ -18,6 +18,8 @@ class QueueUploader(
   private val uploader: SegmentUploader,
   private val clock: Clock,
   private val onUnauthorized: () -> Unit = {},
+  /** Where the `.meta` sidecars live; a delivered segment loses its sidecar. */
+  private val store: SegmentStore? = null,
 ) {
   /** True after the computer rejected the token; the caller must re-pair before uploading. */
   var unauthorized: Boolean = false
@@ -67,6 +69,9 @@ class QueueUploader(
     return when (uploader.upload(file, entry.toUploadMeta())) {
       UploadOutcome.SUCCESS -> {
         queue.markDone(entry.segmentId, clock.nowMs())
+        // The sidecar only marks a segment as still to upload: once the computer has it, the
+        // queue row is the record and the sidecar goes (issue #11 K8).
+        store?.markUploaded(entry.segmentId)
         Step.DELIVERED
       }
       UploadOutcome.NOT_CONFIGURED -> {

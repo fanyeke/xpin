@@ -145,10 +145,16 @@ class RecorderService : Service() {
     )
     queueDb = AndroidSqlDatabase(File(filesDir, QUEUE_DB))
     queue = SegmentQueue(queueDb)
-    queueUploader = QueueUploader(queue, uploader, SystemWallClock) {
-      Log.w(TAG, "upload rejected the token: the phone needs to be paired again")
-      mainHandler.post { refreshForegroundUi() }
-    }
+    queueUploader = QueueUploader(
+      queue = queue,
+      uploader = uploader,
+      clock = SystemWallClock,
+      onUnauthorized = {
+        Log.w(TAG, "upload rejected the token: the phone needs to be paired again")
+        mainHandler.post { refreshForegroundUi() }
+      },
+      store = store,
+    )
     statusClient = StatusClient({ settings.serverUrl() }, { settings.token() }, client)
     reconciler = Reconciler(queue, SystemWallClock, log = { message -> Log.d(TAG, message) })
     uploadLoop = UploadLoop(
@@ -594,21 +600,15 @@ class RecorderService : Service() {
     }
   }
 
-  private fun currentStatus(): RecorderStatus {
-    val current = engine
-    val now = System.currentTimeMillis()
-    val openMs = current?.currentSegmentDurationMs() ?: 0L
-    return RecorderStatus(
-      state = current?.state ?: RecorderState.IDLE,
-      pauseReason = current?.pauseReason,
-      todayRecordedMs = stats.todayRecordedMs(now) + openMs,
-      pendingUploads = queue.pendingCount(),
-      uploadedCount = store.uploadedCount(),
-      needsPairing = (settings.serverUrl().isNotBlank() && !settings.isPaired()) ||
-        queueUploader.unauthorized,
-      recentGaps = gapLog.recent(5),
-    )
-  }
+  private fun currentStatus(): RecorderStatus = StatusSnapshot.build(
+    engine = engine,
+    stats = stats,
+    queue = queue,
+    settings = settings,
+    gapLog = gapLog,
+    unauthorized = queueUploader.unauthorized,
+    nowMs = System.currentTimeMillis(),
+  )
 
   private fun refreshForegroundUi() {
     if (!isForeground) return
