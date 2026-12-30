@@ -9,18 +9,18 @@ RN 源码在 `phone/src/inbox/`，纯逻辑与界面分开，界面不自己算�
 | 文件 | 职责 |
 | --- | --- |
 | `types.ts` | 领域类型 `Card` / `Evidence` / `CardTemplate` / `FeedbackValue` / `SwipeDirection`（与 docs/04 §3 一致） |
-| `api.ts` | 收件箱 HTTP 客户端：`fetchInbox`、`sendFeedback`、`generate`（同步 200 与 202 + 轮询都支持）、`fetchThemes`、`coverUrl`，以及 `dayKey` / `yesterdayKey` / `deliveredAt` |
-| `inboxReducer.ts` | 纯 reducer：加载、滑动、撤销、撤销窗口过期、翻完、列表筛选；派生函数 `deckCards` / `feedCards` / `effectiveFeedback` / `isFinished` / `remainingCount` |
-| `swipe.ts` | 滑动阈值判定 `swipeDecision(dx, vx)`（120 px 或 0.5 px/ms） |
+| `api.ts` | 收件箱 HTTP 客户端：`fetchInbox`、`sendFeedback`、`generate`（同步 200 与 202 + 轮询都支持）、`fetchThemes`、`coverUrl`，以及 `dayKey` / `yesterdayKey` / `deliveredAt`；单次请求带 15 秒超时（`generate` 的 POST 用整段生成预算），卡片声明的 `classes` 跟着卡片走 |
+| `inboxReducer.ts` | 纯 reducer：加载、滑动（`swipe`）、列表里改反馈（`decide`）、按卡片撤销（`undo` 带 `cardId`）、失败回滚（`swipe/failed`）、撤销窗口过期、翻完、列表筛选；派生函数 `deckCards` / `feedCards` / `effectiveFeedback` / `isFinished` / `remainingCount` |
+| `swipe.ts` | 滑动阈值判定 `swipeDecision(dx, vx, dy)`（120 px 或 0.5 px/ms；纵向超过 80 px 一律回弹） |
 | `sanitize.ts` | 手机侧 HTML 白名单（第二层校验，规则对齐电脑端） |
 | `oklch.ts` | `oklch()` → sRGB（`#rrggbb` / `rgba()`），读不懂返回 `null` |
 | `themeVars.ts` | 主题包清单 → CSS 变量与 RN 调色板 |
 | `cardHtml.ts` | 把白名单后的正文装进带变量的完整 HTML 文档 |
-| `format.ts` | 外壳文案：模板中文名、模板强调色、右上角时间、证据时长与 `片段 id · 0:0` |
+| `format.ts` | 外壳文案：模板中文名、模板强调色、右上角时间、证据时长与 `片段 id · 0:0`（片段 id 只留前 8 位加省略号） |
 | `player.ts` | `AudioPlayer` 接缝（原生播放 / 测试假播放器） |
 | `CardHtml.tsx` | `react-native-webview` 渲染卡片文档，按内容高度自撑，禁止跳转与滚动 |
 | `CardShell.tsx` | 原生卡片外壳：模板标记、时间、正文、底部「听原音」+ 证据 + 三个反馈 |
-| `Deck.tsx` | 卡片堆叠：顶层完整、后两张露边微旋压暗、拖拽跟手、飞出或回弹 |
+| `Deck.tsx` | 卡片堆叠：顶层完整（`CardShell` 带 `fill` 撑满容器，正文按 WebView 实测高度撑开）、后两张露边微旋压暗、显式 responder 拖拽跟手、飞出期间锁住 responder、飞出结束后才派发 `onSwipe`，否则回弹 |
 | `FeedList.tsx` | 信息流：全部卡片纵向，已反馈标灰并写「已记下 · 没用/有用/不再推」 |
 | `InboxScreen.tsx` | 收件箱页：分段控件「卡片 / 列表」、撤销条、翻完与空态、反馈与播放接线 |
 | `InboxEntry.tsx` | 首页「今早的收件箱」入口：三张扇形预览、张数 + 送到时间、打开 / 生成 |
@@ -30,7 +30,7 @@ RN 源码在 `phone/src/inbox/`，纯逻辑与界面分开，界面不自己算�
 | 文件 | 职责 |
 | --- | --- |
 | `AudioRange.kt` | 证据窗口 → `Range: bytes=start-end`（16 kHz 单声道 PCM16，44 字节头，1 ms = 32 字节） |
-| `AudioSliceClient.kt` | 用 OkHttp 下载 `GET /v1/audio/{segmentId}` 的指定字节段（带 Bearer token）到本地文件 |
+| `AudioSliceClient.kt` | 用 OkHttp 下载 `GET /v1/audio/{segmentId}` 的指定字节段（带 Bearer token）；响应体不是 `RIFF` 开头时用 `WavWriter` 补 44 字节 RIFF/WAVE 头（16 kHz 单声道 PCM16，data 长度 = 切片字节数），整文件就原样落盘；空响应删文件报失败 |
 | `AudioPlayer.kt` | `MediaPlayer` 播放本地切片，向上报 `playing/stopped/error` |
 | `RecorderSettings.kt` | 新增 `theme()` / `setTheme()`（键 `theme`，默认空 = 用清单里的默认主题包） |
 | `XpinRecordingModule.kt` | 新增 `setTheme`、`playEvidence`、`stopAudio`，设置负载多一个 `theme`，事件 `XpinAudioState` |
@@ -40,10 +40,10 @@ RN 桥（`phone/src/recorder/`）：`spec/NativeXpinRecording.ts` 加 `setTheme`
 ## 2. 页面结构
 
 - **首页（`screens/HomeScreen.tsx`）**：状态车票卡 → **今早的收件箱**（`InboxEntry`）→ 提示与缺口 → 控制按钮 → 权限 / 设置。封面换成当前主题包的 `cover.webp`（`Screen` 的 `coverUri`），纸面仍然从底部翻上来（`radii.sheet` 28）。
-- **首页入口的三种状态**：有卡片 → 「昨天 N 张 · H:MM 送到」+ 三张扇形预览（只显示模板标记与标题，不渲染正文 HTML）+「打开收件箱」；没有卡片 →「还没生成」+「生成昨天的卡片」；生成中 → 显示电脑端报的阶段文字（缺省「正在生成…」）。401 → 回到首页并提示「电脑端拒绝了 token，需要重新配对」。
-- **收件箱页（`InboxScreen`）**：封面（同一张 cover + 遮罩）上是「收件箱」与「昨天 N 张，还剩 M 张」，下面是分段控件「卡片 / 列表」。卡片模式：堆叠 + 底部「没用 / 左滑没用，右滑有用 / 有用」；翻完显示「都看完了」。列表模式：右上「全部 / 已反馈」筛选，卡片纵向排开，已反馈的整块 `opacity 0.55` 并写「已记下 · …」。
+- **首页入口的三种状态**：有卡片 → 「昨天的复盘 · N 张 · H:MM 送到」（标题仍是「今早的收件箱」）+ 三张扇形预览（不渲染正文 HTML；只有最前一张写标题，后两张只露标记行，露出的边高 26 px 不压字）+「打开收件箱」；没有卡片 →「还没生成」+「生成昨天的卡片」；生成中 → 显示电脑端报的阶段文字（缺省「正在生成…」）。401 → 回到首页并提示「电脑端拒绝了 token，需要重新配对」。
+- **收件箱页（`InboxScreen`）**：顶部铺当前主题的 cover 图（`inbox-cover`）并压一层 ink 遮罩（`inbox-cover-mask`，opacity 0.28；没有主题包时两样都不画），上面是「收件箱」与「昨天 N 张，还剩 M 张」，下面是分段控件「卡片 / 列表」。卡片模式：堆叠 + 底部「没用 / 左滑没用，右滑有用 / 有用」；翻完显示「都看完了」。列表模式：右上「全部 / 已反馈」筛选，卡片纵向排开，已反馈的整块 `opacity 0.55` 并写「已记下 · …」。
 - **撤销**：滑出后底部出现「已记下 · 撤销」，5 秒后消失（`UNDO_WINDOW_MS`）；撤销发 `feedback: null` 并把卡片放回堆顶。
-- **反馈入口**：手势（左 = `not_useful`，右 = `useful`）、底部两个大按钮、卡片底部反馈行（有用 / 没用 / 不再推 → `dont_show_again`）。三者走同一个 `swipe` 动作，发送失败时回滚（`undo`）并提示。
+- **反馈入口**：手势（左 = `not_useful`，右 = `useful`）与底部两个大按钮走 `swipe` 动作（只作用于堆叠里的卡片）；卡片底部反馈行与列表里的三个链接走 `decide`（只写 `decisions`，卡片还在堆叠里就顺带移出并记下撤销）。发送失败时按卡片回滚到上一版反馈（`swipe/failed`，不依赖撤销窗口），仍可撤销的卡片才回到堆顶。
 - **设置页（`screens/SettingsScreen.tsx`）**：新增「主题」卡，列出 `{server}/themes/themes.json` 里的主题包，选中写本地（`bridge.setTheme`）；清单拉不到时说明原因，卡片用内置色值。
 
 ## 3. 卡片渲染器与白名单
@@ -94,12 +94,12 @@ WebView 侧再加一层：`originWhitelist={['about:blank']}`、`onShouldStartLo
 | --- | --- | --- |
 | 读昨天的卡片 | `GET {server}/v1/inbox/{day}` | `{day, cards}`；没有 `cards` 数组按读取失败处理（不当成空收件箱）；坏卡片（无 `id`）丢弃 |
 | 写反馈 | `POST {server}/v1/cards/{id}/feedback` | body `{feedback}`；值取 `useful` / `not_useful` / `dont_show_again` / `null`（撤销清反馈）；404 让调用方回滚 |
-| 生成卡片 | `POST {server}/v1/inbox/{day}/generate` | 200 直接带 `cards`；202 带 `runId` 时轮询 `GET /v1/runs/{id}`（1 秒一次，默认 120 秒超时），`status` 为 `ok/done/finished` 时取 `cards`，没有就再读一次收件箱；`running` 阶段文字来自 `stage`；`failed/error` 抛原因；409 当作已生成，直接读卡片 |
+| 生成卡片 | `POST {server}/v1/inbox/{day}/generate` | 200 直接带 `cards`；202 带 `runId` 时轮询 `GET /v1/runs/{id}`（1 秒一次，默认 120 秒超时），`status` 为 `ok/done/finished` 时取 `cards`，没有就再读一次收件箱；`running` 阶段文字来自 `stage`；`failed/error` 抛原因；409（不论 `error` 写的是 `already_generated` 还是 `generating`）当作已生成，直接读卡片；202 既没有 `cards` 也没有 `runId` 时抛错（不静默读回空收件箱） |
 | 主题清单 | `GET {server}/themes/themes.json` | 缺 `paper`/`ink`/`accent`/`cover` 的条目丢弃；清单为空或读不出则抛错（设置页据此提示） |
 | 封面 | `GET {server}/themes/<cover>` | `coverUrl(theme)` 拼出地址，首页 `Screen` 的 `coverUri` 直接加载 |
 | 听原音 | `GET {server}/v1/audio/{segmentId}` + `Range: bytes=start-end` | 原生侧下载切片再播放；`start = 44 + offsetMs×32`，长度 `durationMs×32` |
 
-对接续约定：所有请求沿用 v0.1.2 的方式带 `Authorization: Bearer <token>`；**401 单独抛 `UnauthorizedError`**，界面提示「需要重新配对」并回到首页，不当成空数据；没填电脑地址时不发请求（`还没配置电脑地址`）。
+对接续约定：所有请求沿用 v0.1.2 的方式带 `Authorization: Bearer <token>`；**401 单独抛 `UnauthorizedError`**，界面提示「需要重新配对」并回到首页，不当成空数据；没填电脑地址时不发请求（`还没配置电脑地址`）；单次请求超过 15 秒（`timeoutMs`）中止并报「请求超时」，`generate` 的 POST 用整段生成预算。原生播原音收到 401 时，`createNativePlayer` 把 `E_UNAUTHORIZED` 换成 `UnauthorizedError`，和 HTTP 的 401 同一条路。
 
 电脑端（v0.1.4 分支）`POST /v1/cards/{id}/feedback` 只接受三个非空值，撤销用的 `null` 是与电脑端约定的新值；电脑端尚未接受时，撤销会得到 400 并显示提示，本地状态仍然回滚。
 
@@ -107,17 +107,17 @@ WebView 侧再加一层：`originWhitelist={['about:blank']}`、`onShouldStartLo
 
 `player.ts` 只描述「播哪一段」；真正的工作在 Kotlin：`AudioSliceClient` 带 `Range` 与 token 拉回字节段写进 `cacheDir/xpin-audio/<segmentId>.wav`，`AudioPlayer`（`MediaPlayer`）播放本地文件。`XpinRecordingModule.playEvidence` 完成后通过 `XpinAudioState` 事件报 `playing / stopped / error`。
 
-- 播放中卡片底部的按钮文字变「停止」，再点一次调 `stopAudio`。
-- 播完（`stopped`）或出错（`error`）时按钮自己回到「听原音」；出错同时在页面上提示。
+- 播放中卡片底部的按钮文字变「停止」，再点一次调 `stopAudio`；离开收件箱（unmount）时调 `player.stop()`，证据窗口不会接着外放。
+- 播完（`stopped`）或出错（`error`）时按钮自己回到「听原音」；出错同时在页面上提示（页面只有一处错误提示，不会重复挂 `inbox-error`）。
 - 选片字节数依赖「16 kHz 单声道 PCM16 + 44 字节头」这个分段格式（docs/04 §3）；换 Opus 后 `AudioRange` 需要同步改。
 
 ## 7. 方法与验证
 
 ```sh
-# RN 单测（162 个，jest + @testing-library/react-native）
+# RN 单测（213 个，jest + @testing-library/react-native）
 cd phone && npx jest --ci
 
-# Kotlin 单测（141 个，JVM，无设备）
+# Kotlin 单测（144 个，JVM，无设备）
 cd phone/android && ./gradlew testDebugUnitTest
 
 # 构建 debug APK
@@ -149,9 +149,9 @@ Kotlin 新增 14 个：`AudioRangeTest` 3、`AudioSliceClientTest` 7（Range 头
 bash phone/scripts/smoke-inbox.sh
 ```
 
-脚本做的事：起 `xpin-api36` AVD → 构建 debug APK → 起 `phone/scripts/mock-server.mjs`（监听 8790，收件箱契约在原有基础上扩展）与 Metro → 用 curl 核对 mock 契约（6 张卡片、主题清单、封面 200、音频切片 `Range` 返回 `206 64000`、生成返回 202）→ 装包授权 → 设置 → 配对页填地址与配对码 → 首页核对「打开收件箱」与「昨天 6 张」、mock 收到 `INBOX 200` 与当前主题封面 → 进收件箱核对「还剩 6 张」→ **真手势** `adb shell input swipe` 左滑一张，核对 mock 收到 `not_useful` → 点「撤销」核对 mock 收到 `null` 且回到「还剩 6 张」→ 点「有用」后切「列表」，核对「已记下 · 有用」→ 设置页选「深海车站」，回到首页核对 mock 拉了 `shinkai/cover.webp`、进收件箱截图与切换前 md5 不同 → 点「听原音」核对 mock 收到带 Range 的音频请求 → 打印反馈序列 → 结束前关掉 mock、Metro 并 `adb emu kill`。
+脚本做的事：起 `xpin-api36` AVD → 构建 release APK（bundle 烘进包）→ 起 `phone/scripts/mock-server.mjs`（挑空闲端口，收件箱契约在原有基础上扩展）→ 用 curl 核对 mock 契约（6 张卡片、主题清单、封面 200、音频切片 `Range` 返回 `206 64000`、生成返回 202）→ 装包授权 → 设置 → 配对页填地址与配对码 → 首页核对「打开收件箱」与「昨天的复盘 · 6 张」、mock 收到 `INBOX 200` 与当前主题封面 → 进收件箱核对「还剩 6 张」→ **卡片正文实证**：`uiautomator dump` 里 WebView 节点数 ≥ 1、WebView 有真实高度、截图裁到 WebView bounds 的墨迹占比 ≥ 0.005（截图 `/tmp/xpin-inbox-deck-fixed.png`）→ **真手势** `adb shell input swipe` 左滑一张，核对 mock 收到 `not_useful` → 点「撤销」核对 mock 收到 `DELETE` 且回到「还剩 6 张」→ 点「有用」后切「列表」，核对「已记下 · 有用」→ **同一卡片状态**下切主题前后各进一次收件箱截图，md5 必须不同 → 点「听原音」核对 mock 收到带 Range 的音频请求 → `logcat -s XpinAudio` 无 prepare/播放错误 → `adb root` 读出切片文件，头 4 字节是 `RIFF` 且长度 = 44 + mock 这一片给出的字节数 → 打印反馈序列 → 结束前关掉 mock、Metro 并 `adb emu kill`。
 
-截图：`/tmp/xpin-inbox-home.png`、`/tmp/xpin-inbox-deck.png`、`/tmp/xpin-inbox-list.png`、`/tmp/xpin-inbox-theme.png`。
+截图：`/tmp/xpin-inbox-home.png`、`/tmp/xpin-inbox-deck-fixed.png`、`/tmp/xpin-inbox-deck.png`、`/tmp/xpin-inbox-list.png`、`/tmp/xpin-inbox-theme-before.png`、`/tmp/xpin-inbox-theme.png`。
 
 mock 的环境变量：`XPIN_MOCK_PORT`、`XPIN_MOCK_DIR`、`XPIN_MOCK_TOKEN`、`XPIN_MOCK_PAIR_CODE`、`XPIN_MOCK_PERMISSIVE`（沿用），新增 `XPIN_MOCK_GENERATE_SYNC=1` 让 `/generate` 走同步 200 分支。测试口：`GET /__feedback` 读回反馈序列，`POST /_xpin/new-code` 换配对码。
 
