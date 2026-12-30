@@ -30,7 +30,23 @@ fi
 
 if [ -f phone/android/gradlew ] && [ "${SKIP_ANDROID:-0}" != "1" ]; then
   step "android: testDebugUnitTest"
-  (cd phone/android && ./gradlew --offline -q testDebugUnitTest 2>/dev/null || ./gradlew -q testDebugUnitTest) || fail=1
+  # 这台 Mac 没把 JDK 注册到 /Library/Java/JavaVirtualMachines，所以 java_home 找不到它；
+  # 依次退化到 Homebrew 的 openjdk@17。没有 JDK 或 SDK 时判失败，不静默跳过。
+  if [ -z "${JAVA_HOME:-}" ]; then
+    JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+    if [ -z "$JAVA_HOME" ] && [ -d /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ]; then
+      JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+    fi
+    export JAVA_HOME
+  fi
+  [ -n "${ANDROID_HOME:-}" ] || ANDROID_HOME="$HOME/Library/Android/sdk"
+  export ANDROID_HOME
+  if [ -z "${JAVA_HOME:-}" ] || [ ! -d "${ANDROID_HOME:-}" ]; then
+    echo "android: 缺少 JDK 17 或 Android SDK，安装步骤见 docs/dev/android-env.md"
+    fail=1
+  else
+    (cd phone/android && ./gradlew --offline -q testDebugUnitTest 2>/dev/null || ./gradlew -q testDebugUnitTest) || fail=1
+  fi
 elif [ "${SKIP_ANDROID:-0}" = "1" ]; then
   step "android: SKIP_ANDROID=1，跳过"
 fi
