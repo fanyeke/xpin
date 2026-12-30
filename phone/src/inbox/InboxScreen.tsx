@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useReducer, useState} from 'react';
-import {Pressable, StyleSheet, Text, View} from 'react-native';
+import {Image, Pressable, StyleSheet, Text, View} from 'react-native';
 import {Notice, PillButton} from '../recorder/components';
 import {colors, fonts, radii, spacing} from '../recorder/theme';
 import {UnauthorizedError, type InboxClient} from './api';
@@ -31,6 +31,9 @@ type Props = {
   onBack: () => void;
   onUnauthorized: () => void;
 };
+
+/** What a failed verdict has to undo: the card's earlier feedback, and whether it came from the deck. */
+type Rollback = {prevFeedback: FeedbackValue | null; requeue: boolean};
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -101,17 +104,33 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
     [player],
   );
 
+  // The native player lives on the module, so leaving this screen would otherwise keep the
+  // evidence window talking: stop it on the way out.
+  useEffect(
+    () => () => {
+      player.stop().catch(() => {});
+    },
+    [player],
+  );
+
   const cards = state.cards;
   const topCards = useMemo(() => deckCards(state), [state]);
   const entries = useMemo(() => feedCards(state, state.filter), [state]);
 
   const sendFeedback = useCallback(
-    async (cardId: string, value: FeedbackValue | null, rollback: boolean) => {
+    async (cardId: string, value: FeedbackValue | null, rollback?: Rollback) => {
       if (client === null) return;
       try {
         await client.sendFeedback(cardId, value);
       } catch (failure) {
-        if (rollback) dispatch({type: 'undo'});
+        if (rollback !== undefined) {
+          dispatch({
+            type: 'swipe/failed',
+            id: cardId,
+            prevFeedback: rollback.prevFeedback,
+            requeue: rollback.requeue,
+          });
+        }
         handleFailure(failure, '反馈没送到');
       }
     },
@@ -120,26 +139,31 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
 
   const swipe = useCallback(
     (card: Card, dir: SwipeDirection) => {
+      const prevFeedback = effectiveFeedback(state, card.id);
       dispatch({type: 'swipe', id: card.id, dir});
       setError(null);
-      sendFeedback(card.id, SWIPE_FEEDBACK[dir], true);
+      sendFeedback(card.id, SWIPE_FEEDBACK[dir], {prevFeedback, requeue: true});
     },
-    [sendFeedback],
+    [sendFeedback, state],
   );
 
   const handleFeedbackLink = useCallback(
     (card: Card, value: FeedbackValue) => {
-      if (effectiveFeedback(state, card.id) === value) return;
-      swipe(card, value === 'useful' ? 'right' : value === 'not_useful' ? 'left' : 'dont');
+      const previous = effectiveFeedback(state, card.id);
+      if (previous === value) return;
+      const inDeck = state.deck.includes(card.id);
+      dispatch({type: 'decide', id: card.id, feedback: value});
+      setError(null);
+      sendFeedback(card.id, value, {prevFeedback: previous, requeue: inDeck});
     },
-    [state, swipe],
+    [sendFeedback, state],
   );
 
   const handleUndo = useCallback(() => {
     if (state.undo === null) return;
     const {cardId} = state.undo;
-    dispatch({type: 'undo'});
-    sendFeedback(cardId, null, false);
+    dispatch({type: 'undo', cardId});
+    sendFeedback(cardId, null);
   }, [state.undo, sendFeedback]);
 
   const play = useCallback(
@@ -171,6 +195,10 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
   const total = cards.length;
   const remaining = remainingCount(state);
   const finished = isFinished(state);
+  // One notice for both kinds of failure: rendering the action error and the load error side by
+  // side used to put two nodes with the same testID in the tree.
+  const shownError = error ?? (state.phase === 'error' ? state.error ?? '收件箱读不出来' : null);
+  const coverUri = client !== null && theme !== null ? client.coverUrl(theme) : null;
   const sheetColor = palette?.paper ?? colors.paper;
   const ink = palette?.ink ?? colors.inkPrimary;
   const muted = palette?.muted ?? colors.inkMuted;
@@ -180,6 +208,17 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
   return (
     <View style={[styles.root, {backgroundColor: ink}]}>
       <View style={styles.cover}>
+        {coverUri !== null ? (
+          <Image
+            testID="inbox-cover"
+            source={{uri: coverUri}}
+            style={styles.coverImage}
+            resizeMode="cover"
+          />
+        ) : null}
+        {coverUri !== null ? (
+          <View testID="inbox-cover-mask" style={[styles.coverMask, {backgroundColor: ink}]} />
+        ) : null}
         <Text style={[styles.coverTitle, {color: palette?.onCover ?? colors.onCover}]}>收件箱</Text>
         <Text
           testID="inbox-subtitle"
@@ -209,14 +248,9 @@ export function InboxScreen({client, day, theme, player, onBack, onUnauthorized}
       </View>
 
       <View style={[styles.sheet, {backgroundColor: sheetColor}]}>
-        {error !== null ? (
+        {shownError !== null ? (
           <Notice>
-            <Text testID="inbox-error">{error}</Text>
-          </Notice>
-        ) : null}
-        {state.phase === 'error' ? (
-          <Notice>
-            <Text testID="inbox-error">{state.error ?? '收件箱读不出来'}</Text>
+            <Text testID="inbox-error">{shownError}</Text>
           </Notice>
         ) : null}
 
@@ -330,6 +364,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.lg,
     gap: spacing.xs,
+  },
+  coverImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  coverMask: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0.28,
   },
   coverTitle: {
     fontFamily: fonts.serif,

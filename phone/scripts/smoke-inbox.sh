@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Emulator smoke test for the v0.1.5 phone inbox. Not run by CI.
 #
-# Covers: yesterday's inbox on the home screen, six cards in the deck, a real left swipe writing
-# not_useful, undo clearing the feedback over DELETE, the list view greying answered cards, cover
-# art and card theme variables following a theme switch, and the evidence slice request.
+# Covers: yesterday's inbox on the home screen, six cards in the deck with the card body actually
+# drawn (WebView node + ink inside its bounds), a real left swipe writing not_useful, undo
+# clearing the feedback over DELETE, the list view greying answered cards, cover art and card
+# theme variables following a theme switch, and the evidence slice request.
 #
 # Environment overrides: XPIN_MOCK_PORT (8790), XPIN_MOCK_TOKEN (token the mock hands out),
 # XPIN_SMOKE_KEEP_EMULATOR (1 keeps the AVD).
@@ -37,8 +38,10 @@ METRO_LOG="/tmp/xpin-metro-inbox.log"
 UI_XML="/tmp/xpin-ui-inbox.xml"
 HOME_SHOT="/tmp/xpin-inbox-home.png"
 DECK_SHOT="/tmp/xpin-inbox-deck.png"
+DECK_FIXED_SHOT="/tmp/xpin-inbox-deck-fixed.png"
 LIST_SHOT="/tmp/xpin-inbox-list.png"
 THEME_SHOT="/tmp/xpin-inbox-theme.png"
+THEME_BEFORE_SHOT="/tmp/xpin-inbox-theme-before.png"
 SERVER_URL="http://10.0.2.2:${PORT}"
 APK=""
 fail=0
@@ -135,6 +138,155 @@ PY
 # that have to act inside a short window.
 ui_xml_has() {
   python3 -c 'import sys; sys.exit(0 if sys.argv[1] in open("/tmp/xpin-ui-inbox.xml", encoding="utf-8").read() else 1)' "$1"
+}
+
+# ui_webview_nodes: how many WebView nodes the dump on disk carries. The card body is the only
+# WebView on screen, so 0 of them means the Agent's text never reached the view.
+ui_webview_nodes() {
+  python3 - <<'PY'
+import re
+xml = open('/tmp/xpin-ui-inbox.xml', encoding='utf-8').read()
+nodes = re.findall(r'<node [^>]*>', xml)
+print(sum(1 for tag in nodes if 'class="android.webkit.WebView"' in tag))
+PY
+}
+
+# ui_webview_bounds: "x1 y1 x2 y2" of the first WebView node; fails when the dump has none.
+ui_webview_bounds() {
+  python3 - <<'PY'
+import re, sys
+xml = open('/tmp/xpin-ui-inbox.xml', encoding='utf-8').read()
+for tag in re.findall(r'<node [^>]*>', xml):
+    if 'class="android.webkit.WebView"' not in tag:
+        continue
+    match = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    if match is None:
+        continue
+    print(' '.join(match.groups()))
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# ink_ratio <png> <x1> <y1> <x2> <y2>: share of sampled pixels in that rectangle that are clearly
+# darker than the paper background, i.e. text the card actually drew.
+ink_ratio() {
+  python3 - "$@" <<'PY'
+import sys
+from PIL import Image
+path = sys.argv[1]
+left, top, right, bottom = map(int, sys.argv[2:6])
+crop = Image.open(path).convert('RGB').crop((left, top, right, bottom))
+pixels = crop.load()
+width, height = crop.size
+dark = total = 0
+for y in range(0, height, 2):
+    for x in range(0, width, 2):
+        r, g, b = pixels[x, y]
+        total += 1
+        if (r * 299 + g * 587 + b * 114) / 1000 < 150:
+            dark += 1
+print(round(dark / max(total, 1), 4))
+PY
+}
+
+# last_audio_slice: "<segmentId> <bytes>" of the last audio response the mock served, so the
+# slice file on the phone can be checked against what the computer actually sent.
+last_audio_slice() {
+  python3 - "$MOCK_LOG" <<'PY'
+import json, sys
+found = None
+for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    line = line.strip()
+    if not line.startswith('{'):
+        continue
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        continue
+    if str(entry.get('result', '')).startswith('AUDIO 20'):
+        found = entry
+if found is None:
+    sys.exit(1)
+print(found.get('segmentId', ''), found.get('bytes', 0))
+PY
+}
+
+# assert_audio_slice <segmentId> <served-bytes>: the file handed to MediaPlayer has to be a WAV.
+# The computer answers a Range request with bare PCM, so the phone writes the 44 byte RIFF header
+# itself; without it MediaPlayer refuses to prepare (logcat: `audio playback failed`). The release
+# package is not debuggable, so the private cache is read through the emulator's adb root.
+assert_audio_slice() {
+  local segment_id="$1" served="$2"
+  local name file size magic
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device
+  name=$(printf '%s' "$segment_id" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-64)
+  file="/data/data/com.xpin/cache/xpin-audio/${name}.wav"
+  size=$(adb shell "stat -c '%s' '$file' 2>/dev/null" | tr -d '\r')
+  if [ -z "$size" ]; then
+    bad "取不到切片文件 ${file}（adb root 读不到应用私有目录？）"
+    return
+  fi
+  magic=$(adb exec-out "cat '$file'" 2>/dev/null | head -c 4 | LC_ALL=C tr -d '\0')
+  if [ "$magic" = "RIFF" ]; then
+    ok "切片文件 ${name}.wav 以 RIFF 开头"
+  else
+    bad "切片文件 ${name}.wav 不是 RIFF 开头（前 4 字节 $(adb exec-out "cat '$file'" 2>/dev/null | head -c 4 | xxd -p)）"
+  fi
+  if [ "$size" = "$((44 + served))" ]; then
+    ok "切片长度 ${size} = 44 字节 RIFF 头 + 服务端给的 ${served} 字节 PCM"
+  else
+    bad "切片长度 ${size} ≠ 44 + ${served}（服务端这一片给了 ${served} 字节）"
+  fi
+}
+
+# assert_no_audio_error: MediaPlayer must prepare and play the slice; a prepare failure surfaces
+# as a warning on the XpinAudio tag.
+assert_no_audio_error() {
+  local hits
+  hits=$(adb logcat -d -s XpinAudio 2>/dev/null | grep -iE "failed|error|exception" || true)
+  if [ -z "$hits" ]; then
+    ok "logcat -s XpinAudio 没有 prepare/播放错误"
+  else
+    bad "XpinAudio 里有播放错误：$(printf '%s' "$hits" | tr '\n' ' ' | cut -c1-240)"
+  fi
+}
+
+# assert_card_body <label>: the top card must really draw its body (a WebView with a real height
+# whose rectangle carries ink). A card whose body collapsed to 0 has no node, no height and paper
+# where the text should be.
+assert_card_body() {
+  local label="$1"
+  if ! ui_dump; then
+    bad "$label: uiautomator dump 失败，读不到卡片正文"
+    return
+  fi
+  local nodes bounds height ink
+  nodes=$(ui_webview_nodes)
+  if [ "$nodes" -lt 1 ]; then
+    bad "$label: WebView 节点数 = ${nodes}（应为 ≥ 1），卡片正文没有渲染"
+    return
+  fi
+  ok "$label: WebView 节点数 = ${nodes}（≥ 1）"
+  if ! bounds=$(ui_webview_bounds); then
+    bad "$label: WebView 节点没有 bounds"
+    return
+  fi
+  adb exec-out screencap -p > "$DECK_FIXED_SHOT"
+  height=$(echo "$bounds" | awk '{print $4 - $2}')
+  if [ "$height" -ge 200 ]; then
+    ok "$label: 正文 WebView 高 ${height}px（撑开，不是 0 高）"
+  else
+    bad "$label: 正文 WebView 只有 ${height}px 高，正文被压没了"
+  fi
+  ink=$(ink_ratio "$DECK_FIXED_SHOT" $bounds)
+  if awk "BEGIN { exit !($ink >= 0.005) }"; then
+    ok "$label: 正文框里的墨迹占比 ${ink}（≥ 0.005），截图里能看到字"
+  else
+    bad "$label: 正文框里的墨迹占比只有 ${ink}，卡片正文一片空白"
+  fi
+  echo "screenshot=$DECK_FIXED_SHOT"
 }
 
 ui_tap_edittext() {
@@ -320,7 +472,7 @@ sleep 3
 
 log "6/10 home shows yesterday's inbox"
 ui_has_text "打开收件箱" && ok "首页出现“打开收件箱”" || bad "首页没有收件箱入口"
-ui_has_text "昨天 6 张" && ok "首页显示“昨天 6 张 … 送到”" || bad "首页没有显示昨天 6 张"
+ui_has_text "昨天的复盘 · 6 张" && ok "首页显示“昨天的复盘 · 6 张 · 送到时间”" || bad "首页没有显示昨天的复盘 6 张"
 if [ "$(grep -ac '"result":"INBOX 200"' "$MOCK_LOG" 2>/dev/null || true)" -gt "$inbox_before_app" ]; then
   ok "mock 收到 App 发来的 GET /v1/inbox/{day}"
 else
@@ -335,10 +487,11 @@ adb exec-out screencap -p > "$HOME_SHOT"
 echo "screenshot=$HOME_SHOT"
 
 ensure_device
-log "7/10 deck: six cards, left swipe, undo inside its five second window"
+log "7/10 deck: six cards, card body, left swipe, undo inside its five second window"
 ui_tap 打开收件箱
 sleep 3
 ui_has_text "还剩 6 张" && ok "堆叠显示还剩 6 张" || bad "收件箱页没有显示 6 张"
+assert_card_body "卡片模式"
 size=$(adb shell wm size | tr -d '\r' | sed -E 's/.* ([0-9]+)x([0-9]+).*/\1 \2/')
 width=$(echo "$size" | awk '{print $1}')
 height=$(echo "$size" | awk '{print $2}')
@@ -390,6 +543,15 @@ echo "screenshot=$LIST_SHOT"
 
 ensure_device
 log "10/10 theme switch: cover art and card variables follow"
+# Both screenshots have to be taken in the same card state, otherwise the md5 differs even
+# without a theme switch: go into the inbox first with the old theme, then walk the same path
+# again after picking the new one.
+ui_tap 返回
+sleep 2
+ui_tap 打开收件箱
+sleep 3
+adb exec-out screencap -p > "$THEME_BEFORE_SHOT"
+echo "screenshot=$THEME_BEFORE_SHOT"
 ui_tap 返回
 sleep 2
 ui_tap 设置
@@ -404,18 +566,25 @@ ui_tap 打开收件箱
 sleep 3
 adb exec-out screencap -p > "$THEME_SHOT"
 echo "screenshot=$THEME_SHOT"
-if [ "$(md5 -q "$DECK_SHOT")" != "$(md5 -q "$THEME_SHOT")" ]; then
-  ok "切主题后收件箱截图与切换前不同（md5 $(md5 -q "$DECK_SHOT" | cut -c1-8) → $(md5 -q "$THEME_SHOT" | cut -c1-8)）"
+if [ "$(md5 -q "$THEME_BEFORE_SHOT")" != "$(md5 -q "$THEME_SHOT")" ]; then
+  ok "同一状态下切主题后的收件箱截图不同（md5 $(md5 -q "$THEME_BEFORE_SHOT" | cut -c1-8) → $(md5 -q "$THEME_SHOT" | cut -c1-8)）"
 else
-  bad "切主题后截图没有变化"
+  bad "同一状态下切主题后截图没有变化"
 fi
 before=$(feedback_count)
+adb logcat -c
 ui_tap 听原音 || true
 sleep 3
 if [ "$(grep -ac '"result":"AUDIO 20[06]"' "$MOCK_LOG" 2>/dev/null || true)" -gt "$audio_before_app" ]; then
   ok "听原音请求到 mock（带 Range）"
 else
   bad "没有音频请求"
+fi
+assert_no_audio_error
+if audio_slice=$(last_audio_slice); then
+  assert_audio_slice $audio_slice
+else
+  bad "mock 日志里没有音频响应，取不到切片"
 fi
 
 log "summary"

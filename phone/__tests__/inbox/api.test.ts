@@ -86,6 +86,26 @@ describe('收件箱 API · 读卡片', () => {
     await expect(inbox.fetchInbox('2026-12-29')).rejects.toThrow('收件箱读不出来');
   });
 
+  test('卡片声明的 classes 留在卡片上，非字符串丢掉', async () => {
+    const {inbox} = client([
+      {
+        match: () => true,
+        respond: () =>
+          jsonResponse(200, {
+            day: '2026-12-29',
+            cards: [
+              {...CARD, classes: ['moodring', 7, null, 'ok']},
+              {...CARD, id: 'c2'},
+            ],
+          }),
+      },
+    ]);
+
+    const cards = await inbox.fetchInbox('2026-12-29');
+    expect(cards[0]!.classes).toEqual(['moodring', 'ok']);
+    expect(cards[1]!.classes).toBeUndefined();
+  });
+
   test('坏卡片被丢掉，好卡片留下', async () => {
     const {inbox} = client([
       {
@@ -113,6 +133,71 @@ describe('收件箱 API · 读卡片', () => {
   test('服务器 5xx 报状态码', async () => {
     const {inbox} = client([{match: () => true, respond: () => jsonResponse(500, {error: 'internal'})}]);
     await expect(inbox.fetchInbox('2026-12-29')).rejects.toThrow(HttpError);
+  });
+
+  test('单次请求挂住时按超时报错，并中止底层 fetch', async () => {
+    jest.useFakeTimers();
+    try {
+      let aborted = false;
+      const fetchImpl = ((_input: string, init?: RequestInit) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return new Promise(() => {});
+      }) as unknown as typeof fetch;
+      const inbox = createInboxClient({
+        serverUrl: 'http://10.0.2.2:8790',
+        token: 'token-a',
+        fetchImpl,
+        timeoutMs: 1_000,
+      });
+
+      let failure: unknown;
+      inbox.fetchInbox('2026-12-29').catch(error => {
+        failure = error;
+      });
+      await jest.advanceTimersByTimeAsync(1_500);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(String(failure)).toContain('请求超时');
+      expect(aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('生成请求沿用整段生成的超时预算，不被单次请求超时提前掐断', async () => {
+    jest.useFakeTimers();
+    try {
+      let postAborted = false;
+      const fetchImpl = ((input: string, init?: RequestInit) => {
+        if (String(input).endsWith('/generate')) {
+          init?.signal?.addEventListener('abort', () => {
+            postAborted = true;
+          });
+          return new Promise(resolve => {
+            setTimeout(() => resolve(jsonResponse(200, {day: '2026-12-29', cards: [CARD]})), 1_000);
+          });
+        }
+        throw new Error(`unexpected ${input}`);
+      }) as unknown as typeof fetch;
+      const inbox = createInboxClient({
+        serverUrl: 'http://10.0.2.2:8790',
+        token: 'token-a',
+        fetchImpl,
+        timeoutMs: 100,
+      });
+
+      const pending = inbox.generate('2026-12-29', {timeoutMs: 5_000, pollMs: 1});
+      await jest.advanceTimersByTimeAsync(500);
+      expect(postAborted).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(600);
+      const cards = await pending;
+      expect(cards.map(card => card.id)).toEqual([CARD.id]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('没有服务器地址时不发请求', async () => {
@@ -279,6 +364,28 @@ describe('收件箱 API · 生成卡片', () => {
 
     expect(cards.map(c => c.id)).toEqual([CARD.id]);
     expect(calls).toHaveLength(2);
+  });
+
+  test('409 generating 也当作已经生成，直接读已有卡片', async () => {
+    const {inbox, calls} = client([
+      {match: c => c.method === 'POST', respond: () => jsonResponse(409, {error: 'generating'})},
+      {match: c => c.url.endsWith('/v1/inbox/2026-12-29'), respond: () => jsonResponse(200, {day: '2026-12-29', cards: [CARD]})},
+    ]);
+
+    const cards = await inbox.generate('2026-12-29');
+
+    expect(cards.map(c => c.id)).toEqual([CARD.id]);
+    expect(calls).toHaveLength(2);
+  });
+
+  test('202 既没有卡片也没有 runId 时报错，不去读回一个空收件箱', async () => {
+    const {inbox, calls} = client([
+      {match: c => c.method === 'POST', respond: () => jsonResponse(202, {day: '2026-12-29', status: 'running'})},
+      {match: c => c.url.endsWith('/v1/inbox/2026-12-29'), respond: () => jsonResponse(200, {day: '2026-12-29', cards: []})},
+    ]);
+
+    await expect(inbox.generate('2026-12-29')).rejects.toThrow('runId');
+    expect(calls).toHaveLength(1);
   });
 
   test('503 agent_not_configured 时把原因说出来', async () => {

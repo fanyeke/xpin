@@ -2,6 +2,8 @@ import React from 'react';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import {UnauthorizedError} from '../../src/inbox/api';
 import {InboxScreen} from '../../src/inbox/InboxScreen';
+import {createNativePlayer} from '../../src/inbox/player';
+import {makeFakeBridge} from '../../test-utils/fakeBridge';
 import {hoshizora, inboxCards, makeFakeInboxClient, makeFakePlayer} from '../../test-utils/fakeInbox';
 
 const DAY = '2026-12-29';
@@ -15,7 +17,7 @@ async function setup(
   }
   const fake = makeFakePlayer();
   const onUnauthorized = jest.fn();
-  await render(
+  const view = await render(
     <InboxScreen
       client={client}
       day={DAY}
@@ -25,7 +27,7 @@ async function setup(
       onUnauthorized={onUnauthorized}
     />,
   );
-  return {client, fake, onUnauthorized};
+  return {client, fake, onUnauthorized, unmount: () => view.unmount()};
 }
 
 describe('收件箱页 · 卡片堆叠', () => {
@@ -119,6 +121,37 @@ describe('收件箱页 · 卡片堆叠', () => {
     expect(screen.getByTestId('html-c-01')).toBeOnTheScreen();
   });
 
+  test('两张卡连着滑，第一张保存失败不会把第二张放回来', async () => {
+    const {client} = await setup();
+    let rejectFirst: ((reason: Error) => void) | null = null;
+    client.sendFeedback.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    await screen.findByTestId('deck-top');
+
+    await fireEvent.press(screen.getByTestId('inbox-dislike'));
+    await fireEvent.press(screen.getByTestId('inbox-like'));
+    expect(screen.getByTestId('html-c-03')).toBeOnTheScreen();
+
+    await act(async () => {
+      rejectFirst?.(new Error('连不上电脑端'));
+    });
+
+    expect(await screen.findByTestId('html-c-01')).toBeOnTheScreen();
+    expect(screen.getByTestId('inbox-subtitle')).toHaveTextContent('昨天 6 张，还剩 5 张');
+    expect(screen.queryByTestId('html-c-02')).toBeNull();
+    expect(client.sendFeedback).toHaveBeenNthCalledWith(1, 'c-01', 'not_useful');
+    expect(client.sendFeedback).toHaveBeenNthCalledWith(2, 'c-02', 'useful');
+    expect(screen.getByTestId('inbox-error')).toBeOnTheScreen();
+
+    // 撤销条撤销的是第二张，不是刚放回来的第一张
+    await fireEvent.press(screen.getByTestId('inbox-undo-button'));
+    await waitFor(() => expect(client.sendFeedback).toHaveBeenLastCalledWith('c-02', null));
+  });
+
   test('翻完所有卡片后显示都看完了', async () => {
     const {client} = await setup({cards: inboxCards(DAY).slice(0, 2)});
     await screen.findByTestId('deck-top');
@@ -137,9 +170,51 @@ describe('收件箱页 · 卡片堆叠', () => {
     expect(await screen.findByTestId('inbox-empty')).toBeOnTheScreen();
   });
 
+  test('读不出收件箱时错误提示只渲染一份，不重复挂同一个 testID', async () => {
+    const {fake} = await setup({loadFailure: new Error('电脑端没有响应')});
+    expect(await screen.findByTestId('inbox-error')).toBeOnTheScreen();
+    expect(screen.getAllByTestId('inbox-error')).toHaveLength(1);
+
+    await act(async () => {
+      fake.emit({state: 'error', segmentId: 'seg-01', message: '这段音频播不出来'});
+    });
+
+    expect(screen.getAllByTestId('inbox-error')).toHaveLength(1);
+    expect(screen.getByTestId('inbox-error')).toHaveTextContent('这段音频播不出来');
+  });
+
   test('401 时通知上层需要重新配对', async () => {
     const {onUnauthorized} = await setup({loadFailure: new UnauthorizedError('需要重新配对')});
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
+  });
+});
+
+describe('收件箱页 · 顶部封面', () => {
+  test('顶部铺当前主题的封面并压一层遮罩，与首页一致', async () => {
+    await setup();
+    await screen.findByTestId('deck-top');
+
+    const cover = screen.getByTestId('inbox-cover');
+    expect(cover.props.source).toEqual({uri: 'http://10.0.2.2:8790/themes/hoshizora/cover.webp'});
+    expect(screen.getByTestId('inbox-cover-mask')).toBeOnTheScreen();
+  });
+
+  test('没有主题包时不画封面，也不留一层空遮罩', async () => {
+    const client = makeFakeInboxClient();
+    await render(
+      <InboxScreen
+        client={client}
+        day={DAY}
+        theme={null}
+        player={makeFakePlayer().player}
+        onBack={jest.fn()}
+        onUnauthorized={jest.fn()}
+      />,
+    );
+    await screen.findByTestId('deck-top');
+
+    expect(screen.queryByTestId('inbox-cover')).toBeNull();
+    expect(screen.queryByTestId('inbox-cover-mask')).toBeNull();
   });
 });
 
@@ -178,6 +253,39 @@ describe('收件箱页 · 列表模式', () => {
 
     expect(screen.getByTestId('feed-card-c-01')).toBeOnTheScreen();
     expect(screen.queryByTestId('feed-card-c-02')).toBeNull();
+  });
+
+  test('列表里把已反馈的有用改成没用，界面跟着变', async () => {
+    const cards = inboxCards(DAY).map(card =>
+      card.id === 'c-05' ? {...card, feedback: 'useful' as const} : card,
+    );
+    const {client} = await setup({cards});
+    await screen.findByTestId('deck-top');
+    await fireEvent.press(screen.getByTestId('inbox-mode-feed'));
+
+    expect(await screen.findByText('已记下 · 有用')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('fb-not-useful-c-05'));
+
+    await waitFor(() => expect(client.sendFeedback).toHaveBeenCalledWith('c-05', 'not_useful'));
+    expect(await screen.findByText('已记下 · 没用')).toBeOnTheScreen();
+    expect(screen.getByTestId('feed-card-c-05')).toHaveStyle({opacity: 0.55});
+  });
+
+  test('列表里改反馈保存失败时回到原来的反馈', async () => {
+    const cards = inboxCards(DAY).map(card =>
+      card.id === 'c-05' ? {...card, feedback: 'useful' as const} : card,
+    );
+    const {client} = await setup({cards});
+    client.sendFeedback.mockRejectedValueOnce(new Error('电脑端没有响应'));
+    await screen.findByTestId('deck-top');
+    await fireEvent.press(screen.getByTestId('inbox-mode-feed'));
+    expect(await screen.findByText('已记下 · 有用')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('fb-not-useful-c-05'));
+
+    expect(await screen.findByTestId('inbox-error')).toBeOnTheScreen();
+    expect(await screen.findByText('已记下 · 有用')).toBeOnTheScreen();
+    expect(screen.queryByText('已记下 · 没用')).toBeNull();
   });
 
   test('列表卡片也能听原音与反馈', async () => {
@@ -226,6 +334,45 @@ describe('收件箱页 · 听原音', () => {
     });
 
     expect(await screen.findByText('听原音')).toBeOnTheScreen();
+  });
+
+  test('离开收件箱时停掉还在播的原音，不让证据窗口继续外放', async () => {
+    const {fake, unmount} = await setup();
+    await screen.findByTestId('deck-top');
+    await fireEvent.press(screen.getByTestId('play-c-01'));
+    expect(await screen.findByText('停止')).toBeOnTheScreen();
+
+    await act(async () => {
+      unmount();
+    });
+
+    expect(fake.stopped).toBe(1);
+  });
+
+  test('听原音遇到原生 E_UNAUTHORIZED 时按未配对处理，回首页重新配对', async () => {
+    const bridge = makeFakeBridge();
+    bridge.playEvidence.mockRejectedValueOnce(
+      Object.assign(new Error('需要重新配对'), {code: 'E_UNAUTHORIZED'}),
+    );
+    const player = createNativePlayer(bridge, 'http://10.0.2.2:8790', 'token-a');
+    const client = makeFakeInboxClient();
+    const onUnauthorized = jest.fn();
+    await render(
+      <InboxScreen
+        client={client}
+        day={DAY}
+        theme={hoshizora}
+        player={player}
+        onBack={jest.fn()}
+        onUnauthorized={onUnauthorized}
+      />,
+    );
+    await screen.findByTestId('deck-top');
+
+    await fireEvent.press(screen.getByTestId('play-c-01'));
+
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('inbox-error')).toBeNull();
   });
 
   test('播放出错时回到听原音并提示', async () => {

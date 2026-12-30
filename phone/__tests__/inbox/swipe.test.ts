@@ -1,6 +1,7 @@
 import {
   SWIPE_DISTANCE_PX,
   SWIPE_VELOCITY_PX_PER_MS,
+  SWIPE_VERTICAL_PX,
   swipeDecision,
 } from '../../src/inbox/swipe';
 
@@ -23,5 +24,13 @@ describe('滑动阈值', () => {
 
   test('坏输入当没拖过处理，不炸也不误判', () => {
     expect(swipeDecision(Number.NaN, Number.NaN)).toBeNull();
+  });
+
+  test('纵向拖过阈值算回弹，上下滑不误触左右反馈', () => {
+    expect(swipeDecision(-SWIPE_DISTANCE_PX - 10, 0, SWIPE_VERTICAL_PX)).toBeNull();
+    expect(swipeDecision(SWIPE_DISTANCE_PX + 10, 0, -SWIPE_VERTICAL_PX - 1)).toBeNull();
+    expect(swipeDecision(-20, -1, SWIPE_VERTICAL_PX + 40)).toBeNull();
+    // 横向够、纵向不到阈值时照旧按左右滑处理
+    expect(swipeDecision(-SWIPE_DISTANCE_PX - 10, 0, SWIPE_VERTICAL_PX - 1)).toBe('left');
   });
 });

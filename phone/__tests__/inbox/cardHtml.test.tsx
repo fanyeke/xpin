@@ -107,6 +107,24 @@ describe('卡片文档生成', () => {
     expect(cardDocumentHtml({...card, template: 'pattern'}, hoshizora)).toContain('class="card pattern"');
     expect(cardDocumentHtml(card, hoshizora)).toContain('.bars>span.hot{background:var(--accent2)}');
   });
+
+  test('卡片声明的类名进白名单，自定义模板的 div 保留下来', () => {
+    const custom: Card = {
+      ...card,
+      template: 'mood',
+      classes: ['moodring', '9bad'],
+      html: '<div class="moodring moodring-big">x</div><span class="not-declared">y</span>',
+    };
+    const doc = cardDocumentHtml(custom, hoshizora);
+
+    expect(doc).toContain('<div class="moodring">x</div>');
+    expect(doc).not.toContain('not-declared');
+  });
+
+  test('没有声明 classes 的卡片，类名照旧只留内置的', () => {
+    const doc = cardDocumentHtml({...card, html: '<div class="moodring">x</div>'}, hoshizora);
+    expect(doc).not.toContain('moodring');
+  });
 });
 
 describe('卡片外壳文案', () => {
@@ -156,6 +174,22 @@ describe('卡片外壳文案', () => {
     expect(evidenceLabel(card)).toBe('片段 a3f2 · 0:48');
     expect(evidenceLabel({...card, evidence: []})).toBe('没有出处');
   });
+
+  test('很长的片段 id 在页脚只留前 8 位，不把整串塞进文案', () => {
+    const longId = '3f2a1b4c'.padEnd(44, '5');
+    expect(longId).toHaveLength(44);
+    const withLongId: Card = {
+      ...card,
+      evidence: [{...card.evidence[0]!, segmentId: longId}],
+    };
+    expect(evidenceLabel(withLongId)).toBe('片段 3f2a1b4c… · 0:48');
+
+    const exactlyEight: Card = {
+      ...card,
+      evidence: [{...card.evidence[0]!, segmentId: 'a3f2b5c6'}],
+    };
+    expect(evidenceLabel(exactlyEight)).toBe('片段 a3f2b5c6 · 0:48');
+  });
 });
 
 describe('CardHtml 组件', () => {
@@ -168,6 +202,25 @@ describe('CardHtml 组件', () => {
     expect(webview.props.scrollEnabled).toBe(false);
     expect(webview.props.injectedJavaScript).toContain('ReactNativeWebView.postMessage');
     expect(webview.props.originWhitelist).toEqual(['about:blank']);
+  });
+
+  test('WebView 的安全开关逐个锁住：不读写文件、不加载混合内容、只放 about:blank', async () => {
+    await render(<CardHtml card={card} theme={hoshizora} testID="html-c1" />);
+
+    const webview = screen.getByTestId('html-c1');
+    // 高度上报脚本要跑，所以 JS 开着；卡片文档本身不带脚本（见上一条）。
+    expect(webview.props.javaScriptEnabled).toBe(true);
+    expect(webview.props.domStorageEnabled).toBe(false);
+    expect(webview.props.allowFileAccess).toBe(false);
+    expect(webview.props.allowFileAccessFromFileURLs).toBe(false);
+    expect(webview.props.allowUniversalAccessFromFileURLs).toBe(false);
+    expect(webview.props.mixedContentMode).toBe('never');
+
+    const allow = webview.props.onShouldStartLoadWithRequest as (request: {url: string}) => boolean;
+    expect(allow({url: 'about:blank'})).toBe(true);
+    expect(allow({url: 'https://evil.test/'})).toBe(false);
+    expect(allow({url: 'file:///data/data/com.xpin/cache/x'})).toBe(false);
+    expect(allow({url: 'javascript:alert(1)'})).toBe(false);
   });
 
   test('换主题重渲染后 WebView 的 html 变化', async () => {

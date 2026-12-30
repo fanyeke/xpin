@@ -1,4 +1,5 @@
 import React from 'react';
+import {StyleSheet} from 'react-native';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import {UnauthorizedError} from '../../src/inbox/api';
 import {InboxEntry} from '../../src/inbox/InboxEntry';
@@ -27,11 +28,35 @@ describe('首页 · 今早的收件箱入口', () => {
     await setup();
 
     expect(await screen.findByText('打开收件箱')).toBeOnTheScreen();
-    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/昨天 6 张/);
+    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/昨天的复盘 · 6 张/);
     expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/送到/);
     expect(screen.getByTestId('fan-card-0')).toBeOnTheScreen();
     expect(screen.getByTestId('fan-card-2')).toBeOnTheScreen();
     expect(screen.queryByTestId('fan-card-3')).toBeNull();
+  });
+
+  test('标题还是今早的收件箱，副标题说清这是昨天的复盘', async () => {
+    await setup();
+    await screen.findByTestId('inbox-entry-subtitle');
+
+    expect(screen.getByText('今早的收件箱')).toBeOnTheScreen();
+    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/^昨天的复盘 · 6 张 · \d{1,2}:\d{2} 送到$/);
+  });
+
+  test('扇形预览只在前一张写标题，后两张露出的边不切到字', async () => {
+    await setup();
+    await screen.findByTestId('fan-card-0');
+
+    expect(screen.getByText('上午写文档，下午卡在一个 bug')).toBeOnTheScreen();
+    expect(screen.queryByText('连续三天 16 点后效率下降')).toBeNull();
+    expect(screen.queryByText('这个 bug，明天要不要找人一起看？')).toBeNull();
+
+    const topOf = (index: number) =>
+      (StyleSheet.flatten(screen.getByTestId(`fan-card-${index}`).props.style) as {top: number}).top;
+    // 每张卡片露出的那一条至少要有「上边距 + 标记行」那么高，露出的边才不会压到字
+    expect(topOf(2)).toBe(0);
+    expect(topOf(1) - topOf(2)).toBeGreaterThanOrEqual(26);
+    expect(topOf(0) - topOf(1)).toBeGreaterThanOrEqual(26);
   });
 
   test('扇形预览只放模板标记与标题，不放正文 HTML', async () => {
@@ -80,7 +105,7 @@ describe('首页 · 今早的收件箱入口', () => {
     });
 
     expect(await screen.findByTestId('inbox-entry-open')).toBeOnTheScreen();
-    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/昨天 6 张/);
+    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/昨天的复盘 · 6 张/);
     expect(screen.queryByTestId('inbox-entry-progress')).toBeNull();
   });
 

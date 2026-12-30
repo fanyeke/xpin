@@ -66,7 +66,7 @@ const VARIABLE_ORDER = Object.keys(BASE_VARS);
 
 /** Full HTML document for one card: theme variables, wrapper CSS, sanitized body. */
 export function cardDocumentHtml(card: Card, theme: ThemeManifest | null): string {
-  const body = sanitizeCardHtml({html: card.html, title: card.title}).html;
+  const body = sanitizeCardHtml({html: card.html, title: card.title, classes: card.classes}).html;
   const themeVars = theme === null ? {} : themeCssVars(theme);
   const vars = {...BASE_VARS, ...themeVars};
   const template = card.template === '' ? 'card' : card.template;

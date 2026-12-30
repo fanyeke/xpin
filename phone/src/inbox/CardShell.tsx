@@ -22,6 +22,8 @@ type Props = {
   onFeedback: (value: FeedbackValue) => void;
   /** Back cards of the deck only show the template marker and the title. */
   compact?: boolean;
+  /** Fill the height of a parent that has one (the deck's top card); without it the card hugs its content. */
+  fill?: boolean;
   testID?: string;
 };
 
@@ -37,6 +39,7 @@ export function CardShell({
   onPlay,
   onFeedback,
   compact = false,
+  fill = false,
   testID,
 }: Props) {
   const palette = themePalette(theme);
@@ -53,7 +56,7 @@ export function CardShell({
   const firstEvidence = card.evidence[0];
 
   return (
-    <View testID={testID} style={[styles.card, {backgroundColor: paper}]}>
+    <View testID={testID} style={[styles.card, {backgroundColor: paper}, fill && styles.fill]}>
       <View style={styles.header}>
         <View style={[styles.marker, {backgroundColor: accent}]} />
         <Text style={[styles.templateName, {color: muted}]}>{templateLabel(card.template)}</Text>
@@ -66,7 +69,7 @@ export function CardShell({
         </Text>
       ) : (
         <>
-          <View style={styles.body}>
+          <View testID={`body-${card.id}`} style={styles.body}>
             <CardHtml card={card} theme={theme} testID={`html-${card.id}`} />
           </View>
 
@@ -145,8 +148,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
-  body: {
+  fill: {
     flex: 1,
+  },
+  // `flex: 1` puts the basis at 0, which collapses the body inside a card that hugs its content
+  // (the feed); growing from the measured WebView height keeps both layouts intact.
+  body: {
+    flexGrow: 1,
+    flexShrink: 1,
     overflow: 'hidden',
   },
   footer: {
