@@ -142,6 +142,8 @@ const EVENTS: EventSpec[] = [
   { id: 'e5', salience: 5, title: '和家人约周末' },
 ];
 
+const promptText = (call: LlmRequest): string => call.messages.map((message) => message.content).join('\n');
+
 function logLines(): Array<Record<string, unknown>> {
   return readFileSync(join(logs, `${DAY}.log`), 'utf8')
     .trim()
@@ -285,6 +287,43 @@ describe('deterministic post-filter for suppressed templates (v0.1.6)', () => {
 
     expect(result.cards.map((card) => card.template)).toEqual(['quote', 'event', 'suggestion', 'day']);
     expect(result.suppressed.dropped).toEqual([]);
+  });
+
+  it('asks for all six templates only while none of them is suppressed', async () => {
+    seedDay();
+    const plain = scriptedLlm([
+      extractReply(EVENTS),
+      cardsReply([
+        { template: 'event', title: '答应周三给文档', eventId: 'e1' },
+        { template: 'suggestion', title: '先把联调排进日历', eventId: 'e3' },
+      ]),
+      NO_PATCHES,
+    ]);
+    await pipeline(plain.llm).generate(DAY, { force: true });
+
+    const asked = promptText(plain.calls[1]!);
+    expect(asked).toContain('六种模板都要用到，至少各一张（day / event / pattern / question / suggestion / quote）');
+    expect(asked).toContain('请确认六种模板（day event pattern question suggestion quote）各至少出现一次。');
+
+    suppress('pattern');
+    const conditional = scriptedLlm([
+      extractReply(EVENTS),
+      cardsReply([
+        { template: 'event', title: '答应周三给文档', eventId: 'e1' },
+        { template: 'suggestion', title: '先把联调排进日历', eventId: 'e3' },
+      ]),
+      NO_PATCHES,
+    ]);
+    await pipeline(conditional.llm).generate(DAY, { force: true });
+
+    // One instruction, not two: the six-template demand and "do not write suppressed templates"
+    // must not both be in the prompt at once.
+    const withPreference = promptText(conditional.calls[1]!);
+    expect(withPreference).toContain('除了被抑制的模板（pattern）以外，其余模板都要用到，至少各一张');
+    expect(withPreference).toContain('请确认除 pattern 外其余模板（day event question suggestion quote）各至少出现一次');
+    expect(withPreference).toContain('数量：4 到 8 张');
+    expect(withPreference).not.toContain('六种模板都要用到');
+    expect(withPreference).not.toContain('请确认六种模板');
   });
 
   it('keeps the suppressed card kept-marked when the model only wrote suppressed cards', async () => {

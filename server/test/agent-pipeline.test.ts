@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   AlreadyGeneratedError,
   createCardPipeline,
+  DayDeletedError,
   DayEmptyError,
+  NoEventsError,
   estimateTokens,
   SUMMARY_THRESHOLD_TOKENS,
   type CardPipeline,
@@ -108,6 +111,16 @@ function seedDay(): void {
   ]);
 }
 
+/** Deletes the day the way retention does: its segments are gone, so nothing may be regenerated. */
+function deleteDaySegments(): void {
+  const raw = new DatabaseSync(join(dataDir, 'db', 'xpin.sqlite'));
+  try {
+    raw.prepare('DELETE FROM segments WHERE day = ?').run(DAY);
+  } finally {
+    raw.close();
+  }
+}
+
 const EXTRACT_REPLY = JSON.stringify({
   events: [
     {
@@ -158,7 +171,7 @@ const USAGE: LlmUsage = { promptTokens: 900, completionTokens: 150, totalTokens:
 /** The memory stage's reply when today adds nothing durable. */
 const NO_PATCHES = JSON.stringify({ patches: [] });
 
-type Step = { reply: string; usage?: LlmUsage | null } | { fail: Error };
+type Step = { reply: string; usage?: LlmUsage | null; before?: () => void } | { fail: Error };
 
 function scriptedLlm(steps: Step[]): { llm: LlmClient; calls: LlmRequest[] } {
   const calls: LlmRequest[] = [];
@@ -168,6 +181,7 @@ function scriptedLlm(steps: Step[]): { llm: LlmClient; calls: LlmRequest[] } {
     const step = queue.shift();
     if (step === undefined) throw new Error('the pipeline called the model more times than the test scripted');
     if ('fail' in step) throw step.fail;
+    step.before?.();
     const response: LlmResponse = {
       text: step.reply,
       model: 'group/cheap-models',
@@ -275,6 +289,38 @@ describe('card pipeline (docs/04 §7.x.2 two calls plus the memory patch: extrac
     expect(result.calls.map((call) => call.usage?.totalTokens ?? null)).toEqual([1200, 900, 550]);
   });
 
+  it('prices a run from the prompt/completion split at the configured rates', async () => {
+    seedDay();
+    const { llm } = scriptedLlm([
+      { reply: EXTRACT_REPLY, usage: { promptTokens: 1_000_000, completionTokens: 500_000, totalTokens: 1_500_000 } },
+      { reply: CARD_REPLY, usage: { promptTokens: 2_000_000, completionTokens: 250_000, totalTokens: 2_250_000 } },
+      { reply: NO_PATCHES, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } },
+    ]);
+
+    const result = await pipeline(llm, { pricing: { promptPerMTok: 2, completionPerMTok: 8 } }).generate(DAY);
+
+    // 3 000 000 prompt tokens at 2 and 750 000 completion tokens at 8, per million.
+    expect(result.run.tokens).toBe(3_750_000);
+    expect(result.run.cost).toBe(12);
+  });
+
+  it('leaves the run cost unknown when a call reports only total_tokens', async () => {
+    seedDay();
+    const { llm } = scriptedLlm([
+      { reply: EXTRACT_REPLY, usage: { promptTokens: null, completionTokens: null, totalTokens: 1200 } },
+      { reply: CARD_REPLY, usage: { promptTokens: 800, completionTokens: 100, totalTokens: 900 } },
+      { reply: NO_PATCHES, usage: { promptTokens: 500, completionTokens: 50, totalTokens: 550 } },
+    ]);
+
+    const result = await pipeline(llm, { pricing: { promptPerMTok: 2, completionPerMTok: 8 } }).generate(DAY);
+
+    // The total is real and gets reported; the split is not, so the price is unknown, never zero.
+    expect(result.run.tokens).toBe(2650);
+    expect(result.run.cost).toBeNull();
+    expect(result.run.calls[0]!.usage).toBeNull();
+    expect(result.run.calls[1]!.usage).toEqual({ promptTokens: 800, completionTokens: 100, totalTokens: 900 });
+  });
+
   it('leaves the run token count unknown when the provider reported no usage', async () => {
     seedDay();
     const { llm } = scriptedLlm([
@@ -340,6 +386,50 @@ describe('card pipeline (docs/04 §7.x.2 two calls plus the memory patch: extrac
     expect(second.calls).toHaveLength(3);
     expect(db.listDayCards(DAY)).toHaveLength(2);
     expect(db.listDayRuns(DAY)).toHaveLength(2);
+  });
+
+  it('fails the run and keeps the old cards when the day was deleted while the cards were being written', async () => {
+    seedDay();
+    const first = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
+    const kept = (await pipeline(first.llm).generate(DAY)).cards;
+
+    // Retention deletes a day (segments and audio) while a regenerate is waiting on the model.
+    const second = JSON.parse(CARD_REPLY) as { cards: Array<Record<string, unknown>> };
+    second.cards[0]!.title = '第二遍的卡片';
+    second.cards[0]!.html = '<h4>第二遍的卡片</h4><p>这一张不该写回去</p>';
+    const deleted = scriptedLlm([
+      { reply: EXTRACT_REPLY },
+      { reply: JSON.stringify(second), before: () => deleteDaySegments() },
+      { reply: NO_PATCHES },
+    ]);
+    const error = await pipeline(deleted.llm).generate(DAY, { force: true }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(DayDeletedError);
+    expect((error as Error).message).toBe('day_deleted');
+    expect(db.listDayCards(DAY)).toEqual(kept);
+    expect(db.listDayCards(DAY).map((card) => card.title)).not.toContain('第二遍的卡片');
+    expect(deleted.calls).toHaveLength(2);
+    expect(db.listDayRuns(DAY).at(-1)).toMatchObject({ day: DAY, status: 'failed', error: 'day_deleted', stage: 'cards' });
+  });
+
+  it('fails the run instead of writing an empty day when the extractor found no events', async () => {
+    seedDay();
+    const first = scriptedLlm([{ reply: EXTRACT_REPLY }, { reply: CARD_REPLY }, { reply: NO_PATCHES }]);
+    const kept = (await pipeline(first.llm).generate(DAY)).cards;
+
+    const empty = scriptedLlm([
+      { reply: JSON.stringify({ events: [] }) },
+      { reply: JSON.stringify({ cards: [] }) },
+      { reply: NO_PATCHES },
+    ]);
+    const error = await pipeline(empty.llm).generate(DAY, { force: true }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NoEventsError);
+    expect((error as Error).message).toBe('no_events');
+    // The card stage has nothing to write, so it is not called at all.
+    expect(empty.calls).toHaveLength(1);
+    expect(db.listDayCards(DAY)).toEqual(kept);
+    expect(db.listDayRuns(DAY).at(-1)).toMatchObject({ day: DAY, status: 'failed', error: 'no_events', stage: 'extract' });
   });
 
   it('fails on a day without transcript instead of asking the model about nothing', async () => {

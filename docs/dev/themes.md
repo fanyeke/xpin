@@ -31,7 +31,7 @@ design/themes/
 | --- | --- | --- |
 | GET | `/v1/themes` | 清单 JSON（`{schemaVersion, default, themes[]}`，与 `themes.json` 同形）。手机端不读这个接口，直接读 `/themes/themes.json` 原文件（[inbox-app.md](inbox-app.md)） |
 | POST | `/v1/theme` | 体 `{id}`：写 cookie `xpin_theme=<id>; Path=/; Max-Age=31536000; SameSite=Lax`，返回 `{theme}`；未知 id 回落 default 并把 default 写进 cookie；体坏了 400 `invalid_body`，没有 id 400 `invalid_theme` |
-| GET | `/theme/<id>?next=<path>` | 切换器用的纯链接：写 cookie 后 303 回到 `next`。`next` 只接受本机路径，其他（`//host`、带 scheme、带 `\`、带换行）一律回 `/` |
+| GET | `/theme/<id>?next=<path>` | 切换器用的纯链接：写 cookie 后 303 回到 `next`。`next` 只接受本机路径（`^/(?!/)[^\s\\]*$`），`//host`、带 scheme、带 `\`、带空白或任何控制字符（`\t`、`\n`、`\r`、`\0`、`\x7f`）一律回 `/`——浏览器会把路径里的控制字符删掉，`/<tab>/evil.example` 就成了 `//evil.example` |
 | GET | `/themes/<path>` | `design/themes/` 下的静态资源：图片 `cache-control: public, max-age=3600`，清单 `public, max-age=60, must-revalidate`；带 `..` 或绝对路径 404 |
 
 页面上的三个圆点指向 `/theme/<id>?next=<当前路径+查询>`，所以切换不需要 JS，也不会丢掉 `?filter=feedback`。

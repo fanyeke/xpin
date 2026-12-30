@@ -9,6 +9,44 @@ export const MAX_CARD_HTML_BYTES = 16 * 1024;
 /** Body classes of the six built-in templates (design/index.html `.tl .bars .hot .chips .q .ctx .mini .big`). */
 export const CARD_HTML_CLASSES: readonly string[] = ['big', 'bars', 'chips', 'ctx', 'hot', 'mini', 'q', 'tl'];
 
+/**
+ * Class names the page shell owns (banner, card frame, feedback row, timeline lines, theme dots).
+ * The model may not declare one in `classes`: a card body reusing `cover` or `card` would inherit
+ * the shell's layout and the feedback controls' look.
+ */
+export const SHELL_CLASSES: readonly string[] = [
+  'band',
+  'band-bar',
+  'band-sub',
+  'band-title',
+  'card',
+  'chip',
+  'cost',
+  'cover',
+  'day',
+  'days',
+  'empty',
+  'ev',
+  'fb',
+  'filters',
+  'gap',
+  'gap-reason',
+  'gap-time',
+  'grid-cards',
+  'hour',
+  'line',
+  'on',
+  'pill',
+  'play',
+  'stars',
+  'text',
+  'theme',
+  'themes',
+  'time',
+  'topnav',
+  'when',
+];
+
 const ALLOWED_TAGS = new Set([
   'h4',
   'p',
@@ -73,7 +111,7 @@ type Token =
 class ParseError extends Error {}
 
 function escapeText(value: string): string {
-  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function escapeAttr(value: string): string {
@@ -216,7 +254,9 @@ function tokenize(html: string, removed: string[]): Token[] {
 
 function allowedClasses(declared: readonly string[] | undefined): Set<string> {
   const allowed = new Set(CARD_HTML_CLASSES);
-  for (const name of declared ?? []) if (CLASS_NAME.test(name)) allowed.add(name);
+  for (const name of declared ?? []) {
+    if (CLASS_NAME.test(name) && !SHELL_CLASSES.includes(name)) allowed.add(name);
+  }
   return allowed;
 }
 
@@ -225,8 +265,8 @@ function filterClass(value: string, allowed: Set<string>, removed: string[]): st
   const kept: string[] = [];
   for (const name of value.split(/\s+/)) {
     if (name === '') continue;
-    if (allowed.has(name)) kept.push(name);
-    else removed.push(`class:${name}`);
+    if (!allowed.has(name)) removed.push(`class:${name}`);
+    else if (!kept.includes(name)) kept.push(name);
   }
   return kept.length === 0 ? undefined : kept.join(' ');
 }
@@ -251,14 +291,24 @@ function filterStyle(value: string, removed: string[]): string | undefined {
 }
 
 function renderAttributes(tag: string, attrs: Attr[], allowed: Set<string>, removed: string[]): string {
-  const out: string[] = [];
+  // html has one attribute per name — a browser keeps the first and drops the rest — so repeated
+  // `style` (or `class`) attributes are merged, never emitted twice.
+  const values = new Map<string, string[]>();
   for (const attr of attrs) {
     const name = attr.name.toLowerCase();
     if (!ALLOWED_ATTRS.has(name)) {
       removed.push(`${name}@${tag}`);
       continue;
     }
-    const value = name === 'class' ? filterClass(attr.value, allowed, removed) : filterStyle(attr.value, removed);
+    const seen = values.get(name);
+    if (seen === undefined) values.set(name, [attr.value]);
+    else seen.push(attr.value);
+  }
+
+  const out: string[] = [];
+  for (const [name, parts] of values) {
+    const value =
+      name === 'class' ? filterClass(parts.join(' '), allowed, removed) : filterStyle(parts.join(';'), removed);
     if (value !== undefined) out.push(`${name}="${escapeAttr(value)}"`);
   }
   return out.length === 0 ? '' : ` ${out.join(' ')}`;

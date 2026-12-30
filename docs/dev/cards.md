@@ -1,6 +1,6 @@
 # 卡片 Agent 与收件箱（server v0.1.4）
 
-v0.1.4 电脑端从「看得见」走到「读懂」：一天的转写交给模型，走两步——先抽事件，再写卡片——每张卡片是一个 HTML 模板、带可回听的出处，落在收件箱页里。服务端渲染 + 一小段 JS，没有前端框架。接口与环境变量总表见 [server.md](server.md)。
+v0.1.4 电脑端从「看得见」走到「读懂」：一天的转写交给模型，走两步——先抽事件，再写卡片——每张卡片是一个 HTML 模板、带可回听的出处，落在收件箱页里。服务端渲染 + 一小段 JS，没有前端框架。
 
 ## 本地跑一次
 
@@ -53,8 +53,9 @@ open http://127.0.0.1:8787/inbox/$(date +%F)
 | --- | --- |
 | 标签 | 只留 `h4 p blockquote ol li time div span small b strong em button`；其他标签去壳留字（`<a>文字</a>` → `文字`） |
 | 整块删除 | `script style iframe object embed svg math noscript template title textarea select applet noembed noframes xmp`，连同内容一起删（不然脚本会变成正文） |
-| 属性 | 只留 `class` 和 `style`；所有 `on*`、`href`、`src` 等一律丢弃，所以 `javascript:` 和外链无处落脚 |
-| class | 基础集合 `tl bars hot chips q ctx mini big`（`design/index.html` 正文用到的），加上该卡片 `classes` 里声明的名字；不合规或不在集合里的类名删掉，删空则去掉属性 |
+| 属性 | 只留 `class` 和 `style`，同名属性合并成一条（浏览器只认第一条，重复的 `style` 会变成畸形输出）；所有 `on*`、`href`、`src` 等一律丢弃，所以 `javascript:` 和外链无处落脚 |
+| 文本 | 正文里 `<`、`>`、`&` 都转义（写进去的 `&lt;` 原样显示，不会被浏览器解码成字符） |
+| class | 基础集合 `tl bars hot chips q ctx mini big`（`design/index.html` 正文用到的），加上该卡片 `classes` 里声明的名字；不合规、不在集合里或是页面外壳自己的类名（`SHELL_CLASSES`：`cover band card grid-cards fb on stars play` 等）都删掉，删空则去掉属性 |
 | style | 只保留 `height` / `width`，值必须是百分比（`/^\d{1,3}(\.\d+)?%$/`）；`url(...)`、`expression(...)`、`calc(...)` 都进不来 |
 | 大小 | 输入超过 16 KB，或清洗后仍超过 16 KB → 降级 |
 | 解析失败 | 标签畸形、闭合标签找不到开标签、`<script>` / 注释没关掉 → 降级为 `<h4>{title}</h4><p>{纯文本}</p>`，纯文本去标签、去脚本、压空白、截 300 字 |
@@ -67,13 +68,13 @@ open http://127.0.0.1:8787/inbox/$(date +%F)
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/v1/inbox/{day}/generate[?force=1]` | 同步跑完整条流水线并返回 `{day, cards, run, events, dropped, degraded}`。v0.1.6 起默认 202 + `runId`、`?sync=1` 才同步返回（[memory.md](memory.md)）。已有卡片且没 `force=1` → 409 `already_generated`；正在生成 → 409 `generating`；这天没有转写 → 404 `unknown_day`；没配模型 → 503 `agent_not_configured`；模型失败 → 502 `agent_failed` + `detail` |
+| POST | `/v1/inbox/{day}/generate[?force=1]` | 同步跑完整条流水线并返回 `{day, cards, run, events, dropped, degraded}`。已有卡片且没 `force=1` → 409 `already_generated`；正在生成 → 409 `generating`；这天没有转写 → 404 `unknown_day`；没配模型 → 503 `agent_not_configured`；模型失败 → 502 `agent_failed` + `detail` |
 | GET | `/v1/inbox/{day}` | `{day, cards}`，卡片含 html 与 feedback |
 | POST | `/v1/cards/{id}/feedback` | 体 `{feedback: useful\|not_useful\|dont_show_again}`，写入并返回 `{card}`；值不合法 400 `invalid_feedback`，体坏了 400 `invalid_body`，不存在的卡片 404 `unknown_card` |
 | GET | `/inbox/{day}` | 网页收件箱（`?filter=feedback`、`?theme=<id>`） |
 | GET | `/themes/<path>` | `design/themes/` 下的静态资源（封面、清单）；带 `..` 或绝对路径一律 404 |
 
-本版没做鉴权（docs/04 §8.5 是 v0.1.2），默认只听 `127.0.0.1`；现行的 token 规则见 [server.md](server.md)。
+鉴权不在本条基线里（docs/04 §8.5 归 v0.1.2 那条线）：`/v1/inbox/*` 在本机 loopback 上不带 token 也开放，跨机（`XPIN_HOST=0.0.0.0`）才要带 token——合上 v0.1.2 的鉴权线之后才是这个行为，本条基线默认只听 `127.0.0.1`，把监听放开到局域网就等于不设防。
 
 ## 收件箱页（`src/web/inbox-page.ts`）
 
@@ -100,7 +101,7 @@ set -a; . ../.env.local; set +a
 npx vitest run integration/card-agent.test.ts   # 真模型的验收，需要 LLM_API_KEY
 ```
 
-- `test/sanitize.test.ts`：白名单矩阵（脚本、事件属性、外链、类名、样式、16 KB、四种解析失败、合法输入原样通过）。
+- `test/sanitize.test.ts`：白名单矩阵（脚本、事件属性、外链、类名、样式、16 KB、四种解析失败、合法输入原样通过）；mXSS 向量回归（`<math><mtext><table><mglyph><style><!--` 套嵌、`</script/>`、`</script x>`、`<!-->`、`<svg onload>` 闭合与未闭合、`<p/>…</p>` 自闭合后再闭合、`<scr<script>ipt>`、属性值／属性名里的换行）——都只允许降级或丢弃，不放过执行面。
 - `test/llm.test.ts`：请求形状、usage、429 退避与 Retry-After、5xx 耗尽、超时、密钥脱敏、JSON 提取（含未转义引号修复）。
 - `test/cards.test.ts`：模板名规则、证据解析（segment 与句子两种引法）、丢弃规则、salience/kind 归一。
 - `test/agent-pipeline.test.ts`：两段调用、六模板说明在 prompt 里、落库、run 与日志、409/force、小时摘要路径。

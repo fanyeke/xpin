@@ -32,7 +32,7 @@ v0.1.6 让反馈真的生效：卡片打分写进 `feedback` 表，最近 7 天�
 ```
 
 - 第一行是标题；第一个 `## ` 之前的内容原样保留；每个 `## 段名` 到下一个 `## ` 之间是段正文。
-- 条目是"一行或一段"：空行断条目；连续两个 `- ` 开头的行各算一条；其他连续行算一段。
+- 条目是"一行或一段"：空行断条目；`- ` 开头的行各算一条（它自己的续行归它，看到下一个 `- ` 就收尾，所以带续行的 bullet 不会把下一条吞进来）；其他连续行算一段。
 - 渲染时全是 `- ` 条目就一行一条，否则段落之间空一行——保证存盘再读回来条目不会粘连。
 - 只有 `USER` / `PEOPLE` / `PROJECTS` / `PATTERNS` 和卡片 prompt 的"卡片偏好"块进 prompt；`reviews/`、`days/`、`runs/` 这类原始日志不注入（docs/04 §7.x.3）。
 
@@ -49,6 +49,7 @@ v0.1.6 让反馈真的生效：卡片打分写进 `feedback` 表，最近 7 天�
 - `file`：`USER.md` / `PEOPLE.md` / `PROJECTS.md` / `PATTERNS.md`（大小写、带不带 `.md` 都认，路径跳转和未知名字一律 `unknown_file`）。
 - `op = append`：把条目追加到同名段末尾；段不存在就新建。段里已有的原样条目会被跳过（`reason = duplicate`）。
 - `op = replace_section`：整段替换同名段的条目；**段不存在时新建该段**，不报错，也不动别的段。
+- 标题是存储自己写的，模型只能写条目：`section` 含换行或以 `#` 开头 → `invalid_section`，`text` 里有 `^#{1,6}\s` 开头的行 → `invalid_text`（`parseMemoryPatches()` 按序号拒收、`applyPatch()` 写盘前再拦一次），所以模型没法用换行把 `## 卡片偏好` 塞进 `USER.md`。
 - `PREFERENCES.md` 被拒（`reason = preferences_reserved`）：只有反馈聚合能以 `source: 'feedback'` 写它，模型补丁改不了。
 - 写盘前按文件上限裁剪：超了就删**最旧的条目**（文档顺序里的第一个条目），一直删到不超；连标题都超上限时截尾，保证 `charCount ≤ 上限` 恒成立（`truncated` 标记在结果和日志里）。
 - 日志：每个补丁应用前写 `memory.patch_before`（file / op / section / chars），应用后写 `memory.patch_after`（file / op / section / applied / reason / truncated / charsBefore / charsAfter）；模型回答没有可读 JSON 或调用报错只写 `memory.patch_failed` 警告，卡片照常留下、run 仍是 `done`。
@@ -99,8 +100,9 @@ v0.1.6 让反馈真的生效：卡片打分写进 `feedback` 表，最近 7 天�
 | DELETE | `/v1/cards/{id}/feedback` | 清掉这张卡的打分并重算偏好（解除 `dont_show_again`） |
 
 - `status`：`queued`（已入队）→ `running`（后台已接手）→ `done` / `failed`。异步请求里的失败发生在后台，只能从 `GET /v1/runs/{id}` 的 `status` + `error` 读到。
+- `error` 除了模型/网络失败的原因文本，还有两个固定码：`day_deleted`（生成期间这一天被删掉了，卡片不写回，免得收件箱读到已删音频的派生文本）、`no_events`（抽取阶段一条事件都没抽到，不再调卡片阶段，当天旧卡片原样保留）。
 - `stage`：`queued` / `summary` / `extract` / `cards` / `memory` / `done`。每次模型调用前先写库，所以轮询能看到当前阶段；失败时保留出错时的阶段（例如 `cards`）。
-- `calls`：本次 run 每次模型调用的 `stage / model / attempts / durationMs / usage`，`usage` 是提供商报的 tokens（没报就是 `null`，未知不是 0）。
+- `calls`：本次 run 每次模型调用的 `stage / model / attempts / durationMs / usage`，`usage` 是提供商报的 tokens（没报就是 `null`，未知不是 0）；只报 `total_tokens` 的响应保留总数（计入 `tokens`），但 prompt/completion 分不开，所以 `cost` 记 `null`、这条 `calls[].usage` 也记 `null`。
 - `durationMs`：`finished - started`；还在跑时是 `now - started`，由接口现算，不另存一份。
 - `tokens`：各次调用 `usage.totalTokens` 之和；有一次没报就是 `null`。`cost` 没有价目表时同样是 `null`。
 - 同一进程里 `startServer` 维护当天任务和 `pendingRuns`：`close()` 会等后台生成跑完再返回，避免往已关闭的库写。

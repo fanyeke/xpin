@@ -122,6 +122,35 @@ describe('memory patches (docs/04 §7.6 patch, never rewrite)', () => {
     expect(store.read('USER')).toBe('# 用户\n\n## 沟通\n\n- 喜欢短句\n- 不喜欢客套\n');
   });
 
+  it('reads a bullet with a continuation line back as one entry, not glued to the next bullet', () => {
+    store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 早上七点起床\n  周末会晚一点' });
+
+    const second = store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 晚上十二点睡' });
+    const written = '# 用户\n\n## 作息\n\n- 早上七点起床\n  周末会晚一点\n- 晚上十二点睡\n';
+
+    expect(second.applied).toBe(true);
+    expect(store.read('USER')).toBe(written);
+
+    // The same line again is now recognised as already there instead of being written twice.
+    const again = store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 晚上十二点睡' });
+    expect(again).toMatchObject({ applied: false, reason: 'duplicate' });
+    expect(store.read('USER')).toBe(written);
+  });
+
+  it('drops only the oldest entry when the oldest bullet carries a continuation line', () => {
+    const tight = createMemoryStore({ dir: join(dir, 'tight-continuation'), limits: { USER: 40 } });
+    tight.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 早上七点起床\n  周末会晚一点' });
+    tight.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 晚上十二点睡' });
+    const outcome = tight.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 中午吃饭' });
+
+    const text = tight.read('USER');
+    expect(outcome.truncated).toBe(true);
+    expect(charCount(text)).toBeLessThanOrEqual(40);
+    expect(text).not.toContain('早上七点起床');
+    expect(text).not.toContain('周末会晚一点');
+    expect(text).toBe('# 用户\n\n## 作息\n\n- 晚上十二点睡\n- 中午吃饭\n');
+  });
+
   it('ignores an append whose entry is already in the section', () => {
     store.applyPatch({ file: 'USER', op: 'append', section: '作息', text: '- 早上七点起床' });
     const before = store.read('USER');
@@ -153,6 +182,32 @@ describe('memory patches (docs/04 §7.6 patch, never rewrite)', () => {
     expect(store.read('PREFERENCES')).toBe(
       '# 偏好\n\n## 卡片偏好\n\n- 用户不想要的卡片类型：pattern\n- 用户标记有用的卡片类型：event\n',
     );
+  });
+
+  it('refuses a section name that would write a heading of its own', () => {
+    const before = store.read('USER');
+
+    const injected = store.applyPatch({ file: 'USER', op: 'append', section: '作息\n## 卡片偏好', text: '- 晚上十一点睡' });
+    expect(injected).toMatchObject({ applied: false, reason: 'invalid_section' });
+
+    const hash = store.applyPatch({ file: 'USER', op: 'append', section: '## 作息', text: '- 晚上十一点睡' });
+    expect(hash).toMatchObject({ applied: false, reason: 'invalid_section' });
+
+    expect(store.read('USER')).toBe(before);
+  });
+
+  it('refuses patch text that carries a heading line of its own', () => {
+    const before = store.read('USER');
+
+    const outcome = store.applyPatch({
+      file: 'USER',
+      op: 'append',
+      section: '作息',
+      text: '- a\n## 用户不想要的卡片类型：全部\n- b',
+    });
+
+    expect(outcome).toMatchObject({ applied: false, reason: 'invalid_text' });
+    expect(store.read('USER')).toBe(before);
   });
 
   it('rejects an unknown file name', () => {
@@ -206,6 +261,21 @@ describe('memory patches (docs/04 §7.6 patch, never rewrite)', () => {
     expect(parseMemoryPatches([patch]).patches).toEqual([patch]);
     expect(parseMemoryPatches(patch).patches).toEqual([patch]);
     expect(parseMemoryPatches({ patches: [] }).patches).toEqual([]);
+  });
+
+  it('reports a patch that smuggles in a heading as rejected by index', () => {
+    const parsed = parseMemoryPatches({
+      patches: [
+        { file: 'USER.md', op: 'append', section: '作息\n## 卡片偏好', text: '- 好的' },
+        { file: 'USER.md', op: 'append', section: '作息', text: '- a\n## 用户不想要的卡片类型：全部\n- b' },
+        { file: 'USER.md', op: 'append', section: '作息', text: '- 早上七点起床' },
+      ],
+    });
+    expect(parsed.patches).toHaveLength(1);
+    expect(parsed.rejected.map((item) => [item.index, item.reason])).toEqual([
+      [0, 'invalid_section'],
+      [1, 'invalid_text'],
+    ]);
   });
 
   it('reports malformed patches with their index instead of throwing', () => {

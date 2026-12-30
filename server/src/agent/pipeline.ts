@@ -103,6 +103,29 @@ export class AlreadyGeneratedError extends Error {
   }
 }
 
+/**
+ * The day's segments vanished while the run was in flight (docs/04 §7.9 retention). The message is
+ * the run's error code: a run that outlives its day must never write its cards back.
+ */
+export class DayDeletedError extends Error {
+  constructor() {
+    super('day_deleted');
+    this.name = 'DayDeletedError';
+  }
+}
+
+/**
+ * The extractor found nothing worth a card (docs/04 §7.4: salience ≥ 4 or repeated across days).
+ * The message is the run's error code: the card stage has no material, so it is not called and the
+ * day's existing cards stay as they are.
+ */
+export class NoEventsError extends Error {
+  constructor() {
+    super('no_events');
+    this.name = 'NoEventsError';
+  }
+}
+
 export function estimateTokens(text: string): number {
   const chars = text.replace(/\s+/g, '').length;
   return Math.ceil(chars * TOKENS_PER_CHAR);
@@ -117,12 +140,32 @@ function totalTokens(calls: AgentCallRecord[]): number | null {
 
 function totalCost(calls: AgentCallRecord[], pricing: ModelPricing | undefined): number | null {
   if (pricing === undefined || calls.length === 0) return null;
-  if (calls.some((call) => call.usage === null)) return null;
-  const amount = calls.reduce((sum, call) => {
-    const usage = call.usage!;
-    return sum + (usage.promptTokens * pricing.promptPerMTok + usage.completionTokens * pricing.completionPerMTok) / 1_000_000;
-  }, 0);
+  let amount = 0;
+  for (const call of calls) {
+    const usage = call.usage;
+    // A call with no usage, or with a split the provider never sent, cannot be priced: the price
+    // is unknown, not zero.
+    if (usage === null || usage.promptTokens === null || usage.completionTokens === null) return null;
+    amount += (usage.promptTokens * pricing.promptPerMTok + usage.completionTokens * pricing.completionPerMTok) / 1_000_000;
+  }
   return Math.round(amount * 1_000_000) / 1_000_000;
+}
+
+/** One call as the run row records it: a split we do not know stays unknown, never a zero. */
+function runCalls(calls: AgentCallRecord[]): RunCall[] {
+  return calls.map((call) => {
+    const usage = call.usage;
+    return {
+      stage: call.stage,
+      model: call.model,
+      attempts: call.attempts,
+      durationMs: call.durationMs,
+      usage:
+        usage === null || usage.promptTokens === null || usage.completionTokens === null
+          ? null
+          : { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens },
+    };
+  });
 }
 
 function readSummaries(raw: unknown): HourSummary[] {
@@ -193,7 +236,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           segments: segmentMap,
           utteranceIds: new Set(timeline.utterances.map((utterance) => utterance.id)),
         });
-        if (extracted.events.length === 0) deps.log.warn('agent.no_events', { day, runId: activeRunId });
+        if (extracted.events.length === 0) throw new NoEventsError();
 
         const utteranceById = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs, text: utterance.text }]));
         const utteranceLocations = new Map(timeline.utterances.map((utterance) => [utterance.id, { segmentId: utterance.segmentId, offsetMs: utterance.offsetMs }]));
@@ -223,6 +266,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
                 summaries,
                 memory: memoryText,
                 preferences: preferencesLines(aggregate),
+                suppressed: aggregate.suppressed,
               }),
             ),
           ),
@@ -275,6 +319,9 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           });
         }
 
+        // A model call takes minutes, so the day can be deleted (v0.1.8 retention) while we wait on it.
+        // Writing the cards back would show text of audio the user already deleted, so give the run up.
+        if (deps.db.listDaySegments(day).length === 0) throw new DayDeletedError();
         deps.db.replaceDayCards(day, cards);
 
         // docs/04 §7.6: the memory patch is the third call, and it must never cost us the day.
@@ -316,7 +363,8 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
         const tokens = totalTokens(calls);
         const cost = totalCost(calls, deps.pricing);
         const finished = now().toISOString();
-        deps.db.finishRun(activeRunId, { finished, tokens, cost, status: 'done', error: null, stage: 'done', calls });
+        const recorded = runCalls(calls);
+        deps.db.finishRun(activeRunId, { finished, tokens, cost, status: 'done', error: null, stage: 'done', calls: recorded });
         const run: RunRecord = {
           id: activeRunId,
           day,
@@ -327,7 +375,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
           status: 'done',
           stage: 'done',
           error: null,
-          calls: calls as RunCall[],
+          calls: recorded,
         };
 
         deps.log.info('agent.run', {
@@ -368,7 +416,7 @@ export function createCardPipeline(deps: CardPipelineDeps): CardPipeline {
             cost: totalCost(calls, deps.pricing),
             status: 'failed',
             error: reason,
-            calls: calls as RunCall[],
+            calls: runCalls(calls),
           });
           deps.log.error('agent.run_failed', {
             day,

@@ -115,8 +115,9 @@ function blankTrimmed(lines: string[]): string[] {
 }
 
 /**
- * Entries are one line or one paragraph: a blank line ends an entry, and a bullet line starts a
- * new entry when the current one is also a single bullet line.
+ * Entries are one line or one paragraph: a blank line ends an entry, and a bullet line starts a new
+ * entry whenever the current entry is itself a bullet — its continuation lines stay with it, so a
+ * bullet never swallows the next one.
  */
 function parseEntries(lines: string[]): string[] {
   const entries: string[] = [];
@@ -131,11 +132,24 @@ function parseEntries(lines: string[]): string[] {
       close();
       continue;
     }
-    if (/^-\s+/.test(line) && current.length === 1 && /^-\s+/.test(current[0]!)) close();
+    if (/^-\s+/.test(line) && /^-\s+/.test(current[0] ?? '')) close();
     current.push(line.replace(/\s+$/, ''));
   }
   close();
   return entries;
+}
+
+/** Characters that let a patch write structure instead of content: a name is one line, no `#`. */
+const SECTION_SHAPE = /[\r\n]|^#/;
+/** A Markdown heading line; the store writes its own headings, the model only writes entries. */
+const TEXT_HEADING = /^#{1,6}\s/m;
+
+function injectedSection(section: string): boolean {
+  return SECTION_SHAPE.test(section);
+}
+
+function injectedText(text: string): boolean {
+  return TEXT_HEADING.test(text);
 }
 
 function parseDoc(text: string): MemoryDoc {
@@ -274,6 +288,14 @@ export function createMemoryStore(options: { dir: string; limits?: Partial<Memor
 
       const section = patch.section.trim();
       if (section === '') return outcome(patch, { applied: false, reason: 'empty_section', charsBefore, charsAfter: charsBefore, file });
+      // A patch names one section and adds entries inside it. A newline or a heading in either
+      // field would rewrite the file's structure and plant sections the model never owned.
+      if (injectedSection(section)) {
+        return outcome(patch, { applied: false, reason: 'invalid_section', charsBefore, charsAfter: charsBefore, file });
+      }
+      if (injectedText(patch.text)) {
+        return outcome(patch, { applied: false, reason: 'invalid_text', charsBefore, charsAfter: charsBefore, file });
+      }
       const incoming = parseEntries(patch.text.split('\n'));
       if (incoming.length === 0) return outcome(patch, { applied: false, reason: 'empty_text', charsBefore, charsAfter: charsBefore, file });
 
@@ -351,9 +373,17 @@ export function parseMemoryPatches(raw: unknown): { patches: MemoryPatch[]; reje
       rejected.push({ index, reason: 'empty_section' });
       continue;
     }
+    if (injectedSection(section)) {
+      rejected.push({ index, reason: 'invalid_section' });
+      continue;
+    }
     const text = typeof entry.text === 'string' ? entry.text.trim() : '';
     if (text === '') {
       rejected.push({ index, reason: 'empty_text' });
+      continue;
+    }
+    if (injectedText(text)) {
+      rejected.push({ index, reason: 'invalid_text' });
       continue;
     }
     patches.push({ file, op, section, text });

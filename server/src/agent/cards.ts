@@ -4,6 +4,8 @@
  * strings and missing citations are normalised or dropped here, never deeper in the pipeline.
  */
 
+import { SHELL_CLASSES } from './sanitize.ts';
+
 export const DEFAULT_EVIDENCE_MS = 15_000;
 export const MAX_CARDS_PER_DAY = 12;
 export const MAX_TITLE_CHARS = 20;
@@ -84,8 +86,10 @@ export function isTemplateName(value: string): boolean {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
+/** Cuts by Unicode code point: slicing utf-16 units can leave half a surrogate pair behind. */
 function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+  const chars = [...value];
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join('')}…`;
 }
 
 function asObject(value: unknown): Record<string, unknown> | undefined {
@@ -297,7 +301,7 @@ export function parseGenerationCards(raw: unknown, context: CardContext): { card
     }
 
     const classes = [...new Set(asStringList(item.classes).map((name) => name.trim()))]
-      .filter((name) => CLASS_NAME.test(name))
+      .filter((name) => CLASS_NAME.test(name) && !SHELL_CLASSES.includes(name))
       .slice(0, 10);
 
     cards.push({ template, title, html, classes, eventIds, evidence });
