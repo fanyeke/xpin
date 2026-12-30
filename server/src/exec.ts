@@ -1,4 +1,4 @@
-import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {spawn, type ChildProcess} from 'node:child_process';
 
 export type ExecResult = { stdout: string; stderr: string };
 
@@ -81,7 +81,7 @@ export function runCommand(bin: string, args: string[], options?: RunOptions): P
 }
 
 /** SIGKILL the child's process group when it has one, else the child itself. Never throws. */
-function killGroup(child: ChildProcessWithoutNullStreams): void {
+function killGroup(child: ChildProcess): void {
   try {
     if (child.pid !== undefined && process.platform !== 'win32') {
       process.kill(-child.pid, 'SIGKILL');
