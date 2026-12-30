@@ -1,6 +1,6 @@
 # 控制与保留（按天删除、30 天保留、管理页）
 
-v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 24 小时后删除），本版只做电脑端：按天删除、保留策略、管理页。
+v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 24 小时后删除），本版只做电脑端：按天删除、保留策略、管理页。接口与环境变量总表见 [server.md](server.md)。
 
 对应 docs/04：§5.5 删除、§5.7 / §9.3 保留策略、§8.4 管理页、接口表 `DELETE /v1/days/{day}?confirm=1`。
 
@@ -14,7 +14,7 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 
 非法值直接报错退出，不悄悄退回默认值。`XPIN_TRANSCRIPT_RETENTION_DAYS` 小于 `XPIN_RETENTION_DAYS` 也报错：那样原音会活得比自己的转写还久，"原音 30 天"这条规则等于失效。
 
-`docs/dev/server.md` 的环境变量表是 v0.1.0 写的，这三项在本文。
+`docs/dev/server.md` 的环境变量总表列了这三项，本文只解释它们的取值约束。
 
 ## 按天删除
 
@@ -24,7 +24,7 @@ v0.1.8 的手机端清理已由 v0.1.2 完成（服务端确认后，本地 WAV 
 - 没有 `confirm=1` → 400 `{ error: "confirm_required" }`，什么都不删。`confirm=0`、`confirm=true` 都不算。
 - `day` 不是 `YYYY-MM-DD` → 400 `invalid_day`；这天没有任何数据 → 404 `unknown_day`。
 - 删的是标星的天 → 409 `{ error: "day_starred" }`。要么先取消标星，要么带 `?force=1`；强制删除会把标星行一起删掉。
-- 成功 → 200，返回 `{ day, rows, bytes, files, fileErrors, forced }`：`rows` 是各表删掉的行数，`files` 是确实删掉的文件，`bytes` 是删前原音占用的字节数。
+- 成功 → 200，返回 `{ status: "deleted", day, rows, bytes, files, fileErrors, forced }`：`status` 恒为 `deleted`；`rows` 是各表删掉的行数；`bytes` 是删前原音占用的字节数；`files` 是对象 `{ audioDir, inboxFiles[], timelineFile }`——`audioDir` 与 `timelineFile` 是布尔（确实删掉才为 true），`inboxFiles` 是确实删掉的 inbox 源文件名数组。
 
 级联范围（先删库、再删文件）：
 

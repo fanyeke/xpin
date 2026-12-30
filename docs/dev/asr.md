@@ -1,6 +1,6 @@
 # 转写提供方、配对与状态接口（v0.1.3）
 
-v0.1.3 把转写从"只有 whisper"改成"可插拔的提供方链"，默认本地 SenseVoice，失败回退 whisper.cpp；同一版加了手机要用的配对、状态接口，以及转写质量看板和管理页的基础。整条链路的跑法见 [电脑端服务](server.md)。
+v0.1.3 把转写从"只有 whisper"改成"可插拔的提供方链"，默认本地 SenseVoice，失败回退 whisper.cpp；同一版加了手机要用的配对、状态接口，以及转写质量看板和管理页的基础。整条链路的跑法见 [电脑端服务](server.md)。接口与环境变量总表见 [server.md](server.md)。
 
 ## 提供方接口（docs/04 §6.2）
 
@@ -116,7 +116,7 @@ curl -X POST http://127.0.0.1:8787/v1/pair -H 'content-type: application/json' -
 # 401 {"error":"invalid_pairing_code"}   错码、过期、已经用过都走这个
 ```
 
-4. 之后手机的请求都带 `Authorization: Bearer <token>`。**必须带 token 的接口**：`PUT /v1/segments/{id}`（含 `POST /v1/segments` 别名）、`GET /v1/status`、`/v1/inbox/*`（v0.1.4 的卡片路由，鉴权先到位）。不对或没带 → `401 {"error":"unauthorized"}`，请求体一个字节都不会落盘。
+4. 之后手机的请求都带 `Authorization: Bearer <token>`。**始终要 token 的接口**：`PUT /v1/segments/{id}`（含 `POST /v1/segments` 别名）、`GET /v1/status`、`DELETE /v1/days`、`POST /v1/health`（v0.1.x 修复中）。其余接口 loopback 开放、LAN 要 token，规则见 [server.md](server.md)。不对或没带 → `401 {"error":"unauthorized"}`，请求体一个字节都不会落盘。
 5. 只监听本机（`127.0.0.1` / `localhost` / `::1`）时，页面和读取接口不鉴权，`data/inbox/` 拖文件的流程不需要 token（本机 `/admin`、`/admin/asr` 也不鉴权）。一旦 `XPIN_HOST` 是 `0.0.0.0` 这类局域网地址，除 `/pair` 与 `/v1/pair` 外**所有**接口都要 token，`/pair` 与 `/v1/pair` 保持开放，否则手机没法加入。
 6. 测试与 CI 用 `XPIN_SKIP_AUTH=1` 跳过校验；真实 token 的路径在 `test/auth-http.test.ts` 里覆盖（配对码、错码、过期、一次性、带 token 200、无 token 401）。
 
@@ -129,6 +129,7 @@ curl -H 'Authorization: Bearer <token>' 'http://127.0.0.1:8787/v1/status?day=202
 
 - `received` 是**当天索引里的分段总数**（不是"待转写"），手机用它核对上传是否到达；`transcribed` 是状态为 `transcribed` 的数量；`segmentIds` 是当天的全部分段 id。失败和待转写的分辨留给后续版本。
 - `day` 不是 `YYYY-MM-DD` 或没给 → `400 {"error":"invalid_day"}`；这一天没有音频 → 200 且三个计数都是 0 和空数组。
+- 按天删除的墓碑上线后，响应多一个 `deletedAt`（毫秒或 null）：手机核对时不得重传墓碑之前的分段。v0.1.x 修复中，服务端还没这个字段。
 
 ## 缺口记录（6.6、5.4）
 

@@ -2,6 +2,8 @@
 
 写于 2026-12-30，对应 issue [#3](https://github.com/fanyeke/xpin/issues/3)。范围是 [04 文档第 5 节](../04-架构与技术拆解.md) v0.1.1 的 L1 1.1–1.3、L2 2.1–2.2、L3 3.1/3.2/3.4/3.5/3.7、L4 4.2 简版。录音、切分、落盘、上传全部在 Kotlin 前台服务里，React Native 只做界面和薄桥接。
 
+**已被替代的部分**：`UploadQueue.kt` 已删，队列是 SQLite 的 `SegmentQueue.kt`，重试由 `QueueUploader.kt` + `UploadBackoff.kt` 指数退避（5 秒 / 10 秒 / 30 秒 / 2 分钟 / 10 分钟，最多 10 次）；配对 token 不再明文存 SharedPreferences，改为 Android Keystore 的 AES/GCM 密文（`SecretCipher.kt`）；v0.1.9 加了 `BootReceiver.kt`，开机只发「需要你点一下开始」的通知，不启动前台服务。录音与上传的主体仍按本页。队列与退避看 [stability.md](stability.md)，保活看 [keepalive.md](keepalive.md)。
+
 ## 1. 模块结构
 
 Kotlin 源码在 `phone/android/app/src/main/java/com/xpin/recording/`。
@@ -23,7 +25,7 @@ Kotlin 源码在 `phone/android/app/src/main/java/com/xpin/recording/`。
 | `TimeFormats.kt` | ISO 8601（含时区偏移）与本地日键、通知时长格式 |
 | `ServerUrl.kt` | 地址归一化：去空白/尾斜杠，缺 scheme 补 `http://` |
 | `SegmentUploader.kt` | `PUT /v1/segments/{id}`、上传头、响应到 `UploadOutcome` 的映射（OkHttp） |
-| `UploadQueue.kt` | 顺序上传队列：5 秒重试、最多 6 次重试；放弃的段留在磁盘等下次服务启动 |
+| `UploadQueue.kt`（已删） | 顺序上传队列：5 秒重试、最多 6 次重试；放弃的段留在磁盘等下次服务启动。v0.1.2 起由 `SegmentQueue.kt` / `QueueUploader.kt` / `UploadBackoff.kt` 替代 |
 
 ### Android 适配层
 
@@ -85,7 +87,7 @@ Kotlin 源码在 `phone/android/app/src/main/java/com/xpin/recording/`。
 | `X-Xpin-Prev-Gap-Ms` | 与上一段的间隔；会话第一段省略，连续段为 `0` |
 | `X-Xpin-Interruption-Before` | `none` / `call` / `focus-loss` / `pause` |
 
-响应与重试：2xx 与 409 视为已送达；401 视为终止（不重试、保留待上传）；其它状态与网络异常按失败处理，等待 5 秒后重试，最多重试 6 次（总请求 1+6 次），仍失败则留在磁盘等下次服务启动再试。未配置服务器地址时直接跳过（不发请求、不空转重试）。保存设置后若服务在运行，会清掉本次会话的放弃集合并重新扫描待上传。
+响应与重试：2xx 与 409 视为已送达；401 视为终止（不重试、保留待上传）；其它状态与网络异常按失败处理，等待 5 秒后重试，最多重试 6 次（总请求 1+6 次），仍失败则留在磁盘等下次服务启动再试。未配置服务器地址时直接跳过（不发请求、不空转重试）。保存设置后若服务在运行，会清掉本次会话的放弃集合并重新扫描待上传。v0.1.2 起改成指数退避、最多 10 次，见 [stability.md](stability.md)。
 
 ## 5. 如何运行
 

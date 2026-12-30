@@ -1,6 +1,6 @@
 # 主题包与动效（server v0.1.7）
 
-v0.1.7 把网页端从现在的一页一色改成「读同一份主题包清单，切一次主题三页都变」。设计事实来源是 [`design/DESIGN.md`](../../design/DESIGN.md) 与 [`design/themes/themes.json`](../../design/themes/themes.json)；本文件记录服务端怎么读它、页面外壳怎么用、动效按什么规则落地。
+v0.1.7 把网页端从现在的一页一色改成「读同一份主题包清单，切一次主题三页都变」。设计事实来源是 [`design/DESIGN.md`](../../design/DESIGN.md) 与 [`design/themes/themes.json`](../../design/themes/themes.json)；本文件记录服务端怎么读它、页面外壳怎么用、动效按什么规则落地。接口与环境变量总表见 [server.md](server.md)。
 
 ## 清单读取（`server/src/web/theme.ts`）
 
@@ -29,7 +29,7 @@ design/themes/
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/v1/themes` | 清单 JSON（`{schemaVersion, default, themes[]}`，与 `themes.json` 同形），手机端用 |
+| GET | `/v1/themes` | 清单 JSON（`{schemaVersion, default, themes[]}`，与 `themes.json` 同形）。手机端不读这个接口，直接读 `/themes/themes.json` 原文件（[inbox-app.md](inbox-app.md)） |
 | POST | `/v1/theme` | 体 `{id}`：写 cookie `xpin_theme=<id>; Path=/; Max-Age=31536000; SameSite=Lax`，返回 `{theme}`；未知 id 回落 default 并把 default 写进 cookie；体坏了 400 `invalid_body`，没有 id 400 `invalid_theme` |
 | GET | `/theme/<id>?next=<path>` | 切换器用的纯链接：写 cookie 后 303 回到 `next`。`next` 只接受本机路径，其他（`//host`、带 scheme、带 `\`、带换行）一律回 `/` |
 | GET | `/themes/<path>` | `design/themes/` 下的静态资源：图片 `cache-control: public, max-age=3600`，清单 `public, max-age=60, must-revalidate`；带 `..` 或绝对路径 404 |
@@ -117,7 +117,7 @@ npx vitest run test/theme.test.ts test/page-shell.test.ts test/page-motion.test.
 ## 已知缺口
 
 - `/admin`、`/pair` 不在 v0.1.6 这条基线上（见上「页面怎么接」），所以本版的主题外壳只覆盖时间轴页与收件箱页；`/admin` 的表格与保留逻辑由 v0.1.8 负责，合到那条线上时按上面三行接一次 `renderPage`。
-- 手机端的主题切换与手机端动效由 v0.1.5 负责；本版只提供 `GET /v1/themes` 与同一份清单。
+- 手机端的主题切换与手机端动效由 v0.1.5 负责；本版只提供 `GET /v1/themes` 与同一份清单。手机实际读的是 `/themes/themes.json` 原文件。
 - 手机端若要「跟着网页端走」，需要读 `xpin_theme` cookie 或自己存本地偏好；本版没有做跨端同步（没有账号体系）。
 - `?theme=` 只在没有 cookie 时生效（优先级如此）；想换主题请用切换器或 `/theme/<id>`，它们会写 cookie。
 - 主题包的 `motion` 字段没被网页消费；`--star`、`--scrim`、`--shadow-card` 等非主题色仍是设计稿常量，不随包变化。

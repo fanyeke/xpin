@@ -1,6 +1,6 @@
 # 卡片 Agent 与收件箱（server v0.1.4）
 
-v0.1.4 电脑端从「看得见」走到「读懂」：一天的转写交给模型，走两步——先抽事件，再写卡片——每张卡片是一个 HTML 模板、带可回听的出处，落在收件箱页里。服务端渲染 + 一小段 JS，没有前端框架。
+v0.1.4 电脑端从「看得见」走到「读懂」：一天的转写交给模型，走两步——先抽事件，再写卡片——每张卡片是一个 HTML 模板、带可回听的出处，落在收件箱页里。服务端渲染 + 一小段 JS，没有前端框架。接口与环境变量总表见 [server.md](server.md)。
 
 ## 本地跑一次
 
@@ -67,13 +67,13 @@ open http://127.0.0.1:8787/inbox/$(date +%F)
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/v1/inbox/{day}/generate[?force=1]` | 同步跑完整条流水线并返回 `{day, cards, run, events, dropped, degraded}`。已有卡片且没 `force=1` → 409 `already_generated`；正在生成 → 409 `generating`；这天没有转写 → 404 `unknown_day`；没配模型 → 503 `agent_not_configured`；模型失败 → 502 `agent_failed` + `detail` |
+| POST | `/v1/inbox/{day}/generate[?force=1]` | 同步跑完整条流水线并返回 `{day, cards, run, events, dropped, degraded}`。v0.1.6 起默认 202 + `runId`、`?sync=1` 才同步返回（[memory.md](memory.md)）。已有卡片且没 `force=1` → 409 `already_generated`；正在生成 → 409 `generating`；这天没有转写 → 404 `unknown_day`；没配模型 → 503 `agent_not_configured`；模型失败 → 502 `agent_failed` + `detail` |
 | GET | `/v1/inbox/{day}` | `{day, cards}`，卡片含 html 与 feedback |
 | POST | `/v1/cards/{id}/feedback` | 体 `{feedback: useful\|not_useful\|dont_show_again}`，写入并返回 `{card}`；值不合法 400 `invalid_feedback`，体坏了 400 `invalid_body`，不存在的卡片 404 `unknown_card` |
 | GET | `/inbox/{day}` | 网页收件箱（`?filter=feedback`、`?theme=<id>`） |
 | GET | `/themes/<path>` | `design/themes/` 下的静态资源（封面、清单）；带 `..` 或绝对路径一律 404 |
 
-鉴权本版没做（docs/04 §8.5 是 v0.1.2），默认只听 `127.0.0.1`。
+本版没做鉴权（docs/04 §8.5 是 v0.1.2），默认只听 `127.0.0.1`；现行的 token 规则见 [server.md](server.md)。
 
 ## 收件箱页（`src/web/inbox-page.ts`）
 

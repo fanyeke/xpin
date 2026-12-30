@@ -99,7 +99,9 @@ WebView 侧再加一层：`originWhitelist={['about:blank']}`、`onShouldStartLo
 | 封面 | `GET {server}/themes/<cover>` | `coverUrl(theme)` 拼出地址，首页 `Screen` 的 `coverUri` 直接加载 |
 | 听原音 | `GET {server}/v1/audio/{segmentId}` + `Range: bytes=start-end` | 原生侧下载切片再播放；`start = 44 + offsetMs×32`，长度 `durationMs×32` |
 
-对接续约定：所有请求沿用 v0.1.2 的方式带 `Authorization: Bearer <token>`；**401 单独抛 `UnauthorizedError`**，界面提示「需要重新配对」并回到首页，不当成空数据；没填电脑地址时不发请求（`还没配置电脑地址`）。
+对接续约定：所有**接口**请求沿用 v0.1.2 的方式带 `Authorization: Bearer <token>`；**401 单独抛 `UnauthorizedError`**，界面提示「需要重新配对」并回到首页，不当成空数据；没填电脑地址时不发请求（`还没配置电脑地址`）。
+
+封面例外：`coverUrl(theme)` 拼出的是裸地址，交给 `<Image>` 直接下载，带不上 token。本机模式下 `/themes/*` 开放，所以没问题；LAN 模式下 `/themes/*` 要 token，封面会 401。v0.2 待办（改成带 token 取图，或在 LAN 下放开封面）。
 
 电脑端（v0.1.4 分支）`POST /v1/cards/{id}/feedback` 只接受三个非空值，撤销用的 `null` 是与电脑端约定的新值；电脑端尚未接受时，撤销会得到 400 并显示提示，本地状态仍然回滚。
 

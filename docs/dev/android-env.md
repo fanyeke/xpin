@@ -126,7 +126,7 @@ git -c credential.helper= -c credential.helper='!gh auth git-credential' push -u
 - 模拟器没有麦克风。`-no-audio` 只是不占用主机音频设备，AudioRecord 在模拟器上拿不到真实声音，v0.1.1 的采集与 VAD 必须真机验证。
 - 前台服务、打断恢复、OEM 保活在模拟器上测不了（见 [04 文档第 8 节](../04-架构与技术拆解.md)）。
 - 模拟器是 google_apis arm64-v8a 镜像，跑得起 Fabric 和 JNI，但不等于真机的厂商 ROM 行为。
-- `./gradlew testDebugUnitTest` 现在没有测试源码，任务是 NO-SOURCE，`scripts/ci.sh` 的 android 段目前是空跑；v0.1.1 加第一个 Kotlin 单测后才会真检。
+- `./gradlew testDebugUnitTest` 现在真有单测：`phone/android/app/src/test/java/com/xpin/recording/` 下 194 个 `@Test`，`scripts/ci.sh` 的 android 段会真跑（缺 JDK 17 或 Android SDK 时判失败，不静默跳过）。
 - 用 Homebrew 的 `avdmanager list avd` 会看到本机原有的 `jhs34`（android-34）报 Missing system image，那份 SDK 归 Homebrew 管，和本项目的 AVD 无关。
 - RN 模板会带 iOS 工程（`phone/ios`），本项目只做安卓，iOS 那部分没验证过。
 
@@ -135,4 +135,4 @@ git -c credential.helper= -c credential.helper='!gh auth git-credential' push -u
 - 工程结构：`phone/App.tsx` 是 L1 应用层入口，`phone/index.js` 注册组件名 `Xpin`；原生在 `phone/android/app/src/main/java/com/xpin/`（`MainActivity.kt`、`MainApplication.kt`）；版本与 SDK 级别集中在 `phone/android/build.gradle` 的 `ext` 块；包名 `com.xpin`。
 - 加 Kotlin 模块：在 `phone/android/app/src/main/java/com/xpin/` 下按层建包（例如 `recording/`），`ReactContextBaseJavaModule` 子类 + `ReactPackage` 子类，然后在 `MainApplication.kt` 的 `PackageList(this).packages.apply { add(...) }` 里注册。新架构下走 TurboModule 需要 `codegenConfig`，起点可以先照旧桥接。
 - 权限与前台服务：`phone/android/app/src/main/AndroidManifest.xml` 里补 `RECORD_AUDIO`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_MICROPHONE`、`POST_NOTIFICATIONS`，并声明 `foregroundServiceType="microphone"` 的 service；targetSdk 37 下必须声明类型并走 `startForeground`。
-- 测试入口：`app:testDebugUnitTest`（无设备）和 `app:connectedDebugAndroidTest`（要有模拟器或真机）两个任务都存在，但现在没有 `src/test` 和 `src/androidTest` 目录，也没有测试依赖。加测试要在 `phone/android/app/build.gradle` 补 `testImplementation` / `androidTestImplementation` 和 `testInstrumentationRunner`。`scripts/ci.sh` 只跑单测，instrumented 测试要手动开模拟器跑。
+- 测试入口：`app:testDebugUnitTest`（无设备）跑 `app/src/test/java/com/xpin/recording/` 的 JVM 单测；`app:connectedDebugAndroidTest` 需要模拟器或真机，目前没有 `src/androidTest` 目录，instrumented 测试要手动开模拟器跑。`scripts/ci.sh` 只跑单测。`phone/android/app/build.gradle` 里的 `testImplementation` 有 junit、mockwebserver、sqlite-jdbc、org.json 与 onnxruntime。
