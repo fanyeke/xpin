@@ -1,7 +1,7 @@
 import React from 'react';
 import {render, screen} from '@testing-library/react-native';
 import {CardHtml} from '../../src/inbox/CardHtml';
-import {cardDocumentHtml} from '../../src/inbox/cardHtml';
+import {cardDocumentHtml} from '../../src/inbox/cardDocument';
 import {
   cardWhen,
   evidenceDurationMs,

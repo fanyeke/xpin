@@ -1,7 +1,7 @@
 import React, {useMemo, useState} from 'react';
 import {StyleSheet} from 'react-native';
 import {WebView} from 'react-native-webview';
-import {cardDocumentHtml} from './cardHtml';
+import {cardDocumentHtml} from './cardDocument';
 import type {Card} from './types';
 import type {ThemeManifest} from './themeVars';
 
