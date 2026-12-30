@@ -19,6 +19,14 @@ type Props = {
 
 type Phase = 'loading' | 'ready' | 'empty' | 'generating' | 'error';
 
+/**
+ * Fan preview geometry: each back card only exposes the strip above the card in front of it, and
+ * that strip has to hold its padding plus the marker row so the cut never crosses a glyph. Only
+ * the front card carries the title.
+ */
+const FAN_CARD_HEIGHT = 78;
+const FAN_STEP = 26;
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -86,7 +94,8 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
   const fan = cards.slice(0, 3);
   const delivered = deliveredAt(cards);
   const subtitle =
-    `昨天 ${cards.length} 张` + (delivered === null ? '' : ` · ${delivered} 送到`);
+    `昨天的复盘 · ${cards.length} 张` + (delivered === null ? '' : ` · ${delivered} 送到`);
+  const fanHeight = FAN_STEP * Math.max(fan.length - 1, 0) + FAN_CARD_HEIGHT;
 
   return (
     <Card>
@@ -130,14 +139,17 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
             style={[styles.sub, {color: palette?.muted ?? colors.inkMuted}]}>
             {subtitle}
           </Text>
-          <View style={styles.fan}>
+          <View style={{height: fanHeight}}>
             {fan.map((card, index) => (
               <View
                 key={card.id}
                 testID={`fan-card-${index}`}
                 style={[
                   styles.fanCard,
-                  {backgroundColor: palette?.paperRaised ?? colors.paperRaised, top: 28 - index * 14},
+                  {
+                    backgroundColor: palette?.paperRaised ?? colors.paperRaised,
+                    top: FAN_STEP * (fan.length - 1 - index),
+                  },
                   index === 0 ? styles.fanFront : index === 1 ? styles.fanMiddle : styles.fanBack,
                 ]}>
                 <View style={styles.fanHeader}>
@@ -161,9 +173,13 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
                     {cardWhen(card)}
                   </Text>
                 </View>
-                <Text numberOfLines={1} style={[styles.fanTitle, {color: palette?.ink ?? colors.inkPrimary}]}>
-                  {card.title}
-                </Text>
+                {index === 0 ? (
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.fanTitle, {color: palette?.ink ?? colors.inkPrimary}]}>
+                    {card.title}
+                  </Text>
+                ) : null}
               </View>
             ))}
           </View>
@@ -204,9 +220,6 @@ const styles = StyleSheet.create({
   empty: {
     fontSize: 15,
     fontWeight: '600',
-  },
-  fan: {
-    height: 118,
   },
   fanCard: {
     position: 'absolute',

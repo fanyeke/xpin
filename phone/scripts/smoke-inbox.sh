@@ -471,7 +471,7 @@ sleep 3
 
 log "6/10 home shows yesterday's inbox"
 ui_has_text "打开收件箱" && ok "首页出现“打开收件箱”" || bad "首页没有收件箱入口"
-ui_has_text "昨天 6 张" && ok "首页显示“昨天 6 张 … 送到”" || bad "首页没有显示昨天 6 张"
+ui_has_text "昨天的复盘 · 6 张" && ok "首页显示“昨天的复盘 · 6 张 · 送到时间”" || bad "首页没有显示昨天的复盘 6 张"
 if [ "$(grep -ac '"result":"INBOX 200"' "$MOCK_LOG" 2>/dev/null || true)" -gt "$inbox_before_app" ]; then
   ok "mock 收到 App 发来的 GET /v1/inbox/{day}"
 else

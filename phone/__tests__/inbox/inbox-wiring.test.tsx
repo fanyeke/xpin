@@ -27,7 +27,7 @@ describe('首页到收件箱的接线', () => {
     await render(<RecorderApp bridge={bridge} inboxClientFactory={() => client} />);
 
     expect(await screen.findByTestId('inbox-entry-open')).toBeOnTheScreen();
-    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/昨天 6 张/);
+    expect(screen.getByTestId('inbox-entry-subtitle')).toHaveTextContent(/昨天的复盘 · 6 张/);
     expect(screen.getByTestId('cover-image').props.source.uri).toBe(
       'http://10.0.2.2:8790/themes/hoshizora/cover.webp',
     );

@@ -189,6 +189,35 @@ describe('收件箱页 · 卡片堆叠', () => {
   });
 });
 
+describe('收件箱页 · 顶部封面', () => {
+  test('顶部铺当前主题的封面并压一层遮罩，与首页一致', async () => {
+    await setup();
+    await screen.findByTestId('deck-top');
+
+    const cover = screen.getByTestId('inbox-cover');
+    expect(cover.props.source).toEqual({uri: 'http://10.0.2.2:8790/themes/hoshizora/cover.webp'});
+    expect(screen.getByTestId('inbox-cover-mask')).toBeOnTheScreen();
+  });
+
+  test('没有主题包时不画封面，也不留一层空遮罩', async () => {
+    const client = makeFakeInboxClient();
+    await render(
+      <InboxScreen
+        client={client}
+        day={DAY}
+        theme={null}
+        player={makeFakePlayer().player}
+        onBack={jest.fn()}
+        onUnauthorized={jest.fn()}
+      />,
+    );
+    await screen.findByTestId('deck-top');
+
+    expect(screen.queryByTestId('inbox-cover')).toBeNull();
+    expect(screen.queryByTestId('inbox-cover-mask')).toBeNull();
+  });
+});
+
 describe('收件箱页 · 列表模式', () => {
   test('切到列表模式后六张卡片纵向排开', async () => {
     await setup();
