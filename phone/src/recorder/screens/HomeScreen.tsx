@@ -135,14 +135,6 @@ export function HomeScreen({
               title={statusLabel(status)}
               subtitle={`已录 ${formatDuration(status.todayRecordedMs)} · 待上传 ${status.pendingUploads} 段`}
             />
-            <View style={styles.metaRow}>
-              <Mono size={12} color={shared.coverText}>
-                {`已上传 ${status.uploadedCount} 段`}
-              </Mono>
-              <Mono size={12} color={shared.coverText}>
-                {status.batteryPct === null ? '电量 —' : `电量 ${status.batteryPct}%`}
-              </Mono>
-            </View>
           </View>
         }
         bottomBar={
@@ -251,15 +243,6 @@ function SheetBody({
         </View>
       ) : null}
 
-      <Metrics
-        testID="status-metrics"
-        items={[
-          {value: formatDuration(status.todayRecordedMs), label: '今天录音'},
-          {value: String(status.pendingUploads), label: '待上传'},
-          {value: String(status.recentGaps.length), label: '今天缺口'},
-        ]}
-      />
-
       {status.needsPairing ? (
         <Notice>
           <Sans testID="needs-pairing" role="caption" color={tokens.muted}>
@@ -303,6 +286,28 @@ function SheetBody({
         theme={theme}
         onOpen={onOpenInbox}
         onUnauthorized={onNeedsPairing}
+        metrics={
+          // 设计稿的顺序：标题 → 扇形预览 → 指标条 → 按钮。指标条与设备一行都在纸面里，
+          // 画上只留车票。
+          <View style={styles.metricsSlot}>
+            <Metrics
+              testID="status-metrics"
+              items={[
+                {value: formatDuration(status.todayRecordedMs), label: '今天录音'},
+                {value: String(status.pendingUploads), label: '待上传'},
+                {value: String(status.recentGaps.length), label: '今天缺口'},
+              ]}
+            />
+            <View style={styles.metaRow}>
+              <Mono size={11} color={tokens.muted}>
+                {`已上传 ${status.uploadedCount} 段`}
+              </Mono>
+              <Mono size={11} color={tokens.muted}>
+                {status.batteryPct === null ? '电量 —' : `电量 ${status.batteryPct}%`}
+              </Mono>
+            </View>
+          </View>
+        }
       />
 
       <SelfCheckCard keepAlive={keepAlive} onRunSelfCheck={onRunSelfCheck} />
@@ -370,6 +375,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.xs,
+  },
+  metricsSlot: {
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+    marginBottom: spacing.xs,
   },
   sheet: {
     paddingHorizontal: spacing.lg,
