@@ -39,6 +39,7 @@ export function segmentItemWidth(containerWidth: number, count: number): number 
 
 /** Left edge of the raised pill under option `index`. */
 export function segmentIndicatorX(index: number, itemWidth: number): number {
+  'worklet';
   return index * (itemWidth + GAP);
 }
 
