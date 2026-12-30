@@ -73,6 +73,22 @@ class PairingStoreTest {
   }
 
   @Test
+  fun `a token that cannot be encrypted is kept out of storage`() {
+    val store = MapKeyValueStore()
+    val cipher = object : SecretCipher {
+      override fun encrypt(plain: String): String? = null
+      override fun decrypt(payload: String): String? = null
+    }
+    val settings = RecorderSettings(store, cipher = cipher)
+
+    settings.setToken("secret-token")
+
+    assertEquals("nothing is written in the clear", "", store.values["token"])
+    assertEquals("", settings.token())
+    assertFalse(settings.isPaired())
+  }
+
+  @Test
   fun `unpair drops the token and keeps the address for the next pairing`() {
     val store = MapKeyValueStore()
     val settings = RecorderSettings(store, cipher = ReversingCipher())

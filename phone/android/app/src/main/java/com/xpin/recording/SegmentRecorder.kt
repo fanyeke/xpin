@@ -20,9 +20,6 @@ class SegmentRecorder(
   private var currentWriter: WavWriter? = null
 
   override fun onSegmentStarted(info: SegmentInfo) {
-    // A segment opens on VAD speech (or on the first frame with VAD off): the self-check reads
-    // this to tell "nothing to write" from "speech but nothing written".
-    stats.markSpeechAt(nowMs())
     currentWriter = try {
       WavWriter(
         store.tempFile(info.segmentId),
@@ -61,6 +58,10 @@ class SegmentRecorder(
       try {
         store.finalizeSegment(info, deviceId())
         stats.addRecordedMs(nowMs(), info.durationMs)
+        // The self-check reads this to tell "nothing to write" from "speech but nothing written".
+        // Only a segment that was kept counts: a discarded burst must not reset the twenty minute
+        // clock, otherwise a quiet room with stray noise never reports 断流 (issue #11 K9).
+        stats.markSpeechAt(nowMs())
         queue.enqueue(queueEntry(info))
       } catch (e: Exception) {
         log("finalize segment ${info.segmentId} failed", e)

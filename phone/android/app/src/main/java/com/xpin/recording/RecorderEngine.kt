@@ -83,6 +83,9 @@ class RecorderEngine(
     val now = clock.nowMs()
     val gap = lastEndedAtMs?.let { maxOf(0L, now - it) }
     emitGap(now)
+    // The gate keeps up to two seconds of silence and its own byte count across the pause; the
+    // resumed segment must start clean (issue #11 K9).
+    vad?.reset()
     resetOpenSegment()
     beginSegment(startedAtMs = now, prevGapMs = gap, interruptionBefore = reason)
     pauseReason = null

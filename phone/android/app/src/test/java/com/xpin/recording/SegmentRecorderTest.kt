@@ -100,6 +100,33 @@ class SegmentRecorderTest {
   }
 
   @Test
+  fun `a discarded burst does not count as speech for the self-check`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    harness.engine.start()
+    harness.clock.advance(60_000L)
+
+    harness.feed(sinkVoiceFrame(), 20)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    // Nothing was kept, so the "20 minutes without a new segment" clock must not be reset.
+    assertEquals(null, harness.stats.lastSpeechAtMs())
+    harness.close()
+  }
+
+  @Test
+  fun `a kept segment marks the time of the newest speech`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    harness.engine.start()
+
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    val marked = harness.stats.lastSpeechAtMs()
+    assertTrue("speech inside a kept segment counts", marked != null && marked >= 1_700_000_000_000L)
+    harness.close()
+  }
+
+  @Test
   fun `a burst the VAD discards never reaches the queue or the stats`() {
     val harness = SinkHarness(temp.root, vadEnabled = true)
     harness.engine.start()
