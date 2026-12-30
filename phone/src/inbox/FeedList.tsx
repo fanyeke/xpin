@@ -1,7 +1,7 @@
 import React from 'react';
 import {ScrollView, StyleSheet, Text, View} from 'react-native';
 import {colors, spacing} from '../recorder/theme';
-import {CardShell} from './CardShell';
+import {CardShell} from '../ui/CardShell';
 import {feedbackLabel} from './format';
 import {themePalette, type ThemeManifest} from './themeVars';
 import type {Card, Evidence, FeedbackValue} from './types';

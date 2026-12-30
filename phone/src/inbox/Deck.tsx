@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useRef} from 'react';
 import {Animated, StyleSheet, useWindowDimensions, View} from 'react-native';
 import {radii} from '../recorder/theme';
-import {CardShell} from './CardShell';
+import {CardShell} from '../ui/CardShell';
 import {swipeDecision} from './swipe';
 import type {ThemeManifest} from './themeVars';
 import type {Card, Evidence, FeedbackValue, SwipeDirection} from './types';
