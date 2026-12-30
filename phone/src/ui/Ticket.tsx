@@ -68,13 +68,15 @@ export function Ticket({
           <View key={index} style={[styles.dash, {backgroundColor: theme.line}]} />
         ))}
       </View>
-      <View style={[styles.dotRing, {borderColor: theme.line, backgroundColor: theme.paper}]}>
+      <View
+        testID={testID === undefined ? undefined : `${testID}-dot-ring`}
+        style={[styles.dotRing, {borderColor: theme.line, backgroundColor: theme.paper}]}>
         <View
           testID={testID === undefined ? undefined : `${testID}-dot`}
           style={[styles.dot, {backgroundColor: dotColor}]}
         />
       </View>
-      <View style={styles.body}>
+      <View testID={testID === undefined ? undefined : `${testID}-body`} style={styles.body}>
         <Serif testID={titleTestID} role="heading" size={17} color={theme.ink}>
           {title}
         </Serif>
@@ -90,6 +92,8 @@ const styles = StyleSheet.create({
   ticket: {
     flexDirection: 'row',
     alignItems: 'flex-start',
+    // 设计稿里车票是贴着左边的一张存根，宽度随文字走，不铺满整行。
+    alignSelf: 'flex-start',
     paddingLeft: 44,
     paddingRight: 14,
     paddingVertical: 10,
@@ -108,24 +112,27 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 1,
   },
+  // 设计稿 `.ticket .st`：18 的实心点，外面 2px 纸色间隙，再套 1px 细线（合计 24）。
   dotRing: {
     position: 'absolute',
-    left: 8,
-    top: 10,
-    width: 18,
-    height: 18,
+    left: 5,
+    top: 7,
+    width: 24,
+    height: 24,
     borderRadius: radii.pill,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dot: {
-    width: 10,
-    height: 10,
+    width: 18,
+    height: 18,
     borderRadius: radii.pill,
   },
   body: {
-    flex: 1,
+    // 不能用 flex: 1：行向容器里的 flex-grow 子节点会把整行的宽度顶成可用宽度，
+    // 车票就又被拉满整行了。
+    flexShrink: 1,
     gap: spacing.xs,
   },
 });
