@@ -29,6 +29,8 @@ type Props = {
   icon?: IconName;
   style?: StyleProp<ViewStyle>;
   height?: number;
+  /** Dense variant for the four record controls: 44 high, tighter padding, smaller label. */
+  compact?: boolean;
   accessibilityLabel?: string;
 };
 
@@ -42,7 +44,8 @@ export function GlassButton({
   disabled = false,
   icon,
   style,
-  height = 52,
+  height,
+  compact = false,
   accessibilityLabel,
 }: Props) {
   const theme = useTheme();
@@ -76,7 +79,8 @@ export function GlassButton({
       }}
       style={[
         styles.button,
-        {height, borderRadius: radii.pill},
+        compact && styles.compactButton,
+        {height: height ?? (compact ? 44 : 52), borderRadius: radii.pill},
         primary
           ? {backgroundColor: theme.accent}
           : [
@@ -98,7 +102,7 @@ export function GlassButton({
           <Icon name={icon} size={18} color={textColor} />
         </View>
       ) : null}
-      <Sans bold size={15} color={textColor} style={styles.label}>
+      <Sans bold size={compact ? 14 : 15} color={textColor} style={compact ? styles.compactLabel : styles.label}>
         {label}
       </Sans>
     </AnimatedPressable>
@@ -127,8 +131,14 @@ const styles = StyleSheet.create({
   icon: {
     marginRight: spacing.sm,
   },
+  compactButton: {
+    paddingHorizontal: spacing.sm,
+  },
   label: {
     // design `.btn`: letter-spacing .14em on the label, the only wide tracking besides titles.
     letterSpacing: 2.1,
+  },
+  compactLabel: {
+    letterSpacing: 1.2,
   },
 });

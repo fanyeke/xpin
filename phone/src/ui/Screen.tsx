@@ -166,7 +166,7 @@ export function Screen({
           {body}
         </Sheet>
       ) : (
-        <View style={styles.overlay}>{children}</View>
+        <View style={[styles.overlay, contentStyle]}>{children}</View>
       )}
 
       {bottomBar !== undefined ? (

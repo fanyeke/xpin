@@ -1,10 +1,12 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {StyleSheet, Text, View} from 'react-native';
-import {Card, Notice, PillButton} from '../recorder/components';
-import {colors, fonts, radii, spacing} from '../recorder/theme';
+import {StyleSheet, View} from 'react-native';
+import {GlassButton} from '../ui/GlassButton';
+import {Mono, Sans, Serif} from '../ui/text';
+import {useTheme} from '../ui/theme';
+import {radii, shadows, spacing} from '../ui/tokens';
 import {deliveredAt, UnauthorizedError, type InboxClient} from './api';
 import {cardWhen, templateAccent, templateLabel} from './format';
-import {themePalette, type ThemeManifest} from './themeVars';
+import type {ThemeManifest} from './themeVars';
 import type {Card as InboxCard} from './types';
 
 type Props = {
@@ -15,6 +17,8 @@ type Props = {
   theme: ThemeManifest | null;
   onOpen: () => void;
   onUnauthorized: () => void;
+  /** Slot under the fan preview, before the action button (the home screen's metric strip). */
+  metrics?: React.ReactNode;
 };
 
 type Phase = 'loading' | 'ready' | 'empty' | 'generating' | 'error';
@@ -32,22 +36,24 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Home-screen entry for yesterday's inbox (design/index.html #p1): three cards fanned with only
- * their template marker and title, the count and arrival time, and a way in. With no cards it
- * offers to generate them and shows the stage the computer reports while it works.
+ * Home-screen entry for yesterday's inbox (design/index.html #p1): the serif title, the mono
+ * count and arrival time, three cards fanned with only their marker and title, then the way in.
+ * With no cards it offers to generate them and shows the stage the computer reports while it works.
  */
-export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) {
+export function InboxEntry({client, day, theme, onOpen, onUnauthorized, metrics}: Props) {
+  const tokens = useTheme();
   const [cards, setCards] = useState<InboxCard[]>([]);
   const [phase, setPhase] = useState<Phase>(client === null ? 'error' : 'loading');
   const [progress, setProgress] = useState<string>('正在生成…');
   const [error, setError] = useState<string | null>(null);
-  const palette = themePalette(theme);
 
   useEffect(() => {
     let cancelled = false;
-    if (client === null) return () => {
-      cancelled = true;
-    };
+    if (client === null) {
+      return () => {
+        cancelled = true;
+      };
+    }
     setPhase('loading');
     client
       .fetchInbox(day)
@@ -98,47 +104,53 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
   const fanHeight = FAN_STEP * Math.max(fan.length - 1, 0) + FAN_CARD_HEIGHT;
 
   return (
-    <Card>
-      <Text style={[styles.title, {color: palette?.ink ?? colors.inkPrimary}]}>今早的收件箱</Text>
+    <View style={styles.root}>
+      <Serif testID="inbox-entry-title" role="title" color={tokens.ink}>
+        今早的收件箱
+      </Serif>
 
       {client === null ? (
-        <Text testID="inbox-entry-offline" style={[styles.hint, {color: palette?.muted ?? colors.inkMuted}]}>
+        <Mono testID="inbox-entry-offline" size={12} color={tokens.muted}>
           还没连上电脑，配好地址后这里会出现昨天的卡片
-        </Text>
+        </Mono>
       ) : null}
 
       {phase === 'loading' ? (
-        <Text style={[styles.hint, {color: palette?.muted ?? colors.inkMuted}]}>正在读昨天的卡片…</Text>
+        <Mono size={12} color={tokens.muted}>
+          正在读昨天的卡片…
+        </Mono>
       ) : null}
 
       {phase === 'generating' ? (
-        <Text testID="inbox-entry-progress" style={[styles.hint, {color: palette?.muted ?? colors.inkMuted}]}>
+        <Mono testID="inbox-entry-progress" size={12} color={tokens.muted}>
           {progress}
-        </Text>
+        </Mono>
       ) : null}
 
       {phase === 'empty' ? (
         <>
-          <Text style={[styles.empty, {color: palette?.ink ?? colors.inkPrimary}]}>还没生成</Text>
-          <Text style={[styles.hint, {color: palette?.muted ?? colors.inkMuted}]}>
+          <Sans bold color={tokens.ink}>
+            还没生成
+          </Sans>
+          <Sans role="caption" color={tokens.muted}>
             昨天的卡片还没做过。生成会读昨天的转写，抽出事件写成卡片。
-          </Text>
+          </Sans>
         </>
       ) : null}
 
       {error !== null ? (
-        <Notice>
-          <Text testID="inbox-entry-error">{error}</Text>
-        </Notice>
+        <View style={[styles.notice, {backgroundColor: tokens.paper2, borderRadius: radii.tag}]}>
+          <Sans testID="inbox-entry-error" role="caption" color={tokens.muted}>
+            {error}
+          </Sans>
+        </View>
       ) : null}
 
       {phase === 'ready' ? (
         <>
-          <Text
-            testID="inbox-entry-subtitle"
-            style={[styles.sub, {color: palette?.muted ?? colors.inkMuted}]}>
+          <Mono testID="inbox-entry-subtitle" size={12} color={tokens.muted}>
             {subtitle}
-          </Text>
+          </Mono>
           <View style={{height: fanHeight}}>
             {fan.map((card, index) => (
               <View
@@ -147,9 +159,10 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
                 style={[
                   styles.fanCard,
                   {
-                    backgroundColor: palette?.paperRaised ?? colors.paperRaised,
+                    backgroundColor: tokens.card,
                     top: FAN_STEP * (fan.length - 1 - index),
                   },
+                  shadows.card,
                   index === 0 ? styles.fanFront : index === 1 ? styles.fanMiddle : styles.fanBack,
                 ]}>
                 <View style={styles.fanHeader}>
@@ -159,26 +172,24 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
                       {
                         backgroundColor:
                           templateAccent(card.template) === 'accent2'
-                            ? palette?.accent2 ?? colors.accentSecondary
+                            ? tokens.accent2
                             : templateAccent(card.template) === 'accent3'
-                              ? palette?.accent3 ?? colors.accentTertiary
-                              : palette?.accent ?? colors.accentPrimary,
+                              ? tokens.accent3
+                              : tokens.accent,
                       },
                     ]}
                   />
-                  <Text style={[styles.fanTemplate, {color: palette?.muted ?? colors.inkMuted}]}>
+                  <Mono size={11} color={tokens.muted}>
                     {templateLabel(card.template)}
-                  </Text>
-                  <Text style={[styles.fanWhen, {color: palette?.muted ?? colors.inkMuted}]}>
+                  </Mono>
+                  <Mono size={11} color={tokens.muted} style={styles.fanWhen}>
                     {cardWhen(card)}
-                  </Text>
+                  </Mono>
                 </View>
                 {index === 0 ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.fanTitle, {color: palette?.ink ?? colors.inkPrimary}]}>
+                  <Serif role="heading" size={15} color={tokens.ink} numberOfLines={1}>
                     {card.title}
-                  </Text>
+                  </Serif>
                 ) : null}
               </View>
             ))}
@@ -186,11 +197,13 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
         </>
       ) : null}
 
+      {metrics ?? null}
+
       {phase === 'ready' ? (
-        <PillButton testID="inbox-entry-open" label="打开收件箱" variant="primary" onPress={onOpen} />
+        <GlassButton testID="inbox-entry-open" label="打开收件箱" onPress={onOpen} />
       ) : null}
       {client !== null && (phase === 'empty' || phase === 'error') ? (
-        <PillButton
+        <GlassButton
           testID="inbox-entry-generate"
           label="生成昨天的卡片"
           variant="primary"
@@ -199,39 +212,28 @@ export function InboxEntry({client, day, theme, onOpen, onUnauthorized}: Props) 
           }}
         />
       ) : null}
-    </Card>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  title: {
-    fontFamily: fonts.serif,
-    fontSize: 20,
-    fontWeight: '600',
+  root: {
+    gap: spacing.xs,
   },
-  sub: {
-    fontFamily: fonts.mono,
-    fontSize: 12,
-  },
-  hint: {
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  empty: {
-    fontSize: 15,
-    fontWeight: '600',
+  notice: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   fanCard: {
     position: 'absolute',
     left: 0,
     right: 0,
-    height: 78,
-    borderRadius: radii.tag,
-    paddingHorizontal: spacing.md,
+    height: FAN_CARD_HEIGHT,
+    borderRadius: radii.card,
+    paddingHorizontal: 14,
     paddingVertical: spacing.sm,
     gap: spacing.xs,
     overflow: 'hidden',
-    elevation: 2,
   },
   fanFront: {
     zIndex: 3,
@@ -254,18 +256,7 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: radii.pill,
   },
-  fanTemplate: {
-    fontFamily: fonts.mono,
-    fontSize: 11,
-  },
   fanWhen: {
     marginLeft: 'auto',
-    fontFamily: fonts.mono,
-    fontSize: 11,
-  },
-  fanTitle: {
-    fontFamily: fonts.serif,
-    fontSize: 15,
-    fontWeight: '600',
   },
 });
