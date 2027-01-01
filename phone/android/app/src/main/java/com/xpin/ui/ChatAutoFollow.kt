@@ -7,6 +7,9 @@ package com.xpin.ui
 object ChatAutoFollow {
     const val THRESHOLD_DP = 46
 
+    fun distancePastViewportEnd(viewportEndOffset: Int, lastVisibleEndOffset: Int): Int =
+        (lastVisibleEndOffset - viewportEndOffset).coerceAtLeast(0)
+
     fun isNearBottom(
         viewportEndOffset: Int,
         totalItemsCount: Int,
@@ -17,7 +20,8 @@ object ChatAutoFollow {
         if (totalItemsCount <= 0) return true
         if (lastVisibleIndex == null) return true
         if (lastVisibleIndex < totalItemsCount - 1) return false
-        return (viewportEndOffset - lastVisibleEndOffset) <= thresholdPx
+        val remaining = lastVisibleEndOffset - viewportEndOffset
+        return remaining <= thresholdPx
     }
 
     fun shouldFollow(

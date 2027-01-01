@@ -1,17 +1,24 @@
 package com.xpin.ui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatAutoFollowTest {
     @Test
-    fun nearBottomUsesLastVisibleItemAnd46DpThreshold() {
-        assertTrue(ChatAutoFollow.isNearBottom(1000, 20, 19, 990, 46f))
-        assertTrue(ChatAutoFollow.isNearBottom(1000, 20, 19, 954, 46f))
-        assertFalse(ChatAutoFollow.isNearBottom(1000, 20, 19, 953, 46f))
+    fun nearBottomUsesRemainingDistanceAnd46DpThreshold() {
+        assertTrue(ChatAutoFollow.isNearBottom(1000, 20, 19, 1046, 46f))
+        assertFalse(ChatAutoFollow.isNearBottom(1000, 20, 19, 1047, 46f))
+        assertFalse(ChatAutoFollow.isNearBottom(1000, 20, 19, 1500, 46f))
+        // Short content that does not fill the viewport is already at the end.
+        assertTrue(ChatAutoFollow.isNearBottom(1000, 4, 3, 300, 46f))
+        // The last visible item must actually be the final item.
         assertFalse(ChatAutoFollow.isNearBottom(1000, 20, 18, 990, 46f))
         assertTrue(ChatAutoFollow.isNearBottom(1000, 0, null, 0, 46f))
+        assertEquals(500, ChatAutoFollow.distancePastViewportEnd(1000, 1500))
+        assertEquals(46, ChatAutoFollow.distancePastViewportEnd(1000, 1046))
+        assertEquals(0, ChatAutoFollow.distancePastViewportEnd(1000, 300))
     }
 
     @Test

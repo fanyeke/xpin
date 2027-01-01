@@ -8,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -151,7 +152,7 @@ fun ChatScreen(
             if (total > 0) {
                 programmaticScroll = true
                 try {
-                    listState.scrollToItem(total - 1)
+                    listState.scrollToTrueEnd(total - 1)
                 } finally {
                     programmaticScroll = false
                 }
@@ -430,6 +431,26 @@ fun ChatScreen(
                 Text("预览头像整理动效", fontSize = 14.sp, color = palette.ink, modifier = Modifier.weight(1f))
             }
         }
+    }
+}
+
+
+/** Aligns the last item to the viewport top, then keeps scrolling if a very tall item exceeds it. */
+private suspend fun androidx.compose.foundation.lazy.LazyListState.scrollToTrueEnd(lastIndex: Int) {
+    scrollToItem(lastIndex)
+    var pass = 0
+    while (pass < 8) {
+        val info = layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull() ?: break
+        val overflow = ChatAutoFollow.distancePastViewportEnd(
+            viewportEndOffset = info.viewportEndOffset,
+            lastVisibleEndOffset = last.offset + last.size,
+        )
+        if (overflow <= 0 && !canScrollForward) break
+        val request = if (overflow > 0) overflow.toFloat() + 1f else 100_000f
+        val consumed = scrollBy(request)
+        pass++
+        if (consumed <= 0f && !canScrollForward) break
     }
 }
 
