@@ -8,8 +8,9 @@ Neko Echo 面向 Android 用户。黑猫和白猫共享一条聊天时间线。�
 
 1. [产品需求文档 PRD](docs/PRD.md) 描述第一期范围、用户操作、反例和验收目标。
 2. [概要设计 HLD](docs/HLD.md) 描述系统分工、数据流、运行控制和故障恢复。
-3. [研发路线图](docs/ROADMAP.md) 列出阶段依赖和首批任务。先审[生活日详细设计](docs/design/01-生活日与自然日.md)，再决定是否交给 Pi。
-4. [双猫原型](design/mobile/index.html) 和[页面草图](design/stage-mockups/)用于参考形象和交互。页面使用模拟素材。
+3. [研发路线图](docs/ROADMAP.md) 列出阶段依赖和首批任务。[生活日计算](docs/design/01-生活日与自然日.md)已完成模块验证。
+4. [第三版交互基准](design/echo/index.html) 可下载后在浏览器打开。对照路线图 T03 验收。
+5. [早期双猫原型](design/mobile/index.html) 和[页面草图](design/stage-mockups/)用于参考形象和交互。页面使用模拟素材。
 
 ## 保留资产
 

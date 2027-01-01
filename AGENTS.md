@@ -5,7 +5,7 @@
 - Start with [README](README.md), the [product requirements](docs/PRD.md) and [system design](docs/HLD.md). Use the [roadmap](docs/ROADMAP.md) for delivery order and follow the scoped design linked by each task. These documents are under review. The checkout retains reusable parts, not a complete new client. Do not infer shipped behavior from the documents or mockups.
 - The owner and invited friends use Android phones. Keep user-facing documentation in Chinese and agent instructions in English. This repository is public. Never include private audio, transcripts, device details, keys, backups, runtime data or local environment files in logs, issues or commits.
 - Keep one phone-owned timeline and one agent. The computer is optional. No legacy upgrade contract. Check actual native and ASR tests before changing their behavior. Keep draft behavior separate from implemented behavior.
-- For design work, [the early prototype](design/mobile/index.html) is a reference for the cats and motion, with simulated data. New navigation follows the PRD. Keep the original assets intact.
+- For T03 use the [accepted HTML v3 reference](design/echo/index.html) and the ROADMAP T03 checklist. Compare Android captures against the same states and viewport. Keep simulated actions distinct from live services. For design work, [the early prototype](design/mobile/index.html) is a reference for the cats and motion, with simulated data. New navigation follows the PRD. Keep the original assets intact.
 
 ## Evidence
 
