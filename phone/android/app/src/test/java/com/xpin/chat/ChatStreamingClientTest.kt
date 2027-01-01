@@ -126,8 +126,14 @@ class ChatStreamingClientTest {
       writeMs = 2_000,
       callMs = 5_000,
     ),
+    nowMs: () -> Long = System::currentTimeMillis,
   ): ChatStreamingClient =
-    ChatStreamingClient(configReader = reader, httpClient = localHttpClient(), timeouts = timeouts)
+    ChatStreamingClient(
+      configReader = reader,
+      httpClient = localHttpClient(),
+      timeouts = timeouts,
+      nowMs = nowMs,
+    )
 
   private fun sseBody(parts: List<String>, done: Boolean = true): String {
     val body = StringBuilder()
@@ -487,6 +493,38 @@ class ChatStreamingClientTest {
     )
     assertFalse(events.events.toString().contains("test-chat-secret"))
     assertEquals(1, server.requestCount)
+  }
+
+  @Test
+  fun `rate limit HTTP dates use an explicit time base and reject invalid dates`() {
+    val fixedNowMs = 1_700_000_000_000L // 2023-11-14T22:13:20Z
+    val futureDate = "Tue, 14 Nov 2023 22:14:05 GMT" // +45 seconds
+    val pastDate = "Tue, 14 Nov 2023 22:12:20 GMT" // -60 seconds
+    val invalidDate = "Tue, 31 Feb 2023 22:14:05 GMT"
+    val cases = listOf(
+      futureDate to ChatError.RateLimited(45L),
+      pastDate to ChatError.RateLimited(0L),
+      invalidDate to ChatError.RateLimited(null),
+    )
+    for ((header, expected) in cases) {
+      server.enqueue(
+        MockResponse()
+          .setResponseCode(429)
+          .setHeader("Retry-After", header),
+      )
+      val events = EventCollector()
+      client(nowMs = { fixedNowMs }).start(
+        history = ChatHistory().apply { appendUser("你好") },
+        turn = ChatTurn(cat = ChatCat.BLACK),
+        listener = events,
+      )
+
+      val terminal = events.awaitTerminal()
+      assertTrue("expected Failed, got $terminal", terminal is ChatEvent.Failed)
+      assertEquals(expected, (terminal as ChatEvent.Failed).error)
+      assertEquals(1, events.terminalEvents().size)
+    }
+    assertEquals(3, server.requestCount)
   }
 
   @Test

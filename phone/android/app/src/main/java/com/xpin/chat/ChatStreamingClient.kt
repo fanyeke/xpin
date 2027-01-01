@@ -13,6 +13,10 @@ import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.text.ParsePosition
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 data class ChatTimeouts(
@@ -39,6 +43,7 @@ class ChatStreamingClient(
   private val configReader: ModelConfigReader,
   httpClient: OkHttpClient = OkHttpClient(),
   timeouts: ChatTimeouts = ChatTimeouts(),
+  private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
   private val client: OkHttpClient = httpClient.newBuilder()
     .followRedirects(false)
@@ -96,7 +101,7 @@ class ChatStreamingClient(
     }
 
     val call = client.newCall(request)
-    val session = StreamSession(call, listener)
+    val session = StreamSession(call, listener, nowMs)
     session.begin()
     return session
   }
@@ -104,6 +109,7 @@ class ChatStreamingClient(
   private class StreamSession(
     private val call: Call,
     private val listener: ChatEventListener,
+    private val nowMs: () -> Long,
   ) : ChatStreamHandle {
     private val lock = Any()
     private val parser = ChatSseParser()
@@ -238,13 +244,38 @@ class ChatStreamingClient(
       return when {
         code in 300..399 -> ChatError.RedirectBlocked(code)
         code == 401 || code == 403 -> ChatError.AuthenticationFailed
-        code == 429 -> ChatError.RateLimited(parseRetryAfter(response.header("Retry-After")))
+        code == 429 -> ChatError.RateLimited(
+          parseRetryAfter(response.header("Retry-After"), nowMs()),
+        )
         else -> ChatError.HttpError(code)
       }
     }
 
-    private fun parseRetryAfter(raw: String?): Long? =
-      raw?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
+    private fun parseRetryAfter(raw: String?, nowMs: Long): Long? {
+      val value = raw?.trim().orEmpty()
+      if (value.isEmpty()) return null
+      val seconds = value.toLongOrNull()
+      if (seconds != null) return seconds.takeIf { it >= 0 }
+
+      val targetMs = parseHttpDate(value) ?: return null
+      val remainingMs = targetMs - nowMs
+      if (remainingMs <= 0L) return 0L
+      val wholeSeconds = remainingMs / 1_000L
+      return if (remainingMs % 1_000L == 0L) wholeSeconds else wholeSeconds + 1L
+    }
+
+    private fun parseHttpDate(value: String): Long? {
+      for (pattern in HTTP_DATE_PATTERNS) {
+        val format = SimpleDateFormat(pattern, Locale.US).apply {
+          isLenient = false
+          timeZone = TimeZone.getTimeZone("GMT")
+        }
+        val position = ParsePosition(0)
+        val parsed = format.parse(value, position) ?: continue
+        if (position.index == value.length) return parsed.time
+      }
+      return null
+    }
 
     private fun mapFailure(error: IOException): ChatError = when (error) {
       is SocketTimeoutException -> ChatError.Timeout
@@ -259,5 +290,11 @@ class ChatStreamingClient(
 
   private companion object {
     val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    val HTTP_DATE_PATTERNS = arrayOf(
+      "EEE, dd MMM yyyy HH:mm:ss zzz",
+      "EEEE, dd-MMM-yy HH:mm:ss zzz",
+      "EEE MMM d HH:mm:ss yyyy",
+      "EEE MMM dd HH:mm:ss yyyy",
+    )
   }
 }
