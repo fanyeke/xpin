@@ -20,8 +20,8 @@ enum class ConfigError {
   INVALID_MODEL,
   MISSING_CREDENTIAL,
   INVALID_CREDENTIAL,
-  CREDENTIAL_REQUIRED_FOR_NEW_ORIGIN,
-  CREDENTIAL_REUSED_ON_ORIGIN_CHANGE,
+  CREDENTIAL_REQUIRED_FOR_NEW_BASE_URL,
+  CREDENTIAL_REUSED_ON_BASE_URL_CHANGE,
   ENCRYPTION_FAILED,
   STORAGE_FAILED,
 }
@@ -114,8 +114,8 @@ class CredentialInput(
 }
 
 /**
- * Full user update. A null credential keeps the stored one only when the endpoint origin did not
- * change; a different origin always requires a freshly supplied credential.
+ * Full user update. A null credential keeps the stored one only when the normalized service base
+ * URL did not change; a different base URL always requires a freshly supplied credential.
  */
 class ModelConfigUpdate(
   val endpoint: String,
@@ -134,15 +134,17 @@ class ModelConfig internal constructor(
   val model: ModelSpec,
   val credentialKind: CredentialKind,
   private val secret: String,
-  private val boundOrigin: String,
+  private val boundBaseUrl: String,
 ) {
   val supportsTools: Boolean
     get() = model.supportsTools
 
-  fun credentialFor(target: HttpsEndpoint): String? =
-    secret.takeIf { target.origin == boundOrigin }
+  fun credentialFor(target: HttpsEndpoint): String? {
+    val allowed = target.url == boundBaseUrl || target.url.startsWith("$boundBaseUrl/")
+    return secret.takeIf { allowed }
+  }
 
-  /** Returns the credential only when [targetUrl] parses as HTTPS on the bound origin. */
+  /** Returns the credential only for HTTPS targets at or below the bound service base URL. */
   fun credentialFor(targetUrl: String): String? {
     val parsed = HttpsEndpoint.parse(targetUrl)
     return if (parsed is EndpointResult.Valid) credentialFor(parsed.endpoint) else null

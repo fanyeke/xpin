@@ -77,9 +77,11 @@ private fun rejected(result: SaveResult): ConfigError {
 }
 
 class ModelConfigRepositoryTest {
-  private val ownSecret = "test-own-secret"
-  private val inviteSecret = "test-invite-secret"
+  private val ownSecret = "fixture-own-key"
+  private val inviteSecret = "fixture-invite-key"
   private val api = "https://api.example.com/v1"
+  private val friendA = "https://api.example.com/friend-a/v1"
+  private val friendB = "https://api.example.com/friend-b/v1"
   private val other = "https://other.example.com/v1"
 
   private fun own(
@@ -148,21 +150,51 @@ class ModelConfigRepositoryTest {
   }
 
   @Test
-  fun `a credential is only handed to its bound origin`() {
+  fun `a credential is only handed to its bound base URL and paths below it`() {
     val repository = ModelConfigRepository(FakeStorage(), FakeCipher())
-    repository.update(own())
+    repository.update(own(endpoint = friendA))
     val config = ready(repository)
 
-    assertEquals(ownSecret, config.credentialFor("https://api.example.com/other/path"))
-    assertEquals(ownSecret, config.credentialFor("https://api.example.com:443/v2"))
+    assertEquals(ownSecret, config.credentialFor("https://api.example.com/friend-a/v1"))
+    assertEquals(ownSecret, config.credentialFor("https://api.example.com:443/friend-a/v1/"))
+    assertEquals(ownSecret, config.credentialFor("https://api.example.com/friend-a/v1/chat/completions"))
+    assertNull(config.credentialFor("https://api.example.com/friend-b/v1"))
+    assertNull(config.credentialFor("https://api.example.com/friend-a/v10"))
+    assertNull(config.credentialFor("https://api.example.com/v1"))
     assertNull(config.credentialFor(other))
-    assertNull(config.credentialFor("https://api.example.com:8443/v1"))
-    assertNull(config.credentialFor("http://api.example.com/v1"))
+    assertNull(config.credentialFor("https://api.example.com:8443/friend-a/v1"))
+    assertNull(config.credentialFor("http://api.example.com/friend-a/v1"))
     assertNull(config.credentialFor("not a url"))
   }
 
   @Test
-  fun `changing only model and capability keeps the existing credential on the same origin`() {
+  fun `equivalent base URLs keep the credential across updates and persistence reread`() {
+    val storage = FakeStorage()
+    val repository = ModelConfigRepository(storage, FakeCipher())
+    val saved = repository.update(own(endpoint = "  https://API.Example.com:443/friend-a/v1/  "))
+
+    assertEquals(SaveResult.Saved, saved)
+    assertEquals("https://api.example.com/friend-a/v1", ready(repository).endpoint.url)
+
+    val equivalent = friendA + "/"
+    val result = repository.update(
+      ModelConfigUpdate(
+        "https://api.example.com:443/friend-a/v1/",
+        "text-model",
+        supportsTools = false,
+        credential = null,
+      ),
+    )
+
+    assertEquals(SaveResult.Saved, result)
+    val reopened = ready(ModelConfigRepository(storage, FakeCipher()))
+    assertEquals(ModelSpec("text-model", supportsTools = false), reopened.model)
+    assertEquals(ownSecret, reopened.credentialFor(friendA))
+    assertEquals(ownSecret, reopened.credentialFor(equivalent))
+  }
+
+  @Test
+  fun `changing only model and capability keeps the existing credential on the same base URL`() {
     val storage = FakeStorage()
     val repository = ModelConfigRepository(storage, FakeCipher())
     repository.update(own())
@@ -178,10 +210,10 @@ class ModelConfigRepositoryTest {
   }
 
   @Test
-  fun `rotating the credential on the same origin replaces the old secret`() {
+  fun `rotating the credential on the same base URL replaces the old secret`() {
     val repository = ModelConfigRepository(FakeStorage(), FakeCipher())
     repository.update(own())
-    val rotated = "test-rotated-secret"
+    val rotated = "fixture-rotated-key"
 
     assertEquals(SaveResult.Saved, repository.update(own(secret = rotated)))
     val config = ready(repository)
@@ -191,7 +223,7 @@ class ModelConfigRepositoryTest {
   }
 
   @Test
-  fun `changing origin without a fresh credential is rejected and keeps the prior state`() {
+  fun `changing base URL without a fresh credential is rejected and keeps the prior state`() {
     val storage = FakeStorage()
     val repository = ModelConfigRepository(storage, FakeCipher())
     repository.update(own())
@@ -201,7 +233,7 @@ class ModelConfigRepositoryTest {
       ModelConfigUpdate(other, "gpt-x", supportsTools = true, credential = null),
     )
 
-    assertEquals(ConfigError.CREDENTIAL_REQUIRED_FOR_NEW_ORIGIN, rejected(result))
+    assertEquals(ConfigError.CREDENTIAL_REQUIRED_FOR_NEW_BASE_URL, rejected(result))
     assertEquals(before, (storage.record as StoredRecord.Present).payload)
     val config = ready(repository)
     assertEquals("https://api.example.com/v1", config.endpoint.url)
@@ -210,22 +242,63 @@ class ModelConfigRepositoryTest {
   }
 
   @Test
-  fun `changing origin while reusing the old secret is rejected and keeps the prior state`() {
+  fun `changing path on the same host without a fresh credential is rejected and keeps prior persisted state`() {
     val storage = FakeStorage()
     val repository = ModelConfigRepository(storage, FakeCipher())
-    repository.update(own())
+    repository.update(own(endpoint = friendA))
+    val before = (storage.record as StoredRecord.Present).payload
 
-    val result = repository.update(own(endpoint = other, secret = ownSecret))
+    val result = repository.update(
+      ModelConfigUpdate(friendB, "gpt-x", supportsTools = true, credential = null),
+    )
 
-    assertEquals(ConfigError.CREDENTIAL_REUSED_ON_ORIGIN_CHANGE, rejected(result))
-    assertEquals(api, ready(repository).endpoint.url)
+    assertEquals(ConfigError.CREDENTIAL_REQUIRED_FOR_NEW_BASE_URL, rejected(result))
+    assertEquals(before, (storage.record as StoredRecord.Present).payload)
+    val reopened = ready(ModelConfigRepository(storage, FakeCipher()))
+    assertEquals(friendA, reopened.endpoint.url)
+    assertEquals(ownSecret, reopened.credentialFor(friendA))
+    assertNull(reopened.credentialFor(friendB))
   }
 
   @Test
-  fun `changing origin with a fresh credential binds it to the new origin`() {
+  fun `changing base URL while reusing the old secret is rejected and keeps the prior state`() {
+    val storage = FakeStorage()
+    val repository = ModelConfigRepository(storage, FakeCipher())
+    repository.update(own(endpoint = friendA))
+
+    val sameHostPath = repository.update(own(endpoint = friendB, secret = ownSecret))
+    assertEquals(ConfigError.CREDENTIAL_REUSED_ON_BASE_URL_CHANGE, rejected(sameHostPath))
+    assertEquals(friendA, ready(repository).endpoint.url)
+
+    val otherHost = repository.update(own(endpoint = other, secret = ownSecret))
+    assertEquals(ConfigError.CREDENTIAL_REUSED_ON_BASE_URL_CHANGE, rejected(otherHost))
+    assertEquals(friendA, ready(repository).endpoint.url)
+  }
+
+  @Test
+  fun `changing path on the same host with a fresh credential binds it to the new path across reread`() {
+    val storage = FakeStorage()
+    val repository = ModelConfigRepository(storage, FakeCipher())
+    repository.update(own(endpoint = friendA))
+    val fresh = "fixture-fresh-key"
+
+    assertEquals(SaveResult.Saved, repository.update(own(endpoint = friendB, secret = fresh)))
+
+    val stored = (storage.record as StoredRecord.Present).payload
+    assertFalse(stored.contains(fresh))
+    assertFalse(stored.contains(ownSecret))
+    val reopened = ready(ModelConfigRepository(storage, FakeCipher()))
+    assertEquals(friendB, reopened.endpoint.url)
+    assertEquals(fresh, reopened.credentialFor(friendB))
+    assertEquals(fresh, reopened.credentialFor("https://api.example.com/friend-b/v1/chat/completions"))
+    assertNull(reopened.credentialFor(friendA))
+  }
+
+  @Test
+  fun `changing host with a fresh credential binds it to the new base URL`() {
     val repository = ModelConfigRepository(FakeStorage(), FakeCipher())
     repository.update(own())
-    val fresh = "test-fresh-secret"
+    val fresh = "fixture-fresh-key"
 
     assertEquals(SaveResult.Saved, repository.update(own(endpoint = other, secret = fresh)))
     val config = ready(repository)
@@ -245,7 +318,7 @@ class ModelConfigRepositoryTest {
     assertEquals(ConfigError.INSECURE_ENDPOINT, rejected(repository.update(own(endpoint = "http://api.example.com/v1"))))
     assertEquals(ConfigError.INVALID_MODEL, rejected(repository.update(own(model = " "))))
     assertEquals(ConfigError.MISSING_CREDENTIAL, rejected(repository.update(own(secret = "   "))))
-    assertEquals(ConfigError.INVALID_CREDENTIAL, rejected(repository.update(own(secret = "bad\nkey"))))
+    assertEquals(ConfigError.INVALID_CREDENTIAL, rejected(repository.update(own(secret = "bad" + '\n' + "key"))))
 
     cipher.failEncrypt = true
     assertEquals(ConfigError.ENCRYPTION_FAILED, rejected(repository.update(own(model = "next-model"))))
@@ -256,7 +329,7 @@ class ModelConfigRepositoryTest {
     storage.failWrites = false
 
     assertEquals(before, (storage.record as StoredRecord.Present).payload)
-    val config = ready(repository)
+    val config = ready(ModelConfigRepository(storage, FakeCipher()))
     assertEquals(ModelSpec("gpt-x", supportsTools = true), config.model)
     assertEquals(ownSecret, config.credentialFor(api))
   }
@@ -286,7 +359,7 @@ class ModelConfigRepositoryTest {
     )
     assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), malformed.read())
 
-    val brokenCryptoStorage = FakeStorage(StoredRecord.Present("v1:payload"))
+    val brokenCryptoStorage = FakeStorage(StoredRecord.Present("v2:payload"))
     val brokenCrypto = FakeCipher().apply { failDecrypt = true }
     val broken = ModelConfigRepository(brokenCryptoStorage, brokenCrypto)
     assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CRYPTO_FAILURE), broken.read())
@@ -296,35 +369,74 @@ class ModelConfigRepositoryTest {
   }
 
   @Test
-  fun `a decrypted record with damaged fields or mismatched binding fails closed`() {
+  fun `legacy origin bound record fails closed and never reuses its credential for a path change`() {
+    val legacyPlain = """
+      {"version":1,"endpoint":"https://api.example.com/friend-a/v1","model":"gpt-x",
+       "supportsTools":true,"credentialKind":"OWN","credentialOrigin":"https://api.example.com",
+       "credential":"fixture-own-key"}
+    """.trimIndent()
+    val legacyEncrypted = FakeCipher().encrypt(legacyPlain)!!
+
+    val oldPayload = FakeStorage(StoredRecord.Present("v1:$legacyEncrypted"))
+    val oldRepository = ModelConfigRepository(oldPayload, FakeCipher())
+    assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), oldRepository.read())
+    assertEquals(
+      ConfigError.MISSING_CREDENTIAL,
+      rejected(oldRepository.update(ModelConfigUpdate(friendB, "gpt-x", true, credential = null))),
+    )
+
+    val oldJsonUnderNewPrefix = FakeStorage(StoredRecord.Present("v2:$legacyEncrypted"))
+    val migratedGuess = ModelConfigRepository(oldJsonUnderNewPrefix, FakeCipher())
+    assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), migratedGuess.read())
+    assertTrue(migratedGuess.read() !is ModelConfigState.Ready)
+  }
+
+  @Test
+  fun `a decrypted record with damaged fields or missing binding fails closed`() {
     val cipher = FakeCipher()
     val repository = ModelConfigRepository(FakeStorage(), cipher)
     repository.update(own())
 
     val corrupted = """
-      {"version":2,"endpoint":"https://api.example.com/v1","model":"gpt-x","supportsTools":true,
-       "credentialKind":"OWN","credentialOrigin":"https://api.example.com","credential":"$ownSecret"}
+      {"version":3,"endpoint":"https://api.example.com/v1","model":"gpt-x","supportsTools":true,
+       "credentialKind":"OWN","credentialBaseUrl":"https://api.example.com/friend-a/v1",
+       "credential":"$ownSecret"}
     """.trimIndent()
     cipher.decryptOverride = corrupted
+    assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), repository.read())
 
+    val missingBinding = """
+      {"version":2,"endpoint":"https://api.example.com/v1","model":"gpt-x","supportsTools":true,
+       "credentialKind":"OWN","credential":"$ownSecret"}
+    """.trimIndent()
+    cipher.decryptOverride = missingBinding
     assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), repository.read())
   }
 
   @Test
-  fun `a decrypted record with an insecure endpoint or mismatched origin fails closed`() {
+  fun `a decrypted record with an insecure endpoint or mismatched base URL fails closed`() {
     val cipher = FakeCipher()
     val repository = ModelConfigRepository(FakeStorage(), cipher)
-    repository.update(own())
+    repository.update(own(endpoint = friendA))
 
     cipher.decryptOverride = """
-      {"version":1,"endpoint":"http://api.example.com/v1","model":"gpt-x","supportsTools":true,
-       "credentialKind":"OWN","credentialOrigin":"http://api.example.com","credential":"$ownSecret"}
+      {"version":2,"endpoint":"http://api.example.com/friend-a/v1","model":"gpt-x",
+       "supportsTools":true,"credentialKind":"OWN",
+       "credentialBaseUrl":"http://api.example.com/friend-a/v1","credential":"$ownSecret"}
     """.trimIndent()
     assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), repository.read())
 
     cipher.decryptOverride = """
-      {"version":1,"endpoint":"https://api.example.com/v1","model":"gpt-x","supportsTools":true,
-       "credentialKind":"OWN","credentialOrigin":"https://other.example.com","credential":"$ownSecret"}
+      {"version":2,"endpoint":"https://api.example.com/friend-a/v1","model":"gpt-x",
+       "supportsTools":true,"credentialKind":"OWN",
+       "credentialBaseUrl":"https://api.example.com/friend-b/v1","credential":"$ownSecret"}
+    """.trimIndent()
+    assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), repository.read())
+
+    cipher.decryptOverride = """
+      {"version":2,"endpoint":"https://api.example.com/friend-a/v1","model":"gpt-x",
+       "supportsTools":true,"credentialKind":"OWN",
+       "credentialBaseUrl":"https://api.example.com","credential":"$ownSecret"}
     """.trimIndent()
     assertEquals(ModelConfigState.ReconfigureRequired(ReconfigureReason.CORRUPT_STORAGE), repository.read())
   }
@@ -356,7 +468,7 @@ class ModelConfigRepositoryTest {
 
   @Test
   fun `configuration errors and values never expose the credential`() {
-    val urlSecret = "test-url-secret"
+    val urlSecret = "fixture-url-secret"
     val update = own(endpoint = "https://user:" + urlSecret + "@api.example.com/v1")
     val rejected = ModelConfigRepository(FakeStorage(), FakeCipher()).update(update)
     val storage = FakeStorage()

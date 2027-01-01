@@ -38,7 +38,7 @@ class ModelConfigRepository(
       if (provided == null) return SaveResult.Rejected(ConfigError.MISSING_CREDENTIAL)
       kind = provided.kind
       secret = providedSecret!!
-    } else if (existing.endpoint.origin == endpoint.origin) {
+    } else if (existing.endpoint.url == endpoint.url) {
       if (provided == null) {
         kind = existing.credentialKind
         secret = existing.currentSecret()
@@ -48,10 +48,10 @@ class ModelConfigRepository(
       }
     } else {
       if (provided == null) {
-        return SaveResult.Rejected(ConfigError.CREDENTIAL_REQUIRED_FOR_NEW_ORIGIN)
+        return SaveResult.Rejected(ConfigError.CREDENTIAL_REQUIRED_FOR_NEW_BASE_URL)
       }
       if (providedSecret == existing.currentSecret()) {
-        return SaveResult.Rejected(ConfigError.CREDENTIAL_REUSED_ON_ORIGIN_CHANGE)
+        return SaveResult.Rejected(ConfigError.CREDENTIAL_REUSED_ON_BASE_URL_CHANGE)
       }
       kind = provided.kind
       secret = providedSecret!!
@@ -63,7 +63,7 @@ class ModelConfigRepository(
       .put("model", model.id)
       .put("supportsTools", model.supportsTools)
       .put("credentialKind", kind.name)
-      .put("credentialOrigin", endpoint.origin)
+      .put("credentialBaseUrl", endpoint.url)
       .put("credential", secret)
       .toString()
 
@@ -145,8 +145,8 @@ class ModelConfigRepository(
     val kindRaw = stringField(json, "credentialKind") ?: return corrupt
     val kind = CredentialKind.entries.firstOrNull { it.name == kindRaw } ?: return corrupt
 
-    val origin = stringField(json, "credentialOrigin") ?: return corrupt
-    if (origin != endpoint.origin) return corrupt
+    val baseUrl = stringField(json, "credentialBaseUrl") ?: return corrupt
+    if (baseUrl != endpoint.url) return corrupt
 
     val secret = stringField(json, "credential") ?: return corrupt
     if (secret.isBlank() || secret.any { it.isISOControl() }) return corrupt
@@ -157,7 +157,7 @@ class ModelConfigRepository(
         model = model,
         credentialKind = kind,
         secret = secret,
-        boundOrigin = origin,
+        boundBaseUrl = baseUrl,
       ),
     )
   }
@@ -168,7 +168,7 @@ class ModelConfigRepository(
   }
 
   private companion object {
-    const val RECORD_VERSION = 1
-    const val STORAGE_PREFIX = "v1:"
+    const val RECORD_VERSION = 2
+    const val STORAGE_PREFIX = "v2:"
   }
 }
