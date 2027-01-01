@@ -1,12 +1,15 @@
 package com.xpin.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,148 +28,160 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xpin.R
 
-private data class HubEntry(val title: String, val detail: String)
-
-private val hubEntries = listOf(
-    HubEntry("模型配置", "自备服务地址或邀请密钥（未配置）"),
-    HubEntry("通知与提醒", "本地提醒与通知权限"),
-    HubEntry("生活日", "默认 04:00 开始新的一天"),
-    HubEntry("朗读", "双猫音色与自动朗读"),
-    HubEntry("记忆", "查看依据与遗忘记录"),
-    HubEntry("存储与备份", "导出、保留期与换机恢复"),
-)
-
 @Composable
 fun HubScreen(
-    state: NekoUiState,
-    onOpenChat: () -> Unit,
+    darkMode: Boolean,
+    onToggleDark: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenHistory: () -> Unit,
 ) {
-    var localNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    val palette = LocalNekoPalette.current
+    var dialogTitle by rememberSaveable { mutableStateOf<String?>(null) }
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp)
-            .padding(top = 14.dp, bottom = 88.dp),
+            .padding(horizontal = 22.dp)
+            .padding(bottom = 62.dp),
     ) {
-        ScreenHeader(
-            title = "功能台",
-            subtitle = "负一屏 · 设置与入口预览",
-            trailing = { DemoPill("演示原型") },
+        ScreenTopBrand(
+            onMoon = onToggleDark,
+            trailing = { DemoMark(compact = true) },
         )
-        Spacer(Modifier.height(18.dp))
-        DemoNoticeBanner("演示原型 · 全部为模拟数据，不录音、不联网、不调用模型。")
-        Spacer(Modifier.height(18.dp))
-        PaperCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .clickable(role = Role.Button, onClick = onOpenChat),
-            contentPadding = 16.dp,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(R.drawable.ic_neko_launcher_foreground),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(76.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "进入双猫对话",
-                        fontFamily = BrandSerif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = NekoColors.Ink,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "继续共享对话 · 当前回复：${state.selectedPersona.label} · ${state.selectedPersona.role}",
-                        fontSize = 12.sp,
-                        color = NekoColors.Muted,
-                        lineHeight = 18.sp,
-                    )
-                }
-                Text("→", fontSize = 18.sp, color = NekoColors.Muted)
-            }
-        }
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
-            text = "入口占位",
-            fontSize = 12.sp,
-            color = NekoColors.Muted,
-            fontWeight = FontWeight.Medium,
+            text = "日常",
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Bold,
+            fontSize = 38.sp,
+            lineHeight = 48.sp,
+            letterSpacing = 0.6.sp,
+            color = palette.ink,
         )
-        Spacer(Modifier.height(10.dp))
-        hubEntries.chunked(2).forEach { rowEntries ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                rowEntries.forEach { entry ->
-                    PaperCard(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 112.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable(role = Role.Button) {
-                                localNotice = "演示原型：这里是「${entry.title}」的入口占位，未接通设置、数据、模型或网络操作。"
-                            },
-                        contentPadding = 16.dp,
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = entry.title,
-                                fontFamily = BrandSerif,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
-                                color = NekoColors.Ink,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = entry.detail,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                color = NekoColors.Muted,
-                            )
-                        }
-                    }
-                }
-                if (rowEntries.size == 1) {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        if (localNotice != null) {
-            Spacer(Modifier.height(6.dp))
-            DemoNoticeBanner(localNotice.orEmpty())
-            Spacer(Modifier.height(10.dp))
-            Box(
+        // Memory illustration: masked to show the right-hand drawing while DOM text stays crisp.
+        Box(
+            modifier = Modifier
+                .padding(top = 21.dp, bottom = 10.dp)
+                .fillMaxWidth()
+                .aspectRatio(573f / 217f)
+                .clip(RoundedCornerShape(17.dp))
+                .background(Color(0xFFF6E3D2))
+                .clickable(role = Role.Button, onClick = onOpenMemory),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.neko_memory),
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
                 modifier = Modifier
-                    .align(Alignment.End)
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(role = Role.Button) { localNotice = null }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .fillMaxSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                0.48f to Color.Transparent,
+                                0.62f to Color.Black,
+                                1f to Color.Black,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(horizontal = 21.dp),
             ) {
                 Text(
-                    text = "收起提示",
-                    fontSize = 12.sp,
-                    color = NekoColors.Muted,
-                    modifier = Modifier.alpha(0.9f),
+                    text = "记忆",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp,
+                    lineHeight = 36.sp,
+                    color = Color(0xFF392716),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "查看和整理　→",
+                    fontSize = 15.sp,
+                    color = Color(0xFF392716),
+                    fontWeight = FontWeight.Medium,
                 )
             }
+        }
+        NekoDemo.hubTools.forEachIndexed { index, (icon, label) ->
+            val last = index == NekoDemo.hubTools.lastIndex
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(role = Role.Button) {
+                        when (icon) {
+                            "history" -> onOpenHistory()
+                            else -> dialogTitle = label
+                        }
+                    }
+                    .then(
+                        if (last) Modifier else Modifier.drawBehind {
+                            drawLine(
+                                color = palette.border,
+                                start = Offset(0f, size.height - 0.5f),
+                                end = Offset(size.width, size.height - 0.5f),
+                                strokeWidth = 0.8.dp.toPx(),
+                            )
+                        },
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                NekoIcon(icon, Modifier.size(23.dp), tint = palette.ink)
+                Text(
+                    text = label,
+                    fontSize = 16.sp,
+                    color = palette.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (icon == "clock") {
+                    Text(text = "04:00", fontSize = 13.sp, color = palette.dim)
+                }
+                NekoIcon("right", Modifier.size(18.dp), tint = palette.ink)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = "交互样稿 · 模拟数据，所有入口不会连接真实服务。",
+            fontSize = 11.sp,
+            color = palette.dim,
+        )
+    }
+    if (dialogTitle != null) {
+        NekoDialog(title = dialogTitle.orEmpty(), onDismiss = { dialogTitle = null }) {
+            Text(
+                text = "当前仅预览页面，未连接真实服务。",
+                fontSize = 14.sp,
+                lineHeight = 22.sp,
+                color = palette.dim,
+            )
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
