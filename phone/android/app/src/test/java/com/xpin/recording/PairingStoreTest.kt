@@ -133,4 +133,43 @@ class PairingStoreTest {
 
     assertEquals(6, RecorderSettings(store).cleanupAfterHours())
   }
+
+  @Test
+  fun `a connection test only sends the token to the paired computer address`() {
+    val settings = RecorderSettings(MapKeyValueStore())
+    settings.setPaired("http://10.0.2.2:8790/", "secret-token")
+
+    assertEquals("secret-token", settings.tokenFor("http://10.0.2.2:8790"))
+    assertEquals("secret-token", settings.tokenFor(" 10.0.2.2:8790/ "))
+    assertEquals("", settings.tokenFor("http://192.168.1.20:8790"))
+  }
+
+  @Test
+  fun `mailbox key is empty while unpaired and bound to both URL and token`() {
+    val store = MapKeyValueStore()
+    assertEquals("", RecorderSettings(store).mailboxKey())
+
+    val settings = RecorderSettings(store)
+    settings.setPaired("http://10.0.2.2:8790", "secret-token")
+    val key = settings.mailboxKey()
+    assertEquals(64, key.length)
+    assertTrue(key.matches(Regex("[0-9a-f]{64}")))
+    assertFalse(key.contains("secret-token"))
+    assertEquals("stable across restarts", key, RecorderSettings(store).mailboxKey())
+    assertEquals("normalized URL is the same computer", key, RecorderSettings(store).also {
+      it.setServerUrl("http://10.0.2.2:8790/")
+    }.mailboxKey())
+
+    settings.setServerUrl("http://192.168.1.20:8790")
+    val otherComputer = settings.mailboxKey()
+    assertFalse(otherComputer == key)
+
+    settings.setPaired("http://192.168.1.20:8790", "another-token")
+    val newToken = settings.mailboxKey()
+    assertFalse(newToken == otherComputer)
+    assertFalse(newToken == key)
+
+    settings.unpair()
+    assertEquals("unpairing clears the mailbox scope", "", settings.mailboxKey())
+  }
 }

@@ -26,7 +26,13 @@ class VadGate(
   val config: VadConfig,
   private val detector: SpeechDetector,
   enabled: Boolean = config.enabled,
+  private val onSpeakingChanged: (Boolean) -> Unit = {},
 ) {
+  /** True while the detector currently hears speech (held for [VadConfig.speechReleaseMs]). */
+  @Volatile
+  var speaking: Boolean = false
+    private set
+  private var quietMs: Int = 0
   var enabled: Boolean = enabled
     set(value) {
       if (field == value) return
@@ -59,14 +65,31 @@ class VadGate(
     pendingSilenceBytes = 0
     segmentOpen = false
     segmentBytes = 0L
+    quietMs = 0
+    setSpeaking(false)
+  }
+
+  private fun updateSpeaking(speech: Boolean) {
+    if (speech) {
+      quietMs = 0
+      setSpeaking(true)
+      return
+    }
+    if (!speaking) return
+    quietMs += config.frameMs
+    if (quietMs >= config.speechReleaseMs) setSpeaking(false)
+  }
+
+  private fun setSpeaking(value: Boolean) {
+    if (speaking == value) return
+    speaking = value
+    onSpeakingChanged(value)
   }
 
   fun onPcm(bytes: ByteArray, offset: Int, length: Int, emit: (VadOutput) -> Unit) {
     if (length <= 0) return
-    if (!enabled) {
-      emit(VadOutput.Append(bytes.copyOfRange(offset, offset + length)))
-      return
-    }
+    // The preference controls storage only. Voice indication also runs in continuous mode.
+    if (!enabled) emit(VadOutput.Append(bytes.copyOfRange(offset, offset + length)))
     var position = offset
     var remaining = length
     while (remaining > 0) {
@@ -84,6 +107,8 @@ class VadGate(
 
   private fun processWindow(emit: (VadOutput) -> Unit) {
     val speech = isSpeechWindow()
+    updateSpeaking(speech)
+    if (!enabled) return
     if (!segmentOpen) {
       if (!speech) {
         pushRing(window)

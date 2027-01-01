@@ -16,6 +16,8 @@ data class VadConfig(
   val preRollMs: Int = 300,
   val silenceCloseMs: Int = 2_000,
   val minSegmentMs: Long = 1_000L,
+  /** How long after the last speech window `speaking` stays true, so syllables do not flicker. */
+  val speechReleaseMs: Int = 300,
 ) {
   val bytesPerMs: Int = sampleRateHz * bytesPerSample / 1000
 
@@ -29,5 +31,6 @@ data class VadConfig(
     require(sampleRateHz > 0 && bytesPerSample > 0)
     require(frameMs > 0 && preRollMs >= 0 && silenceCloseMs > frameMs)
     require(minSegmentMs >= 0)
+    require(speechReleaseMs >= 0)
   }
 }

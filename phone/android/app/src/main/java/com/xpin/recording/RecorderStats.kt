@@ -1,5 +1,6 @@
 package com.xpin.recording
 
+import java.util.Calendar
 import java.util.TimeZone
 
 /**
@@ -17,6 +18,41 @@ class RecorderStats(
     if (durationMs <= 0L) return
     val day = TimeFormats.dayKey(nowMs, timeZone)
     store.putString(recordedKey(day), (recordedMs(day) + durationMs).toString())
+  }
+
+  /**
+   * Adds a wall-clock stretch of active recording, splitting it at local midnights so a session
+   * that crosses into a new day lands in both day buckets instead of only the day it ended on.
+   */
+  fun addRecordedInterval(fromMs: Long, toMs: Long) {
+    if (toMs <= fromMs) return
+    var cursor = fromMs
+    while (cursor < toMs) {
+      val nextMidnight = nextDayStartMs(cursor)
+      val end = minOf(toMs, nextMidnight)
+      if (end <= cursor) break
+      addRecordedMs(cursor, end - cursor)
+      cursor = end
+    }
+  }
+
+  /** Local midnight at the start of the day containing [ms]. */
+  fun dayStartMs(ms: Long): Long {
+    val calendar = Calendar.getInstance(timeZone)
+    calendar.timeInMillis = ms
+    calendar.set(Calendar.HOUR_OF_DAY, 0)
+    calendar.set(Calendar.MINUTE, 0)
+    calendar.set(Calendar.SECOND, 0)
+    calendar.set(Calendar.MILLISECOND, 0)
+    return calendar.timeInMillis
+  }
+
+  /** Local midnight at the start of the day after [ms] (handles DST without fixed 24h math). */
+  fun nextDayStartMs(ms: Long): Long {
+    val calendar = Calendar.getInstance(timeZone)
+    calendar.timeInMillis = dayStartMs(ms)
+    calendar.add(Calendar.DAY_OF_YEAR, 1)
+    return calendar.timeInMillis
   }
 
   /** The VAD opened a segment at [nowMs], so the recorder had something to write. */

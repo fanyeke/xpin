@@ -1,119 +1,28 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# Neko Echo 安卓录音模块
 
-# 环境
+`phone/` 只保留安卓原生录音模块（Kotlin）和它的单测：分段录音、VAD 切段、保活自查与引导、原音回放、本机录音管理，以及向配对电脑上传的队列。旧的 React Native / iOS 工程与 JS 界面已移除，应用当前没有启动 Activity，不能作为整机 App 安装运行。
 
-本机的 JDK 17、Android SDK、模拟器版本与安装命令记在 [docs/dev/android-env.md](../docs/dev/android-env.md)。这份 README 下面的步骤来自 React Native 模板，装好环境后可以直接用。
+## 目录
 
-安卓部分只在本机 Mac 上构建与运行，GitHub Actions 额度已用完，检查都走仓库根目录的 `bash scripts/ci.sh`（跑 `phone` 的 jest 和 `phone/android` 的单测）。
+- `android/app/src/main/java/com/xpin/recording/` — 录音、VAD、保活、回放、队列与配对的原生实现
+- `android/app/src/test/java/com/xpin/recording/` — JVM 单测（真实 SQLite、MockWebServer、桌面 ONNX Runtime）
+- `android/app/src/main/assets/` — `silero_vad.onnx`（VAD 模型）与 `oem-guides.json`（保活引导数据）
+- `android/app/src/main/res/` — 双猫图标、通知图标与主题色
+- `scripts/fetch-vad-model.sh` — 缺少 VAD 资产时重新下载 `silero_vad.onnx`
 
-# Getting Started
+## 单测
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
-
-## Step 1: Start Metro
-
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
-
-To start the Metro dev server, run the following command from the root of your React Native project:
+在 `phone/android/` 下跑，需要 JDK 17（这台 Mac 用 Homebrew 的 `openjdk@17`）和 Android SDK：
 
 ```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
+cd phone/android
+JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
+ANDROID_HOME="$HOME/Library/Android/sdk" \
+./gradlew --offline testDebugUnitTest
 ```
 
-## Step 2: Build and run your app
+Gradle 工程不依赖 Node、npm 或 React Native：`settings.gradle` 只 `include ':app'`，不再引入 `@react-native/gradle-plugin`，也不再从 `phone/node_modules` 解析任务。
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+## 保活引导数据
 
-### Android
-
-```sh
-# Using npm
-npm run android
-
-# OR using Yarn
-yarn android
-```
-
-### iOS
-
-New apps use Swift Package Manager (SPM) for iOS dependencies. `init` sets this up for you, so you do not need CocoaPods or `pod install`.
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-When you add or remove a native library, the next iOS build picks up the change. To refresh the Swift Package Manager setup by hand, run:
-
-```sh
-npx react-native spm update
-```
-
-If `init` printed a warning that the Swift Package Manager setup failed, run this command in the project folder, then try again:
-
-```sh
-npx react-native spm add --deintegrate
-```
-
-#### Using CocoaPods instead
-
-To create a new app with CocoaPods, add `--skip-spm` to the `init` command:
-
-```sh
-npx @react-native-community/cli@latest init MyApp --skip-spm
-```
-
-To switch an existing app from Swift Package Manager to CocoaPods, run:
-
-```sh
-npx react-native spm deinit
-bundle install
-cd ios && bundle exec pod install
-```
-
-With CocoaPods, run `bundle exec pod install` again each time you update your native dependencies. For more information, see the [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+仓库根的 `compat/oem-guides.json` 是维护入口。改了它之后要把同一份复制到 `android/app/src/main/assets/oem-guides.json`（两份内容必须一致，`BrandResolverTest` 会校验随包数据能解析出全部品牌）。

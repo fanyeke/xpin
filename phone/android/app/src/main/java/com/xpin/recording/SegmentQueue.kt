@@ -1,5 +1,7 @@
 package com.xpin.recording
 
+import java.util.TimeZone
+
 /** Lifecycle of a queued segment, per module 4.1 in docs/04. */
 enum class QueueStatus(val wire: String) {
   PENDING("pending"),
@@ -104,6 +106,21 @@ class SegmentQueue(private val db: SqlDatabase) {
   fun pendingCount(): Int =
     count("WHERE status NOT IN (?, ?)", listOf(QueueStatus.DONE.wire, QueueStatus.DROPPED.wire))
 
+  /** Pending, uploading and failed rows whose recording started on local day [dayKey]. */
+  fun pendingCountOnDay(
+    dayKey: String,
+    timeZone: TimeZone = TimeZone.getDefault(),
+  ): Int {
+    val rows = db.query(
+      "SELECT started_at_ms FROM segments WHERE status NOT IN (?, ?)",
+      listOf(QueueStatus.DONE.wire, QueueStatus.DROPPED.wire),
+    )
+    return rows.count { row ->
+      val startedAtMs = (row[0] as? Number)?.toLong() ?: return@count false
+      TimeFormats.dayKey(startedAtMs, timeZone) == dayKey
+    }
+  }
+
   /** Rows the computer confirmed: what the home screen's "已上传 N 段" shows. */
   fun doneCount(): Int = count("WHERE status = ?", listOf(QueueStatus.DONE.wire))
 
@@ -195,8 +212,21 @@ class SegmentQueue(private val db: SqlDatabase) {
     )
   }
 
-  fun delete(segmentId: String) {
+  fun delete(segmentId: String): Int =
     db.update("DELETE FROM segments WHERE segment_id = ?", listOf(segmentId))
+
+  /**
+   * Removes rows whose local audio the user deleted, in one transaction, so pending rows stop
+   * being retried and the queue counts drop. Returns the number of rows removed; missing ids are
+   * ignored so repeating a deletion stays idempotent.
+   */
+  fun deleteAll(segmentIds: List<String>): Int {
+    if (segmentIds.isEmpty()) return 0
+    var removed = 0
+    db.transaction {
+      for (segmentId in segmentIds) removed += delete(segmentId)
+    }
+    return removed
   }
 
   private fun count(where: String, args: List<Any?>): Int =

@@ -22,7 +22,7 @@ class BrandResolverTest {
       File("app/src/main/assets/oem-guides.json"),
     )
     val file = candidates.firstOrNull { it.isFile }
-      ?: error("assets/oem-guides.json missing; run phone/scripts/sync-compat.mjs")
+      ?: error("assets/oem-guides.json missing; copy it from compat/oem-guides.json")
     return file.readText()
   }
 

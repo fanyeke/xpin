@@ -8,6 +8,12 @@ enum class ServiceStart {
   STOP,
   CONFIG_CHANGED,
 
+  /** Evidence playback began: pause an actively recording session so the speaker is not recorded. */
+  PLAYBACK_STARTED,
+
+  /** Evidence playback stopped, failed or finished: resume only a playback pause, never a manual one. */
+  PLAYBACK_ENDED,
+
   /** Upload the queue and reconcile once, then let the service go (issue #27 N2). */
   MAINTENANCE,
 
@@ -28,6 +34,8 @@ object ServiceStarts {
   const val ACTION_RESUME = "com.xpin.recording.action.RESUME"
   const val ACTION_STOP = "com.xpin.recording.action.STOP"
   const val ACTION_CONFIG_CHANGED = "com.xpin.recording.action.CONFIG_CHANGED"
+  const val ACTION_PLAYBACK_STARTED = "com.xpin.recording.action.PLAYBACK_STARTED"
+  const val ACTION_PLAYBACK_ENDED = "com.xpin.recording.action.PLAYBACK_ENDED"
 
   /** The mode wins over the action, so a maintenance intent with any action stays maintenance. */
   fun of(action: String?, mode: String?): ServiceStart {
@@ -38,6 +46,8 @@ object ServiceStarts {
       ACTION_RESUME -> ServiceStart.RESUME
       ACTION_STOP -> ServiceStart.STOP
       ACTION_CONFIG_CHANGED -> ServiceStart.CONFIG_CHANGED
+      ACTION_PLAYBACK_STARTED -> ServiceStart.PLAYBACK_STARTED
+      ACTION_PLAYBACK_ENDED -> ServiceStart.PLAYBACK_ENDED
       else -> ServiceStart.NOTHING
     }
   }

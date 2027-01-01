@@ -6,17 +6,14 @@ import { loadConfig } from '../src/config.ts';
 const MODELS = join(homedir(), '.cache/xpin/models');
 
 describe('config (docs/04 §9.1 environment driven)', () => {
-  it('defaults to ./data under the working directory and a loopback listener', () => {
+  it('defaults to ./data under the working directory and the local provider chain', () => {
     const config = loadConfig({}, '/srv/xpin');
     expect(config).toEqual({
       dataDir: '/srv/xpin/data',
-      host: '127.0.0.1',
-      port: 8787,
       whisperBin: 'whisper-cli',
       whisperModel: join(homedir(), '.cache/whisper/ggml-large-v3-turbo.bin'),
       ffmpegBin: 'ffmpeg',
       lang: 'zh',
-      pollIntervalMs: 2000,
       asrProviders: ['sensevoice', 'whisper.cpp'],
       asrTimeoutMs: 300_000,
       senseVoice: {
@@ -25,10 +22,6 @@ describe('config (docs/04 §9.1 environment driven)', () => {
         vadModel: join(MODELS, 'silero_vad.onnx'),
       },
       cloudApi: undefined,
-      skipAuth: false,
-      retentionDays: 30,
-      transcriptRetentionDays: 365,
-      retentionAt: '03:30',
     });
   });
 
@@ -36,13 +29,10 @@ describe('config (docs/04 §9.1 environment driven)', () => {
     const config = loadConfig(
       {
         XPIN_DATA_DIR: '/tmp/xpin-data',
-        XPIN_HOST: '0.0.0.0',
-        XPIN_PORT: '9001',
         XPIN_WHISPER_BIN: '/opt/homebrew/bin/whisper-cli',
         XPIN_WHISPER_MODEL: '~/models/ggml-small.bin',
         XPIN_FFMPEG_BIN: '/opt/homebrew/bin/ffmpeg',
         XPIN_LANG: 'en',
-        XPIN_POLL_MS: '250',
         ASR_PROVIDER: 'whisper',
         ASR_TIMEOUT_MS: '90000',
         ASR_SENSEVOICE_PYTHON: '~/py/sherpa/bin/python',
@@ -53,13 +43,10 @@ describe('config (docs/04 §9.1 environment driven)', () => {
     );
     expect(config).toMatchObject({
       dataDir: '/tmp/xpin-data',
-      host: '0.0.0.0',
-      port: 9001,
       whisperBin: '/opt/homebrew/bin/whisper-cli',
       whisperModel: join(homedir(), 'models/ggml-small.bin'),
       ffmpegBin: '/opt/homebrew/bin/ffmpeg',
       lang: 'en',
-      pollIntervalMs: 250,
       asrProviders: ['whisper.cpp'],
       asrTimeoutMs: 90_000,
       senseVoice: {
@@ -70,42 +57,10 @@ describe('config (docs/04 §9.1 environment driven)', () => {
     });
   });
 
-  it('rejects an unparseable port instead of silently falling back to the default', () => {
-    expect(() => loadConfig({ XPIN_PORT: 'http' }, '/srv/xpin')).toThrow(/XPIN_PORT/);
-    expect(() => loadConfig({ XPIN_PORT: '70000' }, '/srv/xpin')).toThrow(/XPIN_PORT/);
-    expect(() => loadConfig({ XPIN_POLL_MS: '-5' }, '/srv/xpin')).toThrow(/XPIN_POLL_MS/);
+  it('rejects an unparseable or out-of-range timeout instead of silently falling back to the default', () => {
     expect(() => loadConfig({ ASR_TIMEOUT_MS: 'soon' }, '/srv/xpin')).toThrow(/ASR_TIMEOUT_MS/);
-    expect(() => loadConfig({ XPIN_SKIP_AUTH: 'maybe' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
-  });
-});
-
-describe('retention configuration (docs/04 §9.1, §9.3)', () => {
-  it('reads the two windows and the daily clean time from the environment', () => {
-    const config = loadConfig(
-      { XPIN_RETENTION_DAYS: '7', XPIN_TRANSCRIPT_RETENTION_DAYS: '90', XPIN_RETENTION_AT: '22:15' },
-      '/srv/xpin',
-    );
-    expect(config).toMatchObject({ retentionDays: 7, transcriptRetentionDays: 90, retentionAt: '22:15' });
-  });
-
-  it('refuses a retention value it cannot honour instead of quietly using the default', () => {
-    expect(() => loadConfig({ XPIN_RETENTION_DAYS: 'thirty' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_DAYS/);
-    expect(() => loadConfig({ XPIN_RETENTION_DAYS: '0' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_DAYS/);
-    expect(() => loadConfig({ XPIN_TRANSCRIPT_RETENTION_DAYS: '-1' }, '/srv/xpin')).toThrow(
-      /XPIN_TRANSCRIPT_RETENTION_DAYS/,
-    );
-    expect(() => loadConfig({ XPIN_RETENTION_AT: '3:30' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_AT/);
-    expect(() => loadConfig({ XPIN_RETENTION_AT: '25:00' }, '/srv/xpin')).toThrow(/XPIN_RETENTION_AT/);
-  });
-
-  it('refuses a transcript window shorter than the audio window, which would hide the audio rule', () => {
-    expect(() => loadConfig({ XPIN_RETENTION_DAYS: '90', XPIN_TRANSCRIPT_RETENTION_DAYS: '30' }, '/srv/xpin')).toThrow(
-      /XPIN_TRANSCRIPT_RETENTION_DAYS/,
-    );
-    expect(loadConfig({ XPIN_RETENTION_DAYS: '30', XPIN_TRANSCRIPT_RETENTION_DAYS: '30' }, '/srv/xpin')).toMatchObject({
-      retentionDays: 30,
-      transcriptRetentionDays: 30,
-    });
+    expect(() => loadConfig({ ASR_TIMEOUT_MS: '10' }, '/srv/xpin')).toThrow(/ASR_TIMEOUT_MS/);
+    expect(() => loadConfig({ ASR_TIMEOUT_MS: '90000000' }, '/srv/xpin')).toThrow(/ASR_TIMEOUT_MS/);
   });
 });
 
@@ -122,25 +77,6 @@ describe('ASR provider configuration (docs/04 §6.2)', () => {
   it('refuses a provider id it does not know instead of skipping it', () => {
     expect(() => loadConfig({ ASR_PROVIDER: 'sensevoice,fire-red' }, '/srv/xpin')).toThrow(/ASR_PROVIDER.*fire-red/);
     expect(() => loadConfig({ ASR_PROVIDER: ' ' }, '/srv/xpin')).toThrow(/ASR_PROVIDER/);
-  });
-
-  it('turns the bearer check off only for the documented XPIN_SKIP_AUTH=1', () => {
-    expect(loadConfig({}, '/srv/xpin').skipAuth).toBe(false);
-    expect(loadConfig({ XPIN_SKIP_AUTH: '1' }, '/srv/xpin').skipAuth).toBe(true);
-    expect(loadConfig({ XPIN_SKIP_AUTH: '0' }, '/srv/xpin').skipAuth).toBe(false);
-  });
-
-  it('refuses to skip auth on a host the LAN can reach (H7)', () => {
-    // The escape hatch is for loopback tests and CI only; on 0.0.0.0 it would open every route.
-    expect(() => loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: '0.0.0.0' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
-    expect(() => loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: '192.168.1.20' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
-    expect(() => loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: '::' }, '/srv/xpin')).toThrow(/XPIN_SKIP_AUTH/);
-
-    for (const host of ['127.0.0.1', 'localhost', '::1', 'LOCALHOST']) {
-      expect(loadConfig({ XPIN_SKIP_AUTH: '1', XPIN_HOST: host }, '/srv/xpin').skipAuth, host).toBe(true);
-    }
-    // A LAN host is fine as long as the token check stays on.
-    expect(loadConfig({ XPIN_HOST: '0.0.0.0' }, '/srv/xpin')).toMatchObject({ host: '0.0.0.0', skipAuth: false });
   });
 
   it('reads the OpenAI compatible cloud credentials when all three are present', () => {

@@ -1,67 +1,88 @@
 package com.xpin.recording
 
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.util.Log
 import java.io.File
 
-enum class AudioPlaybackState(val wire: String) {
-  PLAYING("playing"),
-  STOPPED("stopped"),
-  ERROR("error"),
-}
-
 /**
- * Plays the local slice [AudioSliceClient] downloaded. MediaPlayer never talks to the computer
- * itself, so the `Range` and `Authorization` headers are only ever computed in one place.
+ * Production [PlaybackEngine] over the platform `MediaPlayer`. MediaPlayer never talks to the
+ * computer itself, so the `Range` and `Authorization` headers are only ever computed in
+ * [AudioSliceClient]. All calls and callbacks stay on the main thread.
  */
-class AudioPlayer(private val listener: (AudioPlaybackState) -> Unit) {
-  private var player: MediaPlayer? = null
+class MediaPlayerEngine : PlaybackEngine {
+  private var media: MediaPlayer? = null
 
-  fun play(file: File) {
-    stopInternal(notify = false)
-    val media = MediaPlayer()
-    player = media
+  override fun load(
+    file: File,
+    onPrepared: () -> Unit,
+    onCompletion: () -> Unit,
+    onError: (String?) -> Unit,
+    keepSource: Boolean,
+  ) {
+    release()
+    val player = MediaPlayer()
+    media = player
     try {
-      media.setDataSource(file.absolutePath)
-      media.setOnPreparedListener { prepared ->
-        if (player === prepared) {
-          prepared.start()
-          listener(AudioPlaybackState.PLAYING)
-        }
-      }
-      media.setOnCompletionListener { completed ->
-        if (player === completed) stopInternal(notify = true)
-      }
-      media.setOnErrorListener { _, what, extra ->
+      player.setAudioAttributes(
+        AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_MEDIA)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+          .build(),
+      )
+      // MediaPlayer duplicates the open descriptor. Evidence slices are unlinked immediately,
+      // including on load failure, so replay never leaves old computer audio on disk; local
+      // recordings pass keepSource and stay on disk for repeat playback.
+      file.inputStream().use { player.setDataSource(it.fd) }
+      player.setOnPreparedListener { if (media === player) onPrepared() }
+      player.setOnCompletionListener { if (media === player) onCompletion() }
+      player.setOnErrorListener { _, what, extra ->
         Log.w(TAG, "audio playback failed what=$what extra=$extra")
-        if (player === media) stopInternal(notify = false)
-        listener(AudioPlaybackState.ERROR)
+        if (media === player) onError(null)
         true
       }
-      media.prepareAsync()
+      player.prepareAsync()
     } catch (e: Exception) {
       Log.w(TAG, "audio prepare failed", e)
-      release(media)
-      player = null
-      listener(AudioPlaybackState.ERROR)
+      release()
+      onError(e.message)
+    } finally {
+      if (!keepSource) file.delete()
     }
   }
 
-  fun stop() {
-    stopInternal(notify = true)
+  override fun play() {
+    media?.start()
   }
 
-  private fun stopInternal(notify: Boolean) {
-    val media = player ?: return
-    player = null
-    release(media)
-    if (notify) listener(AudioPlaybackState.STOPPED)
+  override fun pause() {
+    val player = media ?: return
+    if (player.isPlaying) player.pause()
   }
 
-  private fun release(media: MediaPlayer) {
+  override fun seekTo(positionMs: Long) {
+    media?.seekTo(positionMs.coerceAtLeast(0L).toInt())
+  }
+
+  override fun positionMs(): Long = try {
+    media?.currentPosition?.toLong() ?: 0L
+  } catch (e: IllegalStateException) {
+    0L
+  }
+
+  override fun durationMs(): Long = try {
+    media?.duration?.toLong() ?: 0L
+  } catch (e: IllegalStateException) {
+    0L
+  }
+
+  override fun release() {
+    val player = media
+    media = null
+    if (player == null) return
     try {
-      media.reset()
-      media.release()
+      player.reset()
+      player.release()
     } catch (e: Exception) {
       Log.w(TAG, "audio release failed", e)
     }
@@ -70,4 +91,29 @@ class AudioPlayer(private val listener: (AudioPlaybackState) -> Unit) {
   private companion object {
     const val TAG = "XpinAudio"
   }
+}
+
+/** Main-thread wrapper the React Native module drives for evidence playback. */
+class AudioPlayer(listener: (PlaybackSnapshot) -> Unit) {
+  private val controller = PlaybackController(MediaPlayerEngine(), listener)
+
+  fun beginRequest(segmentId: String, offsetMs: Long, durationMs: Long): PlaybackRequest =
+    controller.beginRequest(segmentId, offsetMs, durationMs)
+
+  fun isCurrent(requestId: Long): Boolean = controller.isCurrent(requestId)
+
+  fun startLoaded(request: PlaybackRequest, file: File, keepSource: Boolean = false): Boolean =
+    controller.startLoaded(request, file, keepSource)
+
+  fun abortRequest(requestId: Long): Boolean = controller.abortRequest(requestId)
+
+  fun pause(): Boolean = controller.pause()
+
+  fun resume(): Boolean = controller.resume()
+
+  fun seek(ms: Long): Boolean = controller.seek(ms)
+
+  fun stop(): Boolean = controller.stop()
+
+  fun tick(): PlaybackSnapshot? = controller.tick()
 }

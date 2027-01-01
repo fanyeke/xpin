@@ -1,6 +1,7 @@
 package com.xpin.recording
 
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -16,6 +17,14 @@ object TimeFormats {
     SimpleDateFormat("yyyy-MM-dd", Locale.US)
       .apply { this.timeZone = timeZone }
       .format(Date(ms))
+
+  /** The local calendar day before [ms] (handles months, years and DST without fixed 24h math). */
+  fun previousDayKey(ms: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
+    val calendar = Calendar.getInstance(timeZone)
+    calendar.timeInMillis = ms
+    calendar.add(Calendar.DAY_OF_YEAR, -1)
+    return dayKey(calendar.timeInMillis, timeZone)
+  }
 
   fun formatDuration(ms: Long): String {
     val totalSeconds = maxOf(0L, ms) / 1000L

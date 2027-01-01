@@ -1,6 +1,4 @@
-/** Shared test helpers: synthetic WAV files and temp data directories. */
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+/** Shared test helpers: synthetic WAV files for the ASR cases. */
 
 /** Canonical PCM WAV (header + silent samples), built with plain arithmetic as the oracle. */
 export function makeWav(options: { seconds: number; sampleRate?: number; channels?: number; extraChunk?: boolean }): Buffer {
@@ -39,12 +37,4 @@ export function makeWav(options: { seconds: number; sampleRate?: number; channel
   riff.write('WAVE', 8, 'ascii');
 
   return Buffer.concat([riff, fmt, options.extraChunk ? list : Buffer.alloc(0), dataHeader, Buffer.alloc(dataBytes)]);
-}
-
-/** Writes a wav into <dataDir>/audio/<day>/ under the name the index expects. */
-export function writeStoredWav(dataDir: string, relPath: string, seconds = 1): string {
-  const path = join(dataDir, relPath);
-  mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, makeWav({ seconds }));
-  return path;
 }

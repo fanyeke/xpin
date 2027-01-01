@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f7f6f0">
+  <title>Neko Echo</title>
+  <link rel="stylesheet" href="mobile.css">
+  <script src="cats.js" defer></script>
+  <script src="mobile.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="star" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 0C13.6 9 15 10.4 24 12 15 13.6 13.6 15 12 24 10.4 15 9 13.6 0 12 9 10.4 10.4 9 12 0Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.8 14.5A9.2 9.2 0 0 1 9.5 3.2a9.2 9.2 0 1 0 11.3 11.3Z"/><use href="#star" width="8" height="8" x="13" y="3"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></symbol>
+    <symbol id="synced" viewBox="0 0 24 24"><path d="M6 18a5 5 0 0 1-1-9.9 7.1 7.1 0 0 1 13.7 1.4A4.3 4.3 0 0 1 18 18m-10-3 3 3 5-6"/></symbol>
+    <symbol id="lines" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h11" stroke-width="2.7"/></symbol>
+    <symbol id="cats" viewBox="-366 -364 732 728">
+      <path fill="currentColor" stroke="none" fill-rule="evenodd" d="M-281-128C-267-219-250-298-202-300C-172-301-133-266-89-224C-31-233 28-234 86-225C125-265 163-300 194-300C247-299 261-222 277-126C342-4 348 133 292 229C302 205 298 167 281 114C275 78 260 0 221 0C197 0 169 36 146 62C106 54 67 55 24 63C-2 37-31 10-51 11C-82 10-96 76-109 124C-128 149-139 171-144 198C-153 222-145 272-125 300C-242 295-335 210-332 60C-331-16-312-75-281-128ZM-167-56a29 29 0 1 0 58 0a29 29 0 1 0-58 0M3-56a29 29 0 1 0 58 0a29 29 0 1 0-58 0M-26 175a26 26 0 1 0 52 0a26 26 0 1 0-52 0M125 175a26 26 0 1 0 52 0a26 26 0 1 0-52 0"/>
+    </symbol>
+    <symbol id="cloud" viewBox="0 0 24 24"><path d="M6 18a5 5 0 0 1-1-9.9 7.1 7.1 0 0 1 13.7 1.4A4.3 4.3 0 0 1 18 18M9 15l3-3 3 3m-3-3v9"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4.2" d="M8 5.8v12.4m8-12.4v12.4"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" stroke="none" fill="currentColor"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 5.5Q6 3 8.5 4.5l11 6q2.5 1.5 0 3l-11 6Q6 21 6 18.5Z"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3M9 22h6"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="mail" viewBox="0 0 24 24"><rect x="2" y="4.5" width="20" height="15" rx="3"/><path d="m3 6 8 6q1 1 2 0l8-6"/></symbol>
+    <symbol id="bookmark" viewBox="0 0 24 24"><path d="M5 5q0-2 2-2h10q2 0 2 2v16l-7-4.5L5 21Z"/></symbol>
+    <symbol id="dumplings" viewBox="0 0 48 48"><path d="M6 32Q7 14 22 15Q34 15 42 31Q27 44 6 32ZM6 32Q10 34 13 29Q18 32 21 28Q26 31 29 27Q35 30 38 26M11 21L13 29M17 16L21 28M25 16L29 27M15 12Q18 10 16 6M24 10Q28 7 25 3M33 13Q36 10 34 8"/></symbol>
+    <symbol id="plane" viewBox="0 0 48 48"><path d="M4 23L43 6L31 42L20 30L13 37L14 27ZM14 27L43 6L20 30M13 37L17 28"/></symbol>
+    <symbol id="leaf" viewBox="0 0 48 48"><path d="M9 42Q18 24 33 11M22 24Q17 7 41 4Q40 26 22 24ZM16 32Q5 28 8 14Q21 20 16 32ZM16 33Q24 23 38 30Q28 41 16 33Z"/></symbol>
+    <symbol id="book" viewBox="0 0 48 48"><path d="M8 11L34 4L41 35L14 43Q8 43 9 37L5 16Q4 12 8 11ZM10 39Q10 36 14 35L39 29M11 11L16 34M20 16L29 14M21 20L26 19M25 33L27 42L30 39L34 41L32 31"/></symbol>
+    <symbol id="pen" viewBox="0 0 48 48"><path d="M6 42L10 30L34 6Q40 0 44 9L41 14L17 38ZM10 30L17 38M30 10L38 17M14 34L34 14M9 36L12 39M23 42H42"/></symbol>
+    <symbol id="sky" viewBox="0 0 48 48"><path d="M25 6A16 16 0 1 0 42 25Q19 31 25 6ZM35 7V16M31 12H40M8 4V11M5 8H12M37 35V43M33 39H41"/></symbol>
+    <symbol id="power" viewBox="0 0 24 24"><rect x="2" y="6" width="18" height="12" rx="3"/><path d="M23 10v4M6 10v4m4-4v4m4-4v4"/></symbol>
+    <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
+    <symbol id="undo-arrow" viewBox="0 0 24 24"><path d="M3 10h11a5 5 0 0 1 0 10h-2M9 4l-6 6 6 6"/></symbol>
+  </svg>
+  <main id="phone" data-state="recording" data-view="home" data-theme="paper">
+    <section id="home" aria-label="录音">
+      <header class="bar">
+        <span class="brand">Neko Echo</span>
+        <button class="demo" data-do="demo" aria-label="演示场景">演示<svg class="down"><use href="#right"/></svg></button>
+        <button class="sync" data-do="sync"><svg><use href="#synced"/></svg><span id="syncText">已同步</span></button>
+        <button id="light" class="circle" data-do="light" aria-label="切换到夜晚"><svg><use href="#moon"/></svg></button>
+        <button class="circle" data-do="settings" aria-label="设置"><svg><use href="#settings"/></svg></button>
+      </header>
+      <div class="portrait">
+        <button id="duo" data-do="listen" aria-label="演示倾听动作"><canvas width="696" height="504" id="catsMark" aria-hidden="true"></canvas></button>
+        <p id="greeting" role="status">慢慢说，我在听。</p>
+      </div>
+      <div class="recorder">
+        <div class="status"><i class="dot"></i><strong id="stateText">录音中</strong><span id="timeLabel">今日累计</span></div>
+        <time id="duration">02:14:36</time>
+        <div class="controls">
+          <button class="primary" data-do="toggle" id="toggle"><svg><use href="#pause"/></svg>暂停录音</button>
+          <button class="glass" data-do="stop" id="finish"><svg><use href="#stop"/></svg>结束</button>
+        </div>
+      </div>
+      <button id="mailbox" data-do="inbox">
+        <svg class="boxArt" aria-hidden="true" viewBox="0 0 152 131">
+          <g stroke-width="2.1">
+            <path d="M13 118Q56 113 138 117M44 122l40 1m22-1h9M22 116q-4-7-10-10m14 10q1-11 6-15m92 14q-3-15-13-19m17 18q2-15 11-21m-7 22 9-6"/>
+            <path d="M17 31v9m-4-5h8m112 21v10m-5-5h10"/>
+            <path fill="var(--paper)" d="M73 75h13v42H73zM86 102l20-22H94l-8 10Z"/>
+            <path fill="currentColor" d="M42 42Q45 24 63 23l45 3q18 2 18 24v29l-69 5Z"/>
+            <path fill="var(--paper)" d="M30 55Q30 22 57 22q24 1 24 32v29l-51 2Z"/>
+            <path fill="currentColor" d="M35 55q0-27 21-27t20 27v23l-41 2Z"/>
+            <path stroke="var(--paper)" stroke-width="1.3" d="M86 73l32-2M93 32l12 1"/>
+            <g class="flag"><path d="M98 52V10l23 1-3 7 3 6-23-1Z" fill="var(--record)" stroke="var(--record)" stroke-width="3"/><circle cx="98" cy="52" r="4.5" fill="var(--paper)"/></g>
+            <g class="outgoing" fill="var(--paper)" stroke-width="1.65">
+              <rect x="36" y="46" width="38" height="25" rx="2" transform="rotate(-8 55 59)"/>
+              <rect x="36" y="50" width="38" height="25" rx="2" transform="rotate(6 55 62)"/>
+              <rect x="36" y="53" width="38" height="25" rx="2"/>
+              <path d="M37 54l16 13q2 2 4 0l16-13M37 77l13-12m23 12L60 65"/>
+              <circle cx="55" cy="67" r="3.1" fill="var(--record)" stroke="none"/>
+            </g>
+            <g transform="translate(55 82)">
+              <g class="door">
+                <path d="M-22 0v-27q0-28 22-28t22 28V0Z" fill="var(--paper)"/>
+                <g class="frontDoor">
+                  <rect x="-8" y="-45" width="16" height="3.5" rx="1.75" fill="currentColor"/>
+                  <use href="#cats" x="-13" y="-34" width="26" height="26"/>
+                </g>
+              </g>
+            </g>
+            <path d="M29 83l49-1"/>
+          </g>
+        </svg>
+        <span class="mailText"><span id="mailMeta"></span><strong id="mailTitle">昨日来信</strong><span id="mailCount"></span></span>
+        <svg class="enterBox" aria-hidden="true"><use href="#right"/></svg>
+      </button>
+    </section>
+    <button id="delivery" aria-label="跳过开箱动画，查看来信" hidden></button>
+    <section id="inbox" aria-label="昨日来信" hidden>
+      <header class="bar">
+        <button id="return" data-do="back"><svg class="back"><use href="#arrow"/></svg><span>录音</span></button>
+        <button id="mini" data-do="toggle" class="glass"></button>
+        <button id="keep" class="circle" data-do="keep" aria-label="收藏这封信" hidden><svg><use href="#bookmark"/></svg></button>
+      </header>
+      <div id="mailHead">
+        <div class="inboxTitle"><h1>昨日来信</h1><span id="count"></span></div>
+        <nav id="filters" aria-label="筛选来信"></nav>
+      </div>
+      <div id="contents"></div>
+      <div id="undo" role="status" hidden><span></span><button data-do="undo"><svg><use href="#undo-arrow"/></svg>撤销</button></div>
+    </section>
+    <dialog id="ritual" aria-label="拆开来信">
+      <div class="veil"></div>
+      <div class="ritualTools">
+        <button id="sealRecorder" data-do="toggle"></button>
+        <button id="putBack" class="circle" aria-label="放回信箱"><svg><use href="#close"/></svg></button>
+      </div>
+      <div id="floatMail">
+        <button id="unseal" aria-label="揭开猫印，取出信纸" autofocus>
+          <span class="insert" aria-hidden="true"><svg><use href="#lines"/></svg><span></span></span>
+          <span class="pocket" aria-hidden="true"></span>
+          <span class="lid" aria-hidden="true"><span class="wax"><svg><use href="#cats"/></svg></span></span>
+        </button>
+        <p class="tip">轻点猫印，或向上揭开</p>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="sheet" aria-labelledby="sheetTitle">
+      <div class="panel"><header><button class="circle" data-do="up" aria-label="返回"><svg class="back"><use href="#right"/></svg></button><h2 id="sheetTitle"></h2><button class="circle" data-do="close" aria-label="关闭"><svg><use href="#close"/></svg></button></header><div id="body"></div><div id="sheetHint" role="status" hidden></div></div>
+    </dialog>
+    <audio id="player" preload="metadata"></audio>
+  </main>
+</body>
+</html>

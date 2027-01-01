@@ -9,7 +9,13 @@ enum class InterruptionBefore(val wire: String) {
   NONE("none"),
   CALL("call"),
   FOCUS_LOSS("focus-loss"),
-  PAUSE("pause");
+  PAUSE("pause"),
+
+  /**
+   * Paused because evidence audio is playing back on the speaker; the wire value stays `pause`
+   * because the computer only accepts the documented interruption values.
+   */
+  PLAYBACK("pause");
 
   companion object {
     fun fromWire(value: String): InterruptionBefore =
@@ -51,6 +57,14 @@ data class RecorderStatus(
   val needsPairing: Boolean = false,
   /** Newest first, at most five: pause, call, focus-loss, app-killed and silent gaps. */
   val recentGaps: List<GapRecord> = emptyList(),
+  /** True only while recording and the VAD currently sees real speech activity. */
+  val speaking: Boolean = false,
+  /** Wall clock of the last segment confirmed finalized on disk; never set on a failed save. */
+  val savedAtMs: Long? = null,
+  /** Human-facing failure of the latest save or queue step; cleared by the next full success. */
+  val saveError: String? = null,
+  /** Non-done, non-dropped queue rows recorded on the previous local day. */
+  val yesterdayPendingUploads: Int = 0,
 )
 
 /** A segment still waiting for upload, as read back from disk. */

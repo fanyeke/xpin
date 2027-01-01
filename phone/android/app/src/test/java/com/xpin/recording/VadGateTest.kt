@@ -208,3 +208,74 @@ class VadGateTest {
     assertEquals(300 * BYTES_PER_MS, open.preRoll.size)
   }
 }
+
+class VadSpeakingTest {
+  private val transitions = mutableListOf<Boolean>()
+  private val gate = VadGate(
+    VadConfig(),
+    EnergySpeechDetector(),
+    onSpeakingChanged = { transitions += it },
+  )
+
+  private fun feed(frame: ByteArray, times: Int = 1) {
+    repeat(times) { gate.onPcm(frame, 0, frame.size) {} }
+  }
+
+  @Test
+  fun `quiet audio never reports speaking`() {
+    feed(silenceFrame(), 60)
+    assertFalse(gate.speaking)
+    assertTrue(transitions.isEmpty())
+  }
+
+  @Test
+  fun `voice turns speaking on and holds it through short pauses`() {
+    feed(voiceFrame())
+    assertTrue(gate.speaking)
+
+    // 9 silent windows = 288 ms < 300 ms release hold: still considered speaking.
+    feed(silenceFrame(), 9)
+    assertTrue(gate.speaking)
+
+    // 10 windows = 320 ms reaches the release hold.
+    feed(silenceFrame(), 1)
+    assertFalse(gate.speaking)
+    assertEquals(listOf(true, false), transitions)
+  }
+
+  @Test
+  fun `voice after the release hold turns speaking back on`() {
+    feed(voiceFrame())
+    feed(silenceFrame(), 10)
+    assertFalse(gate.speaking)
+
+    feed(voiceFrame())
+    assertTrue(gate.speaking)
+    assertEquals(listOf(true, false, true), transitions)
+  }
+
+  @Test
+  fun `reset drops speaking and notifies once`() {
+    feed(voiceFrame())
+    transitions.clear()
+
+    gate.reset()
+
+    assertFalse(gate.speaking)
+    assertEquals(listOf(false), transitions)
+    gate.reset()
+    assertEquals("no duplicate false notification", 1, transitions.size)
+  }
+
+  @Test
+  fun `continuous storage reports voice without gating or dropping silence`() {
+    val off = VadGate(VadConfig(enabled = false), EnergySpeechDetector())
+    val emitted = mutableListOf<VadOutput>()
+    off.onPcm(voiceFrame(), 0, FRAME_BYTES, emitted::add)
+    assertTrue(off.speaking)
+    repeat(12) { off.onPcm(silenceFrame(), 0, FRAME_BYTES, emitted::add) }
+    assertFalse(off.speaking)
+    assertEquals(13, emitted.size)
+    assertTrue(emitted.all { it is VadOutput.Append })
+  }
+}

@@ -25,6 +25,15 @@ class SegmentStore(val directory: File) {
 
   fun metaFile(segmentId: String): File = File(directory, "$segmentId.meta")
 
+  fun metaTempFile(segmentId: String): File = File(directory, "$segmentId.meta.tmp")
+
+  /** Reads the pending sidecar of one segment; null when absent or unreadable. */
+  fun pendingSegment(segmentId: String): StoredSegment? {
+    val file = metaFile(segmentId)
+    if (!file.isFile) return null
+    return readMeta(file)
+  }
+
   fun finalizeSegment(meta: SegmentInfo, deviceId: String) {
     directory.mkdirs()
     val temp = tempFile(meta.segmentId)
@@ -81,7 +90,7 @@ class SegmentStore(val directory: File) {
 
     directory.mkdirs()
     val target = metaFile(meta.segmentId)
-    val temp = File(directory, "${meta.segmentId}.meta.tmp")
+    val temp = metaTempFile(meta.segmentId)
     FileOutputStream(temp).use { out -> props.store(out, null) }
     if (!temp.renameTo(target)) {
       temp.delete()

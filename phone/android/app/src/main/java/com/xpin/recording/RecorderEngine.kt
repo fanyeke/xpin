@@ -15,6 +15,9 @@ interface SegmentSink {
   fun onGap(gap: GapRecord) {}
 }
 
+/** Wall-clock stretch during which the recorder was actively recording (never paused). */
+data class RecordedInterval(val fromMs: Long, val toMs: Long)
+
 /**
  * Pure recording state machine. Segment boundaries are decided by audio sample count (exact WAV
  * length); wall-clock timestamps and pause gaps come from the injected [Clock].
@@ -37,6 +40,10 @@ class RecorderEngine(
   var pauseReason: InterruptionBefore? = null
     private set
 
+  /** Real speech activity right now: only while recording and the VAD hears voice. */
+  val speaking: Boolean
+    get() = state == RecorderState.RECORDING && vad?.speaking == true
+
   private var segmentId: String? = null
   private var segmentStartedAtMs: Long = 0L
   private var segmentPrevGapMs: Long? = null
@@ -46,6 +53,8 @@ class RecorderEngine(
   private var lastEndedAtMs: Long? = null
   private var gapOpenAtMs: Long? = null
   private var gapOpenReason: GapReason? = null
+  private var activeSinceMs: Long? = null
+  private val pendingRecordedIntervals = ArrayList<RecordedInterval>()
 
   @Synchronized
   fun start(): Boolean {
@@ -55,11 +64,13 @@ class RecorderEngine(
     clearGap()
     vad?.reset()
     resetOpenSegment()
+    val now = clock.nowMs()
     beginSegment(
-      startedAtMs = clock.nowMs(),
+      startedAtMs = now,
       prevGapMs = null,
       interruptionBefore = InterruptionBefore.NONE,
     )
+    activeSinceMs = now
     state = RecorderState.RECORDING
     return true
   }
@@ -69,6 +80,7 @@ class RecorderEngine(
     if (state != RecorderState.RECORDING) return false
     if (reason == InterruptionBefore.NONE) return false
     val now = clock.nowMs()
+    commitActiveRecording(now)
     closeOpenSegment(now)
     openGap(now, gapReasonFor(reason))
     pauseReason = reason
@@ -88,6 +100,7 @@ class RecorderEngine(
     vad?.reset()
     resetOpenSegment()
     beginSegment(startedAtMs = now, prevGapMs = gap, interruptionBefore = reason)
+    activeSinceMs = now
     pauseReason = null
     state = RecorderState.RECORDING
     return true
@@ -97,7 +110,10 @@ class RecorderEngine(
   fun stop(): Boolean {
     if (state != RecorderState.RECORDING && state != RecorderState.PAUSED) return false
     val now = clock.nowMs()
-    if (state == RecorderState.RECORDING) closeOpenSegment(now)
+    if (state == RecorderState.RECORDING) {
+      commitActiveRecording(now)
+      closeOpenSegment(now)
+    }
     emitGap(now)
     resetOpenSegment()
     lastEndedAtMs = null
@@ -117,7 +133,9 @@ class RecorderEngine(
   fun onFocusGained(): Boolean {
     if (state != RecorderState.PAUSED) return false
     val reason = pauseReason ?: return false
-    if (reason == InterruptionBefore.PAUSE) return false
+    // Only an automatic interruption may resume on its own. A manual pause and a pause for
+    // evidence playback stay paused until someone asks explicitly.
+    if (reason != InterruptionBefore.CALL && reason != InterruptionBefore.FOCUS_LOSS) return false
     return resume()
   }
 
@@ -236,7 +254,7 @@ class RecorderEngine(
   }
 
   private fun gapReasonFor(reason: InterruptionBefore): GapReason? = when (reason) {
-    InterruptionBefore.PAUSE -> GapReason.PAUSE
+    InterruptionBefore.PAUSE, InterruptionBefore.PLAYBACK -> GapReason.PAUSE
     InterruptionBefore.CALL -> GapReason.CALL
     InterruptionBefore.FOCUS_LOSS -> GapReason.FOCUS_LOSS
     InterruptionBefore.NONE -> null
@@ -245,6 +263,30 @@ class RecorderEngine(
   @Synchronized
   fun currentSegmentDurationMs(): Long =
     if (state == RecorderState.RECORDING) bytesToMs(segmentBytes) else 0L
+
+  /**
+   * Hands out the wall-clock stretches recorded since the previous call, including the active
+   * stretch up to [nowMs] while still recording. Status snapshots persist these into the daily
+   * stats so the total moves even in a silent room and survives a cold start.
+   */
+  @Synchronized
+  fun drainRecordedIntervals(nowMs: Long): List<RecordedInterval> {
+    val since = activeSinceMs
+    if (since != null && nowMs > since) {
+      pendingRecordedIntervals += RecordedInterval(since, nowMs)
+      activeSinceMs = nowMs
+    }
+    if (pendingRecordedIntervals.isEmpty()) return emptyList()
+    val drained = pendingRecordedIntervals.toList()
+    pendingRecordedIntervals.clear()
+    return drained
+  }
+
+  private fun commitActiveRecording(nowMs: Long) {
+    val since = activeSinceMs ?: return
+    activeSinceMs = null
+    if (nowMs > since) pendingRecordedIntervals += RecordedInterval(since, nowMs)
+  }
 
   private fun rotateSegment() {
     val endedAtMs = segmentStartedAtMs + bytesToMs(segmentBytes)

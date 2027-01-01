@@ -1,58 +1,37 @@
 #!/usr/bin/env bash
-# 本机 CI：GitHub Actions 额度已用尽，所有检查在这台 Mac 上跑。
-# 用法：bash scripts/ci.sh            全部
-#       SKIP_ANDROID=1 bash scripts/ci.sh   跳过安卓单测（没有 SDK 时）
-set -uo pipefail
+# 本地门禁只覆盖文档和保留模块。SKIP_ANDROID=1 仅用于局部检查。
+set -euo pipefail
 cd "$(dirname "$0")/.."
-fail=0
-step() { printf '\n== %s\n' "$*"; }
 
-step "docs: verify-docs"
-node .agents/scripts/verify-docs.mjs --root . || fail=1
+printf '\n== 文档入口和相对链接\n'
+node .agents/scripts/verify-docs.mjs --root .
 
-if [ -f server/package.json ]; then
-  step "server: typecheck"
-  (cd server && npm run typecheck) || fail=1
-  step "server: lint"
-  (cd server && npm run lint --if-present) || fail=1
-  step "server: test"
-  (cd server && npm test) || fail=1
-else
-  step "server: 未找到 server/package.json，跳过"
+printf '\n== 电脑转写模块\n'
+(
+  cd server
+  npm run typecheck
+  npm run lint --if-present
+  npm test
+)
+
+if [[ ${SKIP_ANDROID:-0} == 1 ]]; then
+  printf '\nCI: PARTIAL (SKIP_ANDROID=1)\n'
+  exit 0
 fi
 
-if [ -f phone/package.json ]; then
-  step "phone: jest"
-  (cd phone && npx jest --ci --silent) || fail=1
-else
-  step "phone: 未找到 phone/package.json，跳过"
-fi
-
-if [ -f phone/android/gradlew ] && [ "${SKIP_ANDROID:-0}" != "1" ]; then
-  step "android: testDebugUnitTest"
-  # 这台 Mac 没把 JDK 注册到 /Library/Java/JavaVirtualMachines，所以 java_home 找不到它；
-  # 依次退化到 Homebrew 的 openjdk@17。没有 JDK 或 SDK 时判失败，不静默跳过。
-  if [ -z "${JAVA_HOME:-}" ]; then
-    JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
-    if [ -z "$JAVA_HOME" ] && [ -d /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ]; then
-      JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
-    fi
-    export JAVA_HOME
+printf '\n== Android 原生模块\n'
+if [[ -z ${JAVA_HOME:-} && -x /usr/libexec/java_home ]]; then
+  JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+  if [[ -z $JAVA_HOME && -d /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ]]; then
+    JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
   fi
-  [ -n "${ANDROID_HOME:-}" ] || ANDROID_HOME="$HOME/Library/Android/sdk"
-  export ANDROID_HOME
-  if [ -z "${JAVA_HOME:-}" ] || [ ! -d "${ANDROID_HOME:-}" ]; then
-    echo "android: 缺少 JDK 17 或 Android SDK，安装步骤见 docs/dev/android-env.md"
-    fail=1
-  else
-    (cd phone/android && ./gradlew --offline -q testDebugUnitTest 2>/dev/null || ./gradlew -q testDebugUnitTest) || fail=1
-  fi
-elif [ "${SKIP_ANDROID:-0}" = "1" ]; then
-  step "android: SKIP_ANDROID=1，跳过"
+  export JAVA_HOME
 fi
-
-if [ "$fail" -ne 0 ]; then
-  echo "CI: FAIL"
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+if [[ ! -d $ANDROID_HOME ]]; then
+  printf '请设置 ANDROID_HOME，指向有效的 Android SDK。\n' >&2
   exit 1
 fi
-echo "CI: PASS"
+cmp compat/oem-guides.json phone/android/app/src/main/assets/oem-guides.json
+(cd phone/android && ./gradlew testDebugUnitTest)
+printf '\nCI: PASS (文档、转写和 Android 原生模块)\n'

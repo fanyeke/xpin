@@ -3,7 +3,7 @@
   "version": "0.1.3",
   "private": true,
   "license": "MIT",
-  "description": "xpin computer side: inbox watcher, local ASR, timeline API and timeline page",
+  "description": "xpin computer side: local ASR providers (SenseVoice, whisper.cpp, OpenAI compatible API)",
   "type": "module",
   "engines": {
     "node": ">=22.5"
@@ -12,8 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run test",
-    "test:integration": "vitest run integration",
-    "start": "node src/main.ts"
+    "test:integration": "vitest run integration"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

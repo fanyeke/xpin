@@ -177,9 +177,9 @@ object SelfCheckNotifier {
   private const val TAG = "XpinRecorder"
 
   fun notifyFailure(context: Context, result: SelfCheckResult) {
-    val text = "${result.passedCount()}/${result.checks.size} 正常：" +
+    val text = "自查发现问题：${result.passedCount()}/${result.checks.size} 正常：" +
       result.failures.joinToString("；") { failureLabel(it) }
-    post(context, FAILURE_NOTIFICATION_ID, "xpin 自查发现问题", text)
+    post(context, FAILURE_NOTIFICATION_ID, NotificationBrand.NAME, text)
   }
 
   fun clearFailure(context: Context) {
@@ -194,7 +194,12 @@ object SelfCheckNotifier {
 
   /** The only thing a reboot may do: ask the user to open the app and tap start. */
   fun notifyBootPrompt(context: Context) {
-    post(context, BOOT_NOTIFICATION_ID, BootPrompt.TITLE, BootPrompt.TEXT)
+    post(
+      context,
+      BOOT_NOTIFICATION_ID,
+      NotificationBrand.NAME,
+      "${BootPrompt.TITLE}：${BootPrompt.TEXT}",
+    )
   }
 
   fun failureLabel(check: String): String = when (check) {
@@ -224,7 +229,7 @@ object SelfCheckNotifier {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     builder
-      .setSmallIcon(R.drawable.ic_notification)
+      .setSmallIcon(R.drawable.ic_neko_notification)
       .setContentTitle(title)
       .setContentText(text)
       .setStyle(Notification.BigTextStyle().bigText(text))
@@ -248,7 +253,7 @@ object SelfCheckNotifier {
     if (manager.getNotificationChannel(CHANNEL_ID) != null) return
     val channel = NotificationChannel(
       CHANNEL_ID,
-      "保活提醒",
+      "${NotificationBrand.NAME} 提醒",
       NotificationManager.IMPORTANCE_LOW,
     ).apply {
       description = "自查发现问题、重启后提醒开始录音"

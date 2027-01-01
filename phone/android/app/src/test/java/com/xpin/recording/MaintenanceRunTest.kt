@@ -75,6 +75,14 @@ class ServiceStartTest {
       ServiceStart.CONFIG_CHANGED,
       ServiceStarts.of(ServiceStarts.ACTION_CONFIG_CHANGED, null),
     )
+    assertEquals(
+      ServiceStart.PLAYBACK_STARTED,
+      ServiceStarts.of(ServiceStarts.ACTION_PLAYBACK_STARTED, null),
+    )
+    assertEquals(
+      ServiceStart.PLAYBACK_ENDED,
+      ServiceStarts.of(ServiceStarts.ACTION_PLAYBACK_ENDED, null),
+    )
     assertEquals(ServiceStart.NOTHING, ServiceStarts.of(null, null))
     assertEquals(ServiceStart.NOTHING, ServiceStarts.of("com.xpin.recording.action.UNKNOWN", null))
     // An unknown mode is not maintenance: it falls back to the action it came with.
@@ -88,6 +96,8 @@ class ServiceStartTest {
     assertFalse("维护模式不采集", ServiceStarts.startsCapture(ServiceStart.MAINTENANCE))
     assertFalse(ServiceStarts.startsCapture(ServiceStart.STOP))
     assertFalse(ServiceStarts.startsCapture(ServiceStart.PAUSE))
+    assertFalse(ServiceStarts.startsCapture(ServiceStart.PLAYBACK_STARTED))
+    assertFalse(ServiceStarts.startsCapture(ServiceStart.PLAYBACK_ENDED))
     assertFalse(ServiceStarts.startsCapture(ServiceStart.NOTHING))
   }
 }

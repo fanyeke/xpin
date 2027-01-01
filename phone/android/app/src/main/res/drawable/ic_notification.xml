@@ -1,9 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome Neko Echo mark for the ongoing recording and alert notifications. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,2.76 -2.24,5 -5.3,5s-5.3,-2.24 -5.3,-5H5c0,3.53 2.61,6.43 6,6.92V21h2v-3.08c3.39,-0.49 6,-3.39 6,-6.92h-1.7z" />
+    <group
+        android:translateX="11.9"
+        android:translateY="12"
+        android:scaleX="0.0298"
+        android:scaleY="0.0298">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M-281-128C-267-219-250-298-202-300C-172-301-133-266-89-224C-31-233 28-234 86-225C125-265 163-300 194-300C247-299 261-222 277-126C342-4 348 133 292 229C302 205 298 167 281 114C275 78 260 0 221 0C197 0 169 36 146 62C106 54 67 55 24 63C-2 37-31 10-51 11C-82 10-96 76-109 124C-128 149-139 171-144 198C-153 222-145 272-125 300C-242 295-335 210-332 60C-331-16-312-75-281-128ZM-167-56a29 29 0 1 0 58 0a29 29 0 1 0-58 0M3-56a29 29 0 1 0 58 0a29 29 0 1 0-58 0M-26 175a26 26 0 1 0 52 0a26 26 0 1 0-52 0M125 175a26 26 0 1 0 52 0a26 26 0 1 0-52 0" />
+    </group>
 </vector>

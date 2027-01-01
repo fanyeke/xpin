@@ -2,6 +2,8 @@ package com.xpin.recording
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -138,6 +140,131 @@ class SegmentRecorderTest {
     assertTrue(harness.queued.isEmpty())
     assertEquals(0L, harness.stats.todayRecordedMs(harness.clock.nowMs()))
     assertFalse(harness.store.tempFile("dev-1-1-1").exists())
+    assertNull("a discarded burst is not a save", harness.sink.signal.savedAtMs)
+    assertNull(harness.sink.signal.saveError)
+    harness.close()
+  }
+
+  @Test
+  fun `a confirmed segment stamps savedAtMs and dispatches one queued segment`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    harness.engine.start()
+
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    assertNotNull(harness.sink.signal.savedAtMs)
+    assertNull(harness.sink.signal.saveError)
+    assertEquals(listOf("dev-1-1-1"), harness.queued.map { it.segmentId })
+    assertTrue(harness.store.wavFile("dev-1-1-1").exists())
+    harness.close()
+  }
+
+  @Test
+  fun `a failed enqueue keeps the local save but reports the queue failure and never dispatches success`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    // The row already exists, so the queue refuses the insert (first enqueue wins).
+    harness.queue.enqueue(
+      QueueEntry(
+        segmentId = "dev-1-1-1",
+        deviceId = "dev-1",
+        wavPath = "/tmp/old.wav",
+        startedAtMs = 1L,
+        durationMs = 1L,
+        prevGapMs = null,
+        interruptionBefore = InterruptionBefore.NONE.wire,
+        trigger = SegmentTrigger.CONTINUOUS,
+        status = QueueStatus.PENDING,
+        attempts = 0,
+        nextAttemptAtMs = 0L,
+        lastError = null,
+        uploadedAtMs = null,
+      ),
+    )
+    harness.engine.start()
+
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    assertTrue("the audio is locally on disk", harness.store.wavFile("dev-1-1-1").exists())
+    assertNotNull("local save is still confirmed", harness.sink.signal.savedAtMs)
+    assertEquals(RecordingSignal.QUEUE_FAILED, harness.sink.signal.saveError)
+    assertTrue("queue failure must not dispatch success", harness.queued.isEmpty())
+    harness.close()
+  }
+
+  @Test
+  fun `a failed write is not reported as saved and dispatches nothing`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    // A directory where the temp wav has to be created makes the writer fail to open.
+    val blocked = harness.store.tempFile("dev-1-1-1")
+    blocked.mkdirs()
+    harness.engine.start()
+
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    assertFalse(harness.store.wavFile("dev-1-1-1").exists())
+    assertNull("no save timestamp for a failed write", harness.sink.signal.savedAtMs)
+    assertEquals(RecordingSignal.SAVE_FAILED, harness.sink.signal.saveError)
+    assertTrue(harness.queued.isEmpty())
+    assertTrue(harness.queue.all().isEmpty())
+    assertEquals(0L, harness.stats.todayRecordedMs(harness.clock.nowMs()))
+    harness.close()
+  }
+
+  @Test
+  fun `a failed finalize leaves no orphan wav and is not reported as saved`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    // The sidecar rename target is a directory, so finalize throws after renaming the wav.
+    harness.store.metaFile("dev-1-1-1").mkdirs()
+    harness.engine.start()
+
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    assertFalse(harness.store.wavFile("dev-1-1-1").exists())
+    assertFalse(harness.store.metaFile("dev-1-1-1").exists())
+    assertNull(harness.sink.signal.savedAtMs)
+    assertEquals(RecordingSignal.SAVE_FAILED, harness.sink.signal.saveError)
+    assertTrue(harness.queued.isEmpty())
+    assertTrue(harness.queue.all().isEmpty())
+    harness.close()
+  }
+
+  @Test
+  fun `the next fully successful save clears an earlier queue error`() {
+    val harness = SinkHarness(temp.root, vadEnabled = true)
+    harness.queue.enqueue(
+      QueueEntry(
+        segmentId = "dev-1-1-1",
+        deviceId = "dev-1",
+        wavPath = "/tmp/old.wav",
+        startedAtMs = 1L,
+        durationMs = 1L,
+        prevGapMs = null,
+        interruptionBefore = InterruptionBefore.NONE.wire,
+        trigger = SegmentTrigger.CONTINUOUS,
+        status = QueueStatus.PENDING,
+        attempts = 0,
+        nextAttemptAtMs = 0L,
+        lastError = null,
+        uploadedAtMs = null,
+      ),
+    )
+    harness.engine.start()
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+    assertEquals(RecordingSignal.QUEUE_FAILED, harness.sink.signal.saveError)
+    val firstSavedAt = harness.sink.signal.savedAtMs
+
+    harness.clock.advance(5_000L)
+    harness.feed(sinkVoiceFrame(), 60)
+    harness.feed(sinkSilenceFrame(), 80)
+
+    assertEquals(listOf("dev-1-1-2"), harness.queued.map { it.segmentId })
+    assertNull(harness.sink.signal.saveError)
+    assertTrue(harness.sink.signal.savedAtMs!! > firstSavedAt!!)
     harness.close()
   }
 }

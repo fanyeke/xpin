@@ -232,4 +232,51 @@ class SegmentQueueTest {
     assertEquals(1, queue.doneCount())
     assertEquals(2, queue.pendingCount())
   }
+
+  @Test
+  fun `pendingCountOnDay separates yesterday from today and ignores done or dropped rows`() {
+    val zone = java.util.TimeZone.getDefault()
+    val now = 1_700_000_000_000L
+    val calendar = java.util.Calendar.getInstance(zone)
+    calendar.timeInMillis = now
+    calendar.add(java.util.Calendar.DAY_OF_YEAR, -1)
+    val yesterday = calendar.timeInMillis
+    val todayKey = TimeFormats.dayKey(now, zone)
+    val yesterdayKey = TimeFormats.dayKey(yesterday, zone)
+
+    queue.enqueue(entry("today-pending", startedAtMs = now))
+    queue.enqueue(entry("today-failed", startedAtMs = now))
+    queue.enqueue(entry("today-done", startedAtMs = now))
+    queue.enqueue(entry("yesterday-pending", startedAtMs = yesterday))
+    queue.enqueue(entry("yesterday-uploading", startedAtMs = yesterday))
+    queue.enqueue(entry("yesterday-dropped", startedAtMs = yesterday))
+    queue.enqueue(entry("yesterday-done", startedAtMs = yesterday))
+    queue.markFailed("today-failed", "413")
+    queue.markDone("today-done", now)
+    queue.markUploading("yesterday-uploading")
+    queue.markDropped("yesterday-dropped")
+    queue.markDone("yesterday-done", now)
+
+    assertEquals(2, queue.pendingCountOnDay(todayKey, zone))
+    assertEquals(2, queue.pendingCountOnDay(yesterdayKey, zone))
+  }
+
+  @Test
+  fun `deleteAll removes local deletions from retries and counts in one pass`() {
+    queue.enqueue(entry("dev-1-1-1"))
+    queue.enqueue(entry("dev-1-1-2"))
+    queue.enqueue(entry("dev-1-1-3"))
+    queue.markDone("dev-1-1-3", uploadedAtMs = 5_000L)
+    queue.markFailed("dev-1-1-2", error = "boom")
+
+    assertEquals(2, queue.deleteAll(listOf("dev-1-1-1", "dev-1-1-2", "missing")))
+
+    assertNull(queue.get("dev-1-1-1"))
+    assertNull(queue.get("dev-1-1-2"))
+    assertNotNull(queue.get("dev-1-1-3"))
+    assertEquals(0, queue.pendingCount())
+    assertEquals(1, queue.doneCount())
+    assertEquals(emptyList<String>(), queue.due(nowMs = 99_999L).map { it.segmentId })
+    assertEquals(0, queue.deleteAll(emptyList()))
+  }
 }

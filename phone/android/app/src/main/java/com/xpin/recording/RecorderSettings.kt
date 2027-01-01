@@ -1,5 +1,7 @@
 package com.xpin.recording
 
+import java.security.MessageDigest
+
 import java.util.UUID
 
 /**
@@ -66,6 +68,13 @@ class RecorderSettings(
 
   fun isPaired(): Boolean = token().isNotEmpty()
 
+  /**
+   * Token only for the computer it was paired with: a connection test against a different
+   * address never receives the old computer's pairing token.
+   */
+  fun tokenFor(targetUrl: String): String =
+    if (ServerUrl.normalize(targetUrl) == ServerUrl.normalize(serverUrl())) token() else ""
+
   /** Drops the token; the address stays so the next pairing only needs the code. */
   fun unpair() {
     setToken("")
@@ -91,6 +100,20 @@ class RecorderSettings(
 
   fun setTheme(themeId: String) {
     store.putString(KEY_THEME, themeId.trim())
+  }
+
+  /**
+   * Stable opaque identifier of the mailbox (computer) currently paired, bound to both the
+   * normalized computer URL and the token. Empty while unpaired; switching computers or re-pairing
+   * changes it. The token itself never leaves this function.
+   */
+  fun mailboxKey(): String {
+    val currentToken = token()
+    val url = ServerUrl.normalize(serverUrl())
+    if (url.isEmpty() || currentToken.isEmpty()) return ""
+    val digest = MessageDigest.getInstance("SHA-256")
+      .digest((url + "\n" + currentToken).toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
   }
 
   fun nextBootSeq(): Long {

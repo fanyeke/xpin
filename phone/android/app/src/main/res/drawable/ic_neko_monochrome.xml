@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon layer for Android 13+ launchers; the system tints this silhouette. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="54"
+        android:translateY="55"
+        android:scaleX="0.082"
+        android:scaleY="0.082">
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M-281-128C-267-219-250-298-202-300C-172-301-133-266-89-224C-31-233 28-234 86-225C125-265 163-300 194-300C247-299 261-222 277-126C342-4 348 133 292 229C302 205 298 167 281 114C275 78 260 0 221 0C197 0 169 36 146 62C106 54 67 55 24 63C-2 37-31 10-51 11C-82 10-96 76-109 124C-128 149-139 171-144 198C-153 222-145 272-125 300C-242 295-335 210-332 60C-331-16-312-75-281-128ZM-167-56a29 29 0 1 0 58 0a29 29 0 1 0-58 0M3-56a29 29 0 1 0 58 0a29 29 0 1 0-58 0M-26 175a26 26 0 1 0 52 0a26 26 0 1 0-52 0M125 175a26 26 0 1 0 52 0a26 26 0 1 0-52 0" />
+    </group>
+</vector>

@@ -53,6 +53,8 @@ class RecorderService : Service() {
     const val ACTION_RESUME = ServiceStarts.ACTION_RESUME
     const val ACTION_STOP = ServiceStarts.ACTION_STOP
     const val ACTION_CONFIG_CHANGED = ServiceStarts.ACTION_CONFIG_CHANGED
+    const val ACTION_PLAYBACK_STARTED = ServiceStarts.ACTION_PLAYBACK_STARTED
+    const val ACTION_PLAYBACK_ENDED = ServiceStarts.ACTION_PLAYBACK_ENDED
   }
 
   private lateinit var settings: RecorderSettings
@@ -71,8 +73,11 @@ class RecorderService : Service() {
   private lateinit var notificationManager: NotificationManager
   private lateinit var vadGate: VadGate
   private lateinit var keepAlive: KeepAliveCenter
+  private lateinit var playbackGuard: PlaybackGuard
 
   private var engine: RecorderEngine? = null
+  private var playbackActive = false
+  private var focusLostDuringPlayback = false
   private var isForeground = false
 
   /**
@@ -148,7 +153,12 @@ class RecorderService : Service() {
     gapLog = GapLog(kv)
     sessionWatch = SessionWatch(kv)
     keepAlive = KeepAliveCenter(this)
-    vadGate = VadGate(VadConfig(), SpeechDetectors.create(this), enabled = settings.vadEnabled())
+    vadGate = VadGate(
+      VadConfig(),
+      SpeechDetectors.create(this),
+      enabled = settings.vadEnabled(),
+      onSpeakingChanged = { mainHandler.post { refreshForegroundUi() } },
+    )
     store = SegmentStore(File(filesDir, SEGMENTS_DIR))
     stats = RecorderStats(kv)
     config = RecorderConfig(segmentDurationMs = settings.defaultSegmentDurationMs)
@@ -204,6 +214,7 @@ class RecorderService : Service() {
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     createNotificationChannel()
     store.cleanupTempFiles()
+    playbackGuard = PlaybackGuard { engine }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -214,6 +225,8 @@ class RecorderService : Service() {
       ServiceStart.RESUME -> handleResume()
       ServiceStart.STOP -> handleStop()
       ServiceStart.CONFIG_CHANGED -> handleConfigChanged()
+      ServiceStart.PLAYBACK_STARTED -> handlePlaybackStarted()
+      ServiceStart.PLAYBACK_ENDED -> handlePlaybackEnded()
       ServiceStart.MAINTENANCE -> handleMaintenance()
       ServiceStart.NOTHING -> finishIfNotForeground()
     }
@@ -288,6 +301,7 @@ class RecorderService : Service() {
     }
     newEngine.start()
     engine = newEngine
+    focusLostDuringPlayback = false
     // A new recording supersedes a stop that is still flushing, and any maintenance run: neither
     // may stop the service once the user asked for audio again.
     stopDrain = null
@@ -316,6 +330,8 @@ class RecorderService : Service() {
   private fun handlePause() {
     val current = engine
     if (current == null || current.state != RecorderState.RECORDING) {
+      // If playback had already paused the engine, a manual pause cancels the automatic resume.
+      if (current != null && playbackActive) playbackGuard.onManualPause()
       finishIfNotForeground()
       return
     }
@@ -331,12 +347,62 @@ class RecorderService : Service() {
       finishIfNotForeground()
       return
     }
+    if (playbackActive) {
+      // Never reopen the microphone while evidence audio is still playing; resume once it ends.
+      playbackGuard.onResumeRequested()
+      return
+    }
+    resumePausedRecording(current)
+  }
+
+  /** Resumes the engine after a pause and reopens the microphone, wake lock and ticker. */
+  private fun resumePausedRecording(current: RecorderEngine) {
     current.resume()
     captureRecovery?.reset()
     acquireWakeLock()
     startCapture()
     startTicker()
     refreshForegroundUi()
+  }
+
+  /**
+   * Evidence playback started: pause an actively recording session so the speaker output is not
+   * captured. A session already paused by the user, a call or focus loss is left untouched.
+   */
+  private fun handlePlaybackStarted() {
+    if (engine == null) {
+      finishIfNotForeground()
+      return
+    }
+    playbackActive = true
+    focusLostDuringPlayback = false
+    if (playbackGuard.onPlaybackStarted()) {
+      stopCapture()
+      releaseWakeLock()
+      refreshForegroundUi()
+    }
+  }
+
+  /**
+   * Evidence playback ended, failed or was stopped: resume only a pause this module created for
+   * playback. A manual pause or a call interruption keeps the recorder paused.
+   */
+  private fun handlePlaybackEnded() {
+    playbackActive = false
+    val current = engine
+    if (current == null) {
+      focusLostDuringPlayback = false
+      finishIfNotForeground()
+      return
+    }
+    if (focusLostDuringPlayback) return
+    if (playbackGuard.onPlaybackEnded()) {
+      captureRecovery?.reset()
+      acquireWakeLock()
+      startCapture()
+      startTicker()
+      refreshForegroundUi()
+    }
   }
 
   private fun handleStop() {
@@ -347,6 +413,7 @@ class RecorderService : Service() {
     }
     current.stop()
     sessionWatch.endSession()
+    focusLostDuringPlayback = false
     val finalStatus = currentStatus()
     stopCapture()
     abandonAudioFocus()
@@ -438,16 +505,40 @@ class RecorderService : Service() {
   private fun handleAudioFocusChange(focusChange: Int) {
     val current = engine ?: return
     if (focusChange <= 0) {
+      if (playbackActive) {
+        // A call arrived during playback: stay paused and do not auto-resume when playback ends
+        // while the interruption is still active.
+        focusLostDuringPlayback = true
+        return
+      }
       if (current.onFocusLost()) {
         stopCapture()
         releaseWakeLock()
         refreshForegroundUi()
       }
-    } else if (current.onFocusGained()) {
-      acquireWakeLock()
-      startCapture()
-      startTicker()
-      refreshForegroundUi()
+    } else {
+      if (playbackActive) {
+        // Focus returned before playback finished. The playback guard still owns this pause.
+        focusLostDuringPlayback = false
+        return
+      }
+      if (focusLostDuringPlayback) {
+        focusLostDuringPlayback = false
+        if (current.state == RecorderState.PAUSED && playbackGuard.onPlaybackEnded()) {
+          captureRecovery?.reset()
+          acquireWakeLock()
+          startCapture()
+          startTicker()
+          refreshForegroundUi()
+        }
+        return
+      }
+      if (current.onFocusGained()) {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+        refreshForegroundUi()
+      }
     }
   }
 
@@ -727,6 +818,7 @@ class RecorderService : Service() {
     gapLog = gapLog,
     unauthorized = queueUploader.unauthorized,
     nowMs = System.currentTimeMillis(),
+    signal = sink.signal,
   )
 
   private fun refreshForegroundUi() {
@@ -744,7 +836,7 @@ class RecorderService : Service() {
     if (Build.VERSION.SDK_INT >= 26) {
       val channel = NotificationChannel(
         CHANNEL_ID,
-        "录音状态",
+        "${NotificationBrand.NAME} 录音",
         NotificationManager.IMPORTANCE_LOW,
       ).apply {
         description = "前台录音服务的常驻通知"
@@ -775,7 +867,7 @@ class RecorderService : Service() {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     builder
-      .setSmallIcon(R.drawable.ic_notification)
+      .setSmallIcon(R.drawable.ic_neko_notification)
       .setContentTitle(RecorderNotice.title(status))
       .setContentText(
         RecorderNotice.content(status, if (stopDrain == null) null else status.pendingUploads),
@@ -788,7 +880,7 @@ class RecorderService : Service() {
       .setContentIntent(contentIntent)
       .addAction(
         Notification.Action.Builder(
-          Icon.createWithResource(this, R.drawable.ic_notification),
+          Icon.createWithResource(this, R.drawable.ic_neko_notification),
           "停止",
           stopIntent,
         ).build(),

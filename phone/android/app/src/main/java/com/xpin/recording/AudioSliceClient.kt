@@ -1,5 +1,6 @@
 package com.xpin.recording
 
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,6 +19,9 @@ enum class AudioSliceOutcome {
 
   /** 404: the computer does not have that segment's audio. */
   MISSING,
+
+  /** 410: retention deleted the original audio on purpose; the text stays readable. */
+  PURGED,
 
   /** Network error, 5xx or any other refusal. */
   FAILED,
@@ -38,7 +42,13 @@ class AudioSliceClient(
   private val tokenProvider: () -> String,
   private val httpClient: OkHttpClient = OkHttpClient(),
 ) {
-  fun fetch(segmentId: String, offsetMs: Long, durationMs: Long, dest: File): AudioSliceOutcome {
+  fun fetch(
+    segmentId: String,
+    offsetMs: Long,
+    durationMs: Long,
+    dest: File,
+    onCall: (Call) -> Unit = {},
+  ): AudioSliceOutcome {
     val base = ServerUrl.normalize(serverUrlProvider())
     if (base.isEmpty()) return AudioSliceOutcome.NOT_CONFIGURED
     val baseUrl = base.toHttpUrlOrNull() ?: return AudioSliceOutcome.NOT_CONFIGURED
@@ -56,12 +66,15 @@ class AudioSliceClient(
       .get()
       .build()
 
+    val call = httpClient.newCall(request)
     return try {
-      httpClient.newCall(request).execute().use { response ->
+      onCall(call)
+      call.execute().use { response ->
         when {
           response.isSuccessful -> writeSlice(response, dest)
           response.code == 401 -> AudioSliceOutcome.UNAUTHORIZED
           response.code == 404 -> AudioSliceOutcome.MISSING
+          response.code == 410 -> AudioSliceOutcome.PURGED
           else -> AudioSliceOutcome.FAILED
         }
       }

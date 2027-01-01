@@ -113,7 +113,7 @@ function checkRelativeLinks(filePath, md) {
 }
 
 if (values['entry-only']) {
-  // Follow the entry even in a research workspace or a shared project.
+  // Follow the entry even in a research workspace or an existing OMP project.
   const entry = ['AGENTS.md', 'agents.md'].map(name => join(rootDir, name)).find(existsSync);
   if (entry) queueMarkdown(entry);
   if (!pending.size) err(join(rootDir, 'AGENTS.md'), 'Missing project instructions or entry outside this project.');
@@ -217,9 +217,11 @@ if (values['entry-only']) {
 }
 
 if (!values['entry-only']) {
-  for (const rel of ['AGENTS.md', 'agents.md', 'LESSONS.md', 'docs/code-standards.md', 'docs/subsystems/README.md']) {
+  for (const rel of ['README.md', 'AGENTS.md', 'LESSONS.md', 'docs/code-standards.md', 'docs/PRD.md', 'docs/HLD.md']) {
     const fp = join(rootDir, rel);
-    if (existsSync(fp)) queueMarkdown(fp);
+    if (!existsSync(fp) || !statSync(fp).isFile() || !readFileSync(fp, 'utf8').trim()) {
+      err(fp, 'Required project document is missing or empty.');
+    } else queueMarkdown(fp);
   }
 }
 // Set iteration visits newly discovered targets and terminates on cycles.

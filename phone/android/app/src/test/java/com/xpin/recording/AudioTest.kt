@@ -203,6 +203,31 @@ class AudioSliceClientTest {
   }
 
   @Test
+  fun `410 means the original audio was purged by retention`() {
+    startServer(MockResponse().setResponseCode(410))
+    val dest = File(temp.root, "purged.wav")
+
+    assertEquals(
+      AudioSliceOutcome.PURGED,
+      client(server.url("/").toString()).fetch("seg-7", 0, 2_000, dest),
+    )
+    assertFalse(dest.exists())
+    server.shutdown()
+  }
+
+  @Test
+  fun `a cancelled call aborts the download and leaves no file`() {
+    val dest = File(temp.root, "cancelled.wav")
+
+    val outcome = client("http://127.0.0.1:1/").fetch("seg-7", 0, 2_000, dest) { call ->
+      call.cancel()
+    }
+
+    assertEquals(AudioSliceOutcome.FAILED, outcome)
+    assertFalse(dest.exists())
+  }
+
+  @Test
   fun `5xx leaves no half written file behind`() {
     startServer(MockResponse().setResponseCode(500))
     val dest = File(temp.root, "failed.wav")
