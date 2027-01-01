@@ -59,7 +59,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val NekoStateSaver = Saver<NekoUiState, String>(
     save = { it.encodeToJson() },
@@ -68,7 +72,8 @@ private val NekoStateSaver = Saver<NekoUiState, String>(
 
 private data class PickedFileResult(
     val name: String? = null,
-    val text: String? = null,
+    val preview: String? = null,
+    val truncated: Boolean = false,
     val error: String? = null,
 )
 
@@ -110,7 +115,12 @@ private fun readPickedFile(context: Context, uri: Uri): PickedFileResult {
     if (bytes.size > NekoFileImport.MAX_BYTES) return PickedFileResult(error = NekoFileImport.FORMAT_ERROR)
     val text = NekoFileImport.decodeUtf8(bytes)
         ?: return PickedFileResult(error = NekoFileImport.TEXT_ERROR)
-    return PickedFileResult(name = name, text = text)
+    val preview = NekoFileImport.boundedPreview(text)
+    return PickedFileResult(
+        name = NekoFileImport.boundedFileName(name),
+        preview = preview,
+        truncated = text.length > preview.length,
+    )
 }
 
 @Composable
@@ -149,28 +159,59 @@ fun NekoEchoApp() {
             }
         }
 
+        val scope = rememberCoroutineScope()
         var showFileDialog by rememberSaveable { mutableStateOf(false) }
         var pickedName by rememberSaveable { mutableStateOf("") }
-        var pickedText by rememberSaveable { mutableStateOf("") }
+        var pickedPreview by rememberSaveable { mutableStateOf("") }
+        var pickedTruncated by rememberSaveable { mutableStateOf(false) }
         var pickedError by rememberSaveable { mutableStateOf<String?>(null) }
+        var importToken by remember { mutableIntStateOf(0) }
+        var pendingPickerToken by remember { mutableIntStateOf(0) }
+        var fileReadJob by remember { mutableStateOf<Job?>(null) }
+        val resetPicked: () -> Unit = {
+            pickedName = ""
+            pickedPreview = ""
+            pickedTruncated = false
+            pickedError = null
+        }
+        val cancelPendingRead: () -> Unit = {
+            fileReadJob?.cancel()
+            fileReadJob = null
+            pendingPickerToken = 0
+        }
+        val dismissFileDialog: () -> Unit = {
+            importToken += 1
+            cancelPendingRead()
+            showFileDialog = false
+            resetPicked()
+        }
         val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) {
-                val result = readPickedFile(context, uri)
-                if (result.error != null) {
-                    pickedName = ""
-                    pickedText = ""
-                    pickedError = result.error
-                } else {
-                    pickedName = result.name.orEmpty()
-                    pickedText = result.text.orEmpty()
-                    pickedError = null
+            val requestToken = pendingPickerToken
+            pendingPickerToken = 0
+            if (uri != null && !NekoFileImport.isStaleImport(requestToken, importToken, showFileDialog)) {
+                fileReadJob?.cancel()
+                fileReadJob = scope.launch {
+                    val result = withContext(Dispatchers.IO) { readPickedFile(context, uri) }
+                    if (NekoFileImport.isStaleImport(requestToken, importToken, showFileDialog)) return@launch
+                    if (result.error != null) {
+                        pickedName = ""
+                        pickedPreview = ""
+                        pickedTruncated = false
+                        pickedError = result.error
+                    } else {
+                        pickedName = NekoFileImport.boundedFileName(result.name.orEmpty())
+                        pickedPreview = NekoFileImport.boundedPreview(result.preview.orEmpty())
+                        pickedTruncated = result.truncated
+                        pickedError = null
+                    }
+                    fileReadJob = null
                 }
             }
         }
         val openFileDialog: () -> Unit = {
-            pickedName = ""
-            pickedText = ""
-            pickedError = null
+            importToken += 1
+            cancelPendingRead()
+            resetPicked()
             showFileDialog = true
         }
 
@@ -472,9 +513,7 @@ fun NekoEchoApp() {
         if (showFileDialog) {
             NekoDialog(
                 title = "选择文件",
-                onDismiss = {
-                    showFileDialog = false
-                },
+                onDismiss = dismissFileDialog,
             ) {
                 Text("选择转写文本或字幕文件", fontSize = 14.sp, color = palette.ink)
                 Spacer(Modifier.height(4.dp))
@@ -488,9 +527,10 @@ fun NekoEchoApp() {
                 SolidButton(
                     text = "从本机选择",
                     onClick = {
-                        pickedName = ""
-                        pickedText = ""
-                        pickedError = null
+                        importToken += 1
+                        cancelPendingRead()
+                        resetPicked()
+                        pendingPickerToken = importToken
                         filePicker.launch(arrayOf("*/*"))
                     },
                 )
@@ -498,7 +538,7 @@ fun NekoEchoApp() {
                     Spacer(Modifier.height(10.dp))
                     Text(error, fontSize = 13.sp, color = palette.record)
                 }
-                if (pickedText.isNotEmpty()) {
+                if (pickedPreview.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = pickedName,
@@ -517,7 +557,7 @@ fun NekoEchoApp() {
                             .padding(10.dp),
                     ) {
                         Text(
-                            text = pickedText.take(400) + if (pickedText.length > 400) "…" else "",
+                            text = pickedPreview + if (pickedTruncated) "…" else "",
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
                             color = palette.ink,
@@ -527,8 +567,8 @@ fun NekoEchoApp() {
                     SolidButton(
                         text = "引用到对话",
                         onClick = {
-                            state = state.attachFile(pickedName, pickedText)
-                            showFileDialog = false
+                            state = state.attachFile(pickedName, pickedPreview)
+                            dismissFileDialog()
                         },
                     )
                 }

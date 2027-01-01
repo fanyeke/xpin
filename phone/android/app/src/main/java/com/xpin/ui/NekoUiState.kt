@@ -155,6 +155,27 @@ val LONG_ANSWER_BLOCKS = listOf(
 
 const val DEMO_MARK = "模拟数据 · 仅界面演示，不联网、不录真实音频、不调用模型"
 
+object NekoSaveLimits {
+    const val MAX_JSON_CHARS = 64_000
+    const val MAX_SAVED_MESSAGES = 16
+    const val MAX_SAVED_PLANS = 32
+    const val MAX_SAVED_HABITS = 16
+    const val MAX_DRAFT_CHARS = 4_000
+    const val MAX_MESSAGE_CHARS = 480
+    const val MAX_MESSAGE_PARAGRAPHS = 8
+    const val MAX_MESSAGE_SMALL_CHARS = 80
+    const val MAX_QUOTE_CHARS = 140
+    const val MAX_TRACE_TITLE_CHARS = 80
+    const val MAX_TRACE_STEPS = 6
+    const val MAX_TRACE_TEXT_CHARS = 60
+    const val MAX_MEMORY_CHARS = 300
+    const val MAX_QUERY_CHARS = 120
+    const val MAX_PLAN_TITLE_CHARS = 80
+    const val MAX_ACTIVE_REPLY_CHARS = 1_200
+
+    fun cap(value: String, max: Int): String = if (value.length <= max) value else value.take(max)
+}
+
 object NekoDemo {
     val stories = listOf("周末去看展", "下班后的散步", "给小陈的资料", "那家面馆")
     val details = listOf(
@@ -359,8 +380,15 @@ data class NekoUiState(
         return copy(memoryText = memoryText.toMutableList().also { it[index] = "" })
     }
 
-    fun attachFile(name: String, text: String): NekoUiState =
-        copy(attachment = Attachment(name, text), ref = "文件 · $name", view = OverlayView.CHAT)
+    fun attachFile(name: String, text: String): NekoUiState {
+        val safeName = NekoFileImport.boundedFileName(name)
+        val safeText = NekoFileImport.boundedCitation(text)
+        return copy(
+            attachment = Attachment(safeName, safeText),
+            ref = "文件 · $safeName",
+            view = OverlayView.CHAT,
+        )
+    }
 
     fun clearRef(): NekoUiState = copy(ref = "", attachment = null)
 
@@ -545,6 +573,7 @@ data class NekoUiState(
     }
 
     private fun completeCurrentStep(run: ActiveRun): NekoUiState {
+        if (run.nextStep !in run.steps.indices) return startStreamingFor(run)
         val spec = run.steps[run.nextStep]
         var newPlans = plans
         var newNextId = nextId
@@ -733,15 +762,23 @@ data class NekoUiState(
     }
 
     fun encodeToJson(): String {
+        val full = buildSavedRoot(saveMessages = true, saveActiveRun = true).toString()
+        if (full.length <= NekoSaveLimits.MAX_JSON_CHARS) return full
+        val noRun = buildSavedRoot(saveMessages = true, saveActiveRun = false).toString()
+        if (noRun.length <= NekoSaveLimits.MAX_JSON_CHARS) return noRun
+        return buildSavedRoot(saveMessages = false, saveActiveRun = false).toString()
+    }
+
+    private fun buildSavedRoot(saveMessages: Boolean, saveActiveRun: Boolean): JSONObject {
         val root = JSONObject()
         root.put("screen", screenIndex)
         root.put("dark", darkMode)
         root.put("view", view.name)
         root.put("role", role.name)
-        root.put("draft", draft)
+        root.put("draft", NekoSaveLimits.cap(draft, NekoSaveLimits.MAX_DRAFT_CHARS))
         root.put("expanded", expanded)
-        root.put("ref", ref)
-        root.put("resumeText", resumeText)
+        root.put("ref", NekoSaveLimits.cap(ref, NekoSaveLimits.MAX_QUOTE_CHARS))
+        root.put("resumeText", NekoSaveLimits.cap(resumeText, NekoSaveLimits.MAX_QUOTE_CHARS))
         root.put("activeDay", activeDay)
         root.put("recording", recording.name)
         root.put("timer", timerSeconds)
@@ -750,28 +787,67 @@ data class NekoUiState(
         root.put("marked", marked)
         root.put("pressure", pressure)
         root.put("memoryFilter", memoryFilter.name)
-        root.put("historyQuery", historyQuery)
+        root.put("historyQuery", NekoSaveLimits.cap(historyQuery, NekoSaveLimits.MAX_QUERY_CHARS))
         root.put("historySelected", historySelected)
         root.put("nextId", nextId)
         root.put("heroFlightNonce", heroFlightNonce)
         root.put("pressureDemoNonce", pressureDemoNonce)
-        root.put("attachment", attachment?.let {
-            JSONObject().put("name", it.name).put("text", it.text)
-        } ?: JSONObject.NULL)
-        root.put("memoryText", JSONArray(memoryText))
-        root.put("messages", JSONArray().also { array -> messages.forEach { array.put(messageToJson(it)) } })
-        root.put("plans", JSONArray().also { array ->
-            plans.forEach { plan ->
-                array.put(JSONObject().put("id", plan.id).put("day", plan.day).put("time", plan.time).put("title", plan.title).put("done", plan.done))
-            }
-        })
-        root.put("habits", JSONArray().also { array ->
-            habits.forEach { habit ->
-                array.put(JSONObject().put("id", habit.id).put("name", habit.name).put("icon", habit.icon).put("days", JSONArray(habit.days.sorted())))
-            }
-        })
-        root.put("activeRun", activeRun?.let { runToJson(it) } ?: JSONObject.NULL)
-        return root.toString()
+        root.put(
+            "attachment",
+            attachment?.let {
+                JSONObject()
+                    .put("name", NekoFileImport.boundedFileName(it.name))
+                    .put("text", NekoFileImport.boundedCitation(it.text))
+            } ?: JSONObject.NULL,
+        )
+        root.put(
+            "memoryText",
+            JSONArray().also { array ->
+                memoryText.take(4).forEach { array.put(NekoSaveLimits.cap(it, NekoSaveLimits.MAX_MEMORY_CHARS)) }
+            },
+        )
+        root.put(
+            "messages",
+            JSONArray().also { array ->
+                if (saveMessages) {
+                    messages.takeLast(NekoSaveLimits.MAX_SAVED_MESSAGES).forEach { array.put(messageToJson(it)) }
+                }
+            },
+        )
+        root.put(
+            "plans",
+            JSONArray().also { array ->
+                plans.takeLast(NekoSaveLimits.MAX_SAVED_PLANS).forEach { plan ->
+                    array.put(
+                        JSONObject()
+                            .put("id", plan.id)
+                            .put("day", plan.day)
+                            .put("time", NekoSaveLimits.cap(plan.time, 16))
+                            .put("title", NekoSaveLimits.cap(plan.title, NekoSaveLimits.MAX_PLAN_TITLE_CHARS))
+                            .put("done", plan.done),
+                    )
+                }
+            },
+        )
+        root.put(
+            "habits",
+            JSONArray().also { array ->
+                habits.takeLast(NekoSaveLimits.MAX_SAVED_HABITS).forEach { habit ->
+                    array.put(
+                        JSONObject()
+                            .put("id", habit.id)
+                            .put("name", NekoSaveLimits.cap(habit.name, 40))
+                            .put("icon", NekoSaveLimits.cap(habit.icon, 20))
+                            .put("days", JSONArray(habit.days.sorted().take(7))),
+                    )
+                }
+            },
+        )
+        root.put(
+            "activeRun",
+            if (saveActiveRun) activeRun?.let { runToJson(it) } ?: JSONObject.NULL else JSONObject.NULL,
+        )
+        return root
     }
 
     companion object {
@@ -801,7 +877,12 @@ data class NekoUiState(
             root.optJSONArray("memoryText")?.let { array ->
                 for (i in 0 until array.length()) memoryText += array.getString(i)
             }
-            val attachment = root.optJSONObject("attachment")?.let { Attachment(it.getString("name"), it.getString("text")) }
+            val attachment = root.optJSONObject("attachment")?.let {
+                Attachment(
+                    NekoFileImport.boundedFileName(it.getString("name")),
+                    NekoFileImport.boundedCitation(it.getString("text")),
+                )
+            }
             val activeRun = root.optJSONObject("activeRun")?.let { runFromJson(it) }
             return NekoUiState(
                 screenIndex = root.optInt("screen", NekoScreen.HOME_INDEX).coerceIn(0, NekoScreen.entries.lastIndex),
@@ -837,17 +918,25 @@ data class NekoUiState(
         private fun messageToJson(message: ChatMessage): JSONObject {
             val obj = JSONObject()
             obj.put("id", message.id)
-            obj.put("timestamp", message.timestamp ?: JSONObject.NULL)
+            obj.put("timestamp", NekoSaveLimits.cap(message.timestamp ?: "", 40).takeIf { message.timestamp != null } ?: JSONObject.NULL)
             obj.put("isUser", message.isUser)
             obj.put("role", message.role.name)
-            obj.put("text", message.text)
-            obj.put("quote", message.quote ?: JSONObject.NULL)
+            obj.put("text", NekoSaveLimits.cap(message.text, NekoSaveLimits.MAX_MESSAGE_CHARS))
+            obj.put("quote", message.quote?.let { NekoSaveLimits.cap(it, NekoSaveLimits.MAX_QUOTE_CHARS) } ?: JSONObject.NULL)
             obj.put("audioSeconds", message.audioSeconds ?: JSONObject.NULL)
-            obj.put("small", message.small ?: JSONObject.NULL)
-            obj.put("changedNote", message.changedNote ?: JSONObject.NULL)
-            obj.put("mutedStatus", message.mutedStatus ?: JSONObject.NULL)
+            obj.put("small", message.small?.let { NekoSaveLimits.cap(it, NekoSaveLimits.MAX_MESSAGE_SMALL_CHARS) } ?: JSONObject.NULL)
+            obj.put("changedNote", message.changedNote?.let { NekoSaveLimits.cap(it, NekoSaveLimits.MAX_MESSAGE_SMALL_CHARS) } ?: JSONObject.NULL)
+            obj.put("mutedStatus", message.mutedStatus?.let { NekoSaveLimits.cap(it, NekoSaveLimits.MAX_MESSAGE_SMALL_CHARS) } ?: JSONObject.NULL)
             obj.put("paragraphs", JSONArray().also { array ->
-                message.paragraphs.forEach { array.put(JSONObject().put("text", it.text).put("small", it.small)) }
+                var remaining = NekoSaveLimits.MAX_MESSAGE_CHARS
+                var count = 0
+                message.paragraphs.forEach { block ->
+                    if (count >= NekoSaveLimits.MAX_MESSAGE_PARAGRAPHS || remaining <= 0) return@forEach
+                    val text = NekoSaveLimits.cap(block.text, remaining)
+                    remaining -= text.length
+                    count += 1
+                    array.put(JSONObject().put("text", text).put("small", block.small))
+                }
             })
             obj.put("trace", message.trace?.let { traceToJson(it) } ?: JSONObject.NULL)
             return obj
@@ -879,16 +968,16 @@ data class NekoUiState(
 
         private fun traceToJson(trace: AgentTrace): JSONObject {
             val obj = JSONObject()
-            obj.put("title", trace.title)
+            obj.put("title", NekoSaveLimits.cap(trace.title, NekoSaveLimits.MAX_TRACE_TITLE_CHARS))
             obj.put("expanded", trace.expanded)
             obj.put("steps", JSONArray().also { array ->
-                trace.steps.forEach { step ->
+                trace.steps.take(NekoSaveLimits.MAX_TRACE_STEPS).forEach { step ->
                     array.put(
                         JSONObject()
-                            .put("glyph", step.glyph)
-                            .put("name", step.name)
-                            .put("action", step.action)
-                            .put("outcome", step.outcome)
+                            .put("glyph", NekoSaveLimits.cap(step.glyph, 20))
+                            .put("name", NekoSaveLimits.cap(step.name, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
+                            .put("action", NekoSaveLimits.cap(step.action, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
+                            .put("outcome", NekoSaveLimits.cap(step.outcome, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
                             .put("state", step.state.name),
                     )
                 }
@@ -919,35 +1008,51 @@ data class NekoUiState(
             obj.put("role", run.role.name)
             obj.put("nextStep", run.nextStep)
             obj.put("phase", run.phase.name)
-            obj.put("title", run.title)
+            obj.put("title", NekoSaveLimits.cap(run.title, NekoSaveLimits.MAX_TRACE_TITLE_CHARS))
             obj.put("count", run.count)
             obj.put("changed", run.changed)
             obj.put("userExpanded", run.userExpanded)
             obj.put("stepsExpanded", run.stepsExpanded)
-            obj.put("streamed", JSONArray(run.streamed))
+            obj.put("streamed", JSONArray().also { array ->
+                var remaining = NekoSaveLimits.MAX_ACTIVE_REPLY_CHARS
+                run.streamed.take(NekoSaveLimits.MAX_MESSAGE_PARAGRAPHS).forEach { value ->
+                    if (remaining <= 0) return@forEach
+                    val text = NekoSaveLimits.cap(value, remaining)
+                    remaining -= text.length
+                    array.put(text)
+                }
+            })
             obj.put("reply", JSONArray().also { array ->
-                run.reply.forEach { array.put(JSONObject().put("text", it.text).put("small", it.small)) }
+                var remaining = NekoSaveLimits.MAX_ACTIVE_REPLY_CHARS
+                var count = 0
+                run.reply.forEach { block ->
+                    if (count >= NekoSaveLimits.MAX_MESSAGE_PARAGRAPHS || remaining <= 0) return@forEach
+                    val text = NekoSaveLimits.cap(block.text, remaining)
+                    remaining -= text.length
+                    count += 1
+                    array.put(JSONObject().put("text", text).put("small", block.small))
+                }
             })
             obj.put("steps", JSONArray().also { array ->
-                run.steps.forEach { step ->
+                run.steps.take(NekoSaveLimits.MAX_TRACE_STEPS).forEach { step ->
                     array.put(
                         JSONObject()
-                            .put("glyph", step.glyph)
-                            .put("name", step.name)
-                            .put("action", step.action)
-                            .put("result", step.result)
+                            .put("glyph", NekoSaveLimits.cap(step.glyph, 20))
+                            .put("name", NekoSaveLimits.cap(step.name, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
+                            .put("action", NekoSaveLimits.cap(step.action, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
+                            .put("result", NekoSaveLimits.cap(step.result, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
                             .put("write", step.write?.name ?: JSONObject.NULL),
                     )
                 }
             })
             obj.put("stepViews", JSONArray().also { array ->
-                run.stepViews.forEach { step ->
+                run.stepViews.take(NekoSaveLimits.MAX_TRACE_STEPS).forEach { step ->
                     array.put(
                         JSONObject()
-                            .put("glyph", step.glyph)
-                            .put("name", step.name)
-                            .put("action", step.action)
-                            .put("outcome", step.outcome)
+                            .put("glyph", NekoSaveLimits.cap(step.glyph, 20))
+                            .put("name", NekoSaveLimits.cap(step.name, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
+                            .put("action", NekoSaveLimits.cap(step.action, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
+                            .put("outcome", NekoSaveLimits.cap(step.outcome, NekoSaveLimits.MAX_TRACE_TEXT_CHARS))
                             .put("state", step.state.name),
                     )
                 }
@@ -993,13 +1098,20 @@ data class NekoUiState(
             obj.optJSONArray("streamed")?.let { array ->
                 for (i in 0 until array.length()) streamed += array.getString(i)
             }
+            val rawPhase = enumOrDefault(obj.optString("phase"), RunPhase.WAITING)
+            val phase = if (rawPhase == RunPhase.STEP_RUNNING && steps.isEmpty()) RunPhase.WAITING else rawPhase
+            val nextStep = if (steps.isEmpty()) {
+                0
+            } else {
+                obj.optInt("nextStep", 0).coerceIn(0, steps.lastIndex)
+            }
             return ActiveRun(
                 id = obj.getInt("id"),
                 role = enumOrDefault(obj.optString("role"), CatPersona.WHITE),
                 reply = reply,
                 steps = steps,
-                nextStep = obj.optInt("nextStep", 0),
-                phase = enumOrDefault(obj.optString("phase"), RunPhase.WAITING),
+                nextStep = nextStep,
+                phase = phase,
                 title = obj.optString("title", "正在思考"),
                 count = obj.optInt("count", 0),
                 changed = obj.optBoolean("changed", false),

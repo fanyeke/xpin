@@ -454,4 +454,135 @@ class NekoUiStateTest {
         assertTrue(start.toggleDarkMode().darkMode)
         assertTrue(start.setPressure(1).pressure == 1)
     }
+    @Test
+    fun nearOneMegabyteImportIsBoundedToPreviewCitationNameAndSave() {
+        val nearLimitBytes = ByteArray(NekoFileImport.MAX_BYTES) { 'a'.code.toByte() }
+        val fullText = NekoFileImport.decodeUtf8(nearLimitBytes)
+        assertNotNull(fullText)
+        assertEquals(NekoFileImport.MAX_BYTES, fullText!!.length)
+        assertNull(NekoFileImport.decodeUtf8(ByteArray(NekoFileImport.MAX_BYTES + 1) { 'a'.code.toByte() }))
+
+        val preview = NekoFileImport.boundedPreview(fullText)
+        val citation = NekoFileImport.boundedCitation(fullText)
+        assertEquals(NekoFileImport.PREVIEW_CHARS, preview.length)
+        assertEquals(NekoFileImport.CITATION_CHARS, citation.length)
+        assertTrue(fullText.length > preview.length)
+        assertTrue(preview.startsWith(fullText.take(NekoFileImport.PREVIEW_CHARS)))
+        assertTrue(citation.startsWith(fullText.take(NekoFileImport.CITATION_CHARS)))
+
+        val longName = "很长的名字".repeat(700) + ".txt"
+        val attached = NekoUiState().attachFile(longName, fullText)
+        val attachment = attached.attachment!!
+        assertTrue(attachment.name.length <= NekoFileImport.MAX_NAME_CHARS)
+        assertTrue(attachment.name.endsWith(".txt"))
+        assertEquals(NekoFileImport.CITATION_CHARS, attachment.text.length)
+        assertTrue(attached.ref.startsWith("文件 · "))
+        assertTrue(attached.ref.length <= NekoFileImport.MAX_NAME_CHARS + 5)
+
+        val saved = attached.encodeToJson()
+        assertTrue(saved.length <= NekoSaveLimits.MAX_JSON_CHARS)
+        assertFalse(saved.contains("a".repeat(NekoFileImport.PREVIEW_CHARS + 1)))
+        val restored = NekoUiState.decodeFromJson(saved)
+        assertEquals(attachment, restored.attachment)
+        assertEquals(attached.ref, restored.ref)
+        assertEquals(OverlayView.CHAT, restored.view)
+    }
+
+    @Test
+    fun hugeHistoryAndAttachmentStayWithinSavedStateBudget() {
+        val huge = "数".repeat(320_000)
+        val state = NekoUiState(
+            screenIndex = 2,
+            role = CatPersona.BLACK,
+            view = OverlayView.HISTORY,
+            draft = "保留草稿",
+            ref = huge,
+            resumeText = huge,
+            historyQuery = huge,
+            attachment = Attachment(name = "名".repeat(5_000) + ".md", text = huge),
+            messages = (1..200).map { index ->
+                ChatMessage(
+                    id = 1_000 + index,
+                    isUser = index % 2 == 0,
+                    text = huge,
+                    quote = huge,
+                    paragraphs = listOf(ReplyBlock(huge), ReplyBlock(huge, small = true)),
+                    small = huge,
+                    trace = AgentTrace(
+                        title = huge,
+                        steps = (1..20).map { TraceStepView("note", huge, huge, huge) },
+                        expanded = true,
+                    ),
+                )
+            },
+            memoryText = List(4) { huge },
+            plans = demoPlans() + PlanItem(99, 4, "10:00", huge),
+        )
+        val saved = state.encodeToJson()
+        assertTrue("saved JSON was ${saved.length} chars", saved.length <= NekoSaveLimits.MAX_JSON_CHARS)
+        assertFalse(saved.contains(huge.take(1_000)))
+
+        val restored = NekoUiState.decodeFromJson(saved)
+        assertEquals("保留草稿", restored.draft)
+        assertEquals(CatPersona.BLACK, restored.role)
+        assertEquals(NekoScreen.CALENDAR, restored.currentScreen)
+        assertEquals(OverlayView.HISTORY, restored.view)
+        assertTrue(restored.messages.size <= NekoSaveLimits.MAX_SAVED_MESSAGES)
+        assertTrue(restored.messages.none { it.text.length > NekoSaveLimits.MAX_MESSAGE_CHARS })
+        assertTrue(restored.messages.none { message ->
+            message.paragraphs.sumOf { it.text.length } > NekoSaveLimits.MAX_MESSAGE_CHARS
+        })
+        assertTrue(restored.messages.none { (it.trace?.steps?.size ?: 0) > NekoSaveLimits.MAX_TRACE_STEPS })
+        assertTrue(restored.memoryText.all { it.length <= NekoSaveLimits.MAX_MEMORY_CHARS })
+        assertTrue(restored.memoryText.size <= 4)
+        assertTrue(restored.ref.length <= NekoSaveLimits.MAX_QUOTE_CHARS)
+        assertTrue(restored.resumeText.length <= NekoSaveLimits.MAX_QUOTE_CHARS)
+        assertTrue(restored.historyQuery.length <= NekoSaveLimits.MAX_QUERY_CHARS)
+        assertTrue(restored.attachment!!.name.length <= NekoFileImport.MAX_NAME_CHARS)
+        assertTrue(restored.attachment!!.text.length <= NekoFileImport.CITATION_CHARS)
+        assertTrue(restored.plans.all { it.title.length <= NekoSaveLimits.MAX_PLAN_TITLE_CHARS })
+    }
+
+    @Test
+    fun stoppedRunSurvivesBoundedSaveWithoutRevivingLateWrites() {
+        var state = NekoUiState().updateDraft("保留草稿").selectCatAndOpenChat(CatPersona.BLACK)
+        state = state.sendMessage("明早九点", listOf(ReplyBlock("记在明天早上九点了。")))
+        state = state.advanceRun().advanceRun().advanceRun() // write applied, streaming
+        state = state.stopRun().updateDraft("停止后的草稿")
+        val restored = NekoUiState.decodeFromJson(state.encodeToJson())
+        assertNull(restored.activeRun)
+        assertEquals("停止后的草稿", restored.draft)
+        assertEquals(CatPersona.BLACK, restored.role)
+        assertEquals("已保存的待办更改仍然有效。", restored.messages.last().changedNote)
+        assertEquals(5, restored.plans.first { it.title == "给小陈发资料" }.day)
+        assertEquals(restored, restored.advanceRun())
+        assertEquals(5, restored.advanceRun().plans.first { it.title == "给小陈发资料" }.day)
+
+        var pending = NekoUiState().sendMessage("明早九点", listOf(ReplyBlock("记在明天早上九点了。")))
+        pending = pending.advanceRun().advanceRun() // step 2 busy, write still pending
+        val stoppedBeforeWrite = pending.stopRun()
+        val restoredPending = NekoUiState.decodeFromJson(stoppedBeforeWrite.encodeToJson())
+        assertNull(restoredPending.activeRun)
+        assertEquals(4, restoredPending.plans.first { it.title == "给小陈发资料" }.day)
+        assertEquals("已停止", restoredPending.messages.last().trace!!.steps.last().outcome)
+        assertNull(restoredPending.messages.last().changedNote)
+        assertEquals(restoredPending, restoredPending.advanceRun())
+    }
+
+    @Test
+    fun staleImportTokensPreventLateOverwriteAfterCloseOrRestart() {
+        assertFalse(NekoFileImport.isStaleImport(requestToken = 3, currentToken = 3, dialogOpen = true))
+        assertTrue(NekoFileImport.isStaleImport(requestToken = 3, currentToken = 4, dialogOpen = true))
+        assertTrue(NekoFileImport.isStaleImport(requestToken = 3, currentToken = 3, dialogOpen = false))
+        val closedToken = 4
+        assertTrue(NekoFileImport.isStaleImport(requestToken = 3, currentToken = closedToken, dialogOpen = false))
+        val reopenedToken = 5
+        assertTrue(NekoFileImport.isStaleImport(requestToken = 3, currentToken = reopenedToken, dialogOpen = true))
+        assertFalse(NekoFileImport.isStaleImport(requestToken = 5, currentToken = reopenedToken, dialogOpen = true))
+
+        val longName = NekoFileImport.boundedFileName("a".repeat(1_000) + ".vtt")
+        assertTrue(longName.length <= NekoFileImport.MAX_NAME_CHARS)
+        assertTrue(longName.endsWith(".vtt"))
+        assertEquals("未命名文件", NekoFileImport.boundedFileName("   "))
+    }
 }

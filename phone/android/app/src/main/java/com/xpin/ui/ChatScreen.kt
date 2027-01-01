@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -92,6 +94,34 @@ fun ChatScreen(
     var showAlerts by rememberSaveable { mutableStateOf(false) }
     var showMore by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val followThresholdPx = with(density) { ChatAutoFollow.THRESHOLD_DP.dp.toPx() }
+    var followTail by remember { mutableStateOf(true) }
+    var userScrolling by remember { mutableStateOf(false) }
+    var programmaticScroll by remember { mutableStateOf(false) }
+    var initializedTail by remember { mutableStateOf(false) }
+    var previousMessageCount by remember { mutableStateOf(state.messages.size) }
+    LaunchedEffect(listState, followThresholdPx) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) {
+                if (userScrolling) {
+                    userScrolling = false
+                    val info = listState.layoutInfo
+                    val last = info.visibleItemsInfo.lastOrNull()
+                    followTail = ChatAutoFollow.isNearBottom(
+                        viewportEndOffset = info.viewportEndOffset,
+                        totalItemsCount = info.totalItemsCount,
+                        lastVisibleIndex = last?.index,
+                        lastVisibleEndOffset = last?.let { it.offset + it.size } ?: 0,
+                        thresholdPx = followThresholdPx,
+                    )
+                }
+            } else if (!programmaticScroll) {
+                userScrolling = true
+                followTail = false
+            }
+        }
+    }
     val reveal = remember { Animatable(0f) }
     val composerIn = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -106,8 +136,28 @@ fun ChatScreen(
     val stepCount = state.activeRun?.stepViews?.size ?: 0
     LaunchedEffect(state.messages.size, stepCount, streamedLength) {
         withFrameNanos { }
-        val total = listState.layoutInfo.totalItemsCount
-        if (total > 0) listState.scrollToItem(total - 1)
+        val ownSend = state.messages.size > previousMessageCount &&
+            state.messages.lastOrNull()?.isUser == true
+        val shouldFollow = ChatAutoFollow.shouldFollow(
+            isInitial = !initializedTail,
+            ownSend = ownSend,
+            followTail = followTail,
+            userScrolling = userScrolling,
+        )
+        previousMessageCount = state.messages.size
+        initializedTail = true
+        if (shouldFollow) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                programmaticScroll = true
+                try {
+                    listState.scrollToItem(total - 1)
+                } finally {
+                    programmaticScroll = false
+                }
+                if (ownSend) followTail = true
+            }
+        }
     }
     Column(
         modifier = Modifier
