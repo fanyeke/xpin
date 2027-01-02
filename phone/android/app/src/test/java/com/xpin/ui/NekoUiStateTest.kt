@@ -393,15 +393,16 @@ class NekoUiStateTest {
     @Test
     fun hugeHistoryAndAttachmentStayWithinSavedStateBudget() {
         val huge = "数".repeat(320_000)
+        val hugeName = "名".repeat(5_000) + ".md"
         val state = NekoUiState(
             screenIndex = 2,
             role = CatPersona.BLACK,
             view = OverlayView.HISTORY,
             draft = "保留草稿",
-            ref = huge,
+            ref = NekoFileImport.fileReference(hugeName),
             resumeText = huge,
             historyQuery = huge,
-            attachment = Attachment(name = "名".repeat(5_000) + ".md", text = huge),
+            attachment = Attachment(name = hugeName, text = huge),
             messages = (1..200).map { index ->
                 ChatMessage(
                     id = 1_000 + index,

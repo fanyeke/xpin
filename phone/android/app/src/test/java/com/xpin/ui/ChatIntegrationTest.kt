@@ -694,6 +694,159 @@ class ChatIntegrationTest {
   }
 
   @Test
+  fun fileThenLetterSendsOnlyVisibleLetterReference() {
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(streamingText(sseBytes(listOf("回信"))))
+      harness.mutate {
+        it.attachFile("note.txt", "旧文件摘录不应发送")
+          .quoteLetter()
+          .updateDraft("引用来信继续聊")
+      }
+      assertNull(harness.state.attachment)
+      assertEquals("散步的晚上", harness.state.ref)
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending }
+
+      val body = harness.transport.requests.single().body
+      assertFalse(body.contains("旧文件摘录不应发送"))
+      assertFalse(body.contains("note.txt"))
+      assertTrue(body.contains("散步的晚上"))
+      val messages = parseMessages(body)
+      assertEquals(4, messages.size)
+      assertTrue(messages[2].getString("content").contains("散步的晚上"))
+      assertFalse(messages[2].getString("content").contains("旧文件摘录不应发送"))
+      assertEquals("回信", harness.state.messages.last().paragraphs.joinToString("") { it.text })
+    }
+  }
+
+  @Test
+  fun fileThenHistoryTopicSendsOnlyVisibleTopicReference() {
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(streamingText(sseBytes(listOf("继续聊"))))
+      harness.mutate {
+        it.attachFile("note.txt", "旧文件摘录不应发送")
+          .resumeHistoryTopic(0)
+          .updateDraft("回到展览那件事")
+      }
+      assertNull(harness.state.attachment)
+      assertEquals(NekoDemo.stories[0], harness.state.ref)
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending }
+
+      val body = harness.transport.requests.single().body
+      assertFalse(body.contains("旧文件摘录不应发送"))
+      assertFalse(body.contains("note.txt"))
+      assertTrue(body.contains(NekoDemo.stories[0]))
+      val messages = parseMessages(body)
+      assertEquals(4, messages.size)
+      assertTrue(messages[2].getString("content").contains(NekoDemo.stories[0]))
+      assertFalse(messages[2].getString("content").contains("旧文件摘录不应发送"))
+      assertEquals("继续聊", harness.state.messages.last().paragraphs.joinToString("") { it.text })
+    }
+  }
+
+  @Test
+  fun matchingFileReferenceSendsBoundedExcerptAndSurvivesFailureRetry() {
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(errorResponse(500, "upstream failed"))
+      harness.mutate {
+        it.attachFile("note.txt", "匹配文件摘录" + "长".repeat(220))
+          .updateDraft("再看文件")
+      }
+      val attachment = harness.state.attachment
+      assertNotNull(attachment)
+      assertEquals(NekoFileImport.CITATION_CHARS, attachment!!.text.length)
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending && harness.state.chatNotice != null }
+      assertEquals(ChatNoticeKind.HTTP_ERROR, harness.state.chatNotice!!.kind)
+      assertEquals("再看文件", harness.state.draft)
+      assertEquals("文件 · note.txt", harness.state.ref)
+      assertEquals(attachment, harness.state.attachment)
+
+      harness.transport.enqueue(streamingText(sseBytes(listOf("重试成功"))))
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending && harness.state.messages.size == 2 }
+      assertEquals(2, harness.transport.requests.size)
+      for (request in harness.transport.requests) {
+        val body = request.body
+        assertTrue(body.contains("文件 · note.txt"))
+        assertTrue(body.contains(attachment.text))
+        assertFalse(body.contains("长".repeat(NekoFileImport.CITATION_CHARS)))
+      }
+      assertTrue(harness.transport.requests.last().body.contains("再看文件"))
+      assertEquals("重试成功", harness.state.messages.last().paragraphs.joinToString("") { it.text })
+    }
+  }
+
+  @Test
+  fun matchingFileReferenceSurvivesStopBeforeFirstByteAndRetry() {
+    val gate = CountDownLatch(1)
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(
+        streamingResponse(
+          listOf(
+            ScriptedSource.Step.Await(gate),
+            ScriptedSource.Step.Data(sseBytes(listOf("迟到")).toByteArray()),
+          ),
+        ),
+      )
+      harness.mutate {
+        it.attachFile("note.txt", "取消后保留文件摘录").updateDraft("再看文件")
+      }
+      assertTrue(harness.send())
+      harness.waitUntil { harness.state.pending && harness.transport.requests.size == 1 }
+      harness.stop()
+      assertTrue(harness.cancelLatch.await(1, TimeUnit.SECONDS))
+      assertEquals("再看文件", harness.state.draft)
+      assertEquals("文件 · note.txt", harness.state.ref)
+      assertEquals("取消后保留文件摘录", harness.state.attachment?.text)
+      gate.countDown()
+
+      harness.transport.enqueue(streamingText(sseBytes(listOf("重新发送"))))
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending && harness.state.messages.size == 2 }
+      assertEquals(2, harness.transport.requests.size)
+      val retryBody = harness.transport.requests.last().body
+      assertTrue(retryBody.contains("文件 · note.txt"))
+      assertTrue(retryBody.contains("取消后保留文件摘录"))
+    }
+  }
+
+  @Test
+  fun staleSavedAttachmentIsDroppedWhenVisibleReferenceIsNotItsFile() {
+    val mismatched = NekoUiState(
+      attachment = Attachment("note.txt", "旧附件摘录"),
+      ref = "散步的晚上",
+      draft = "引用来信",
+    )
+    val restored = NekoUiState.decodeFromJson(mismatched.encodeToJson())
+    assertNull(restored.attachment)
+    assertEquals("散步的晚上", restored.ref)
+
+    val pending = NekoUiState(
+      attachment = Attachment("note.txt", "旧附件摘录"),
+      ref = "周末去看展",
+    ).beginChatSend("继续话题")
+    val runId = pending.activeRun!!.id
+    assertEquals(null, pending.activeRun!!.inputAttachment)
+    val failed = pending.finishChatRun(runId, ChatEvent.Failed(ChatError.Network))
+    assertNull(failed.attachment)
+    assertEquals("周末去看展", failed.ref)
+    assertEquals("继续话题", failed.draft)
+
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(streamingText(sseBytes(listOf("收到"))))
+      harness.mutate { restored.updateDraft("引用来信") }
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending }
+      val body = harness.transport.requests.single().body
+      assertFalse(body.contains("旧附件摘录"))
+      assertFalse(body.contains("note.txt"))
+      assertTrue(body.contains("散步的晚上"))
+    }
+  }
+
+  @Test
   fun authenticationAndRateLimitAndIncompletePreserveInputWithoutRetry() {
     ChatHarness().use { harness ->
       harness.transport.enqueue(errorResponse(401, "bad Bearer fixture-chat-secret"))

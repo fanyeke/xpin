@@ -342,7 +342,11 @@ data class NekoUiState(
 
     fun toggleMarked(): NekoUiState = copy(marked = !marked)
 
-    fun quoteLetter(): NekoUiState = copy(ref = "散步的晚上", view = OverlayView.CHAT)
+    fun quoteLetter(): NekoUiState = copy(
+        ref = "散步的晚上",
+        attachment = null,
+        view = OverlayView.CHAT,
+    )
 
     fun openInbox(): NekoUiState = copy(view = OverlayView.INBOX)
 
@@ -370,7 +374,7 @@ data class NekoUiState(
 
     fun resumeHistoryTopic(index: Int): NekoUiState {
         if (index !in NekoDemo.stories.indices) return this
-        return copy(ref = NekoDemo.stories[index], view = OverlayView.CHAT)
+        return copy(ref = NekoDemo.stories[index], attachment = null, view = OverlayView.CHAT)
     }
 
     fun openMemory(): NekoUiState = copy(view = OverlayView.MEMORY)
@@ -393,7 +397,7 @@ data class NekoUiState(
         val safeText = NekoFileImport.boundedCitation(text)
         return copy(
             attachment = Attachment(safeName, safeText),
-            ref = "文件 · $safeName",
+            ref = NekoFileImport.fileReference(safeName),
             view = OverlayView.CHAT,
         )
     }
@@ -479,6 +483,7 @@ data class NekoUiState(
         val text = textRaw.trim()
         if (text.isEmpty()) return this
         val subject = ref.ifEmpty { resumeText }
+        val visibleAttachment = NekoFileImport.attachmentForReference(ref, attachment)
         val userId = nextId
         val runId = nextId + 1
         val userMessage = ChatMessage(
@@ -496,7 +501,7 @@ data class NekoUiState(
             inputText = text,
             inputRef = ref,
             inputResumeText = resumeText,
-            inputAttachment = attachment,
+            inputAttachment = visibleAttachment,
         )
         return copy(
             messages = messages + userMessage,
@@ -682,7 +687,7 @@ data class NekoUiState(
         return copy(
             draft = run.inputText,
             ref = run.inputRef,
-            attachment = run.inputAttachment,
+            attachment = NekoFileImport.attachmentForReference(run.inputRef, run.inputAttachment),
             resumeText = run.inputResumeText,
         )
     }
@@ -769,7 +774,7 @@ data class NekoUiState(
         root.put("pressureDemoNonce", pressureDemoNonce)
         root.put(
             "attachment",
-            attachment?.let {
+            NekoFileImport.attachmentForReference(ref, attachment)?.let {
                 JSONObject()
                     .put("name", NekoFileImport.boundedFileName(it.name))
                     .put("text", NekoFileImport.boundedCitation(it.text))
@@ -852,12 +857,14 @@ data class NekoUiState(
             root.optJSONArray("memoryText")?.let { array ->
                 for (i in 0 until array.length()) memoryText += array.getString(i)
             }
-            val attachment = root.optJSONObject("attachment")?.let {
+            val ref = root.optString("ref", "")
+            val savedAttachment = root.optJSONObject("attachment")?.let {
                 Attachment(
                     NekoFileImport.boundedFileName(it.getString("name")),
                     NekoFileImport.boundedCitation(it.getString("text")),
                 )
             }
+            val attachment = NekoFileImport.attachmentForReference(ref, savedAttachment)
             val activeRun = root.optJSONObject("activeRun")?.let { runFromJson(it) }
             val chatNotice = root.optJSONObject("chatNotice")?.let {
                 ChatNotice(
@@ -876,7 +883,7 @@ data class NekoUiState(
                 activeRun = activeRun,
                 chatNotice = chatNotice,
                 expanded = root.optBoolean("expanded", false),
-                ref = root.optString("ref", ""),
+                ref = ref,
                 attachment = attachment,
                 resumeText = root.optString("resumeText", ""),
                 activeDay = root.optInt("activeDay", 4).coerceIn(0, 6),
@@ -1002,7 +1009,7 @@ data class NekoUiState(
             obj.put("inputResumeText", NekoSaveLimits.cap(run.inputResumeText, NekoSaveLimits.MAX_QUOTE_CHARS))
             obj.put(
                 "inputAttachment",
-                run.inputAttachment?.let {
+                NekoFileImport.attachmentForReference(run.inputRef, run.inputAttachment)?.let {
                     JSONObject()
                         .put("name", NekoFileImport.boundedFileName(it.name))
                         .put("text", NekoFileImport.boundedCitation(it.text))
@@ -1100,12 +1107,14 @@ data class NekoUiState(
             } else {
                 obj.optInt("nextStep", 0).coerceIn(0, steps.lastIndex)
             }
-            val inputAttachment = obj.optJSONObject("inputAttachment")?.let {
+            val inputRef = obj.optString("inputRef", "")
+            val savedInputAttachment = obj.optJSONObject("inputAttachment")?.let {
                 Attachment(
                     NekoFileImport.boundedFileName(it.getString("name")),
                     NekoFileImport.boundedCitation(it.getString("text")),
                 )
             }
+            val inputAttachment = NekoFileImport.attachmentForReference(inputRef, savedInputAttachment)
             return ActiveRun(
                 id = obj.getInt("id"),
                 role = enumOrDefault(obj.optString("role"), CatPersona.WHITE),
@@ -1122,7 +1131,7 @@ data class NekoUiState(
                 streamed = streamed,
                 userId = obj.optInt("userId", -1),
                 inputText = obj.optString("inputText", ""),
-                inputRef = obj.optString("inputRef", ""),
+                inputRef = inputRef,
                 inputResumeText = obj.optString("inputResumeText", ""),
                 inputAttachment = inputAttachment,
             )

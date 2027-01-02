@@ -180,14 +180,15 @@ class NekoChatController(
   }
 
   private fun referencesFor(run: ActiveRun): List<String> {
-    val attachment = run.inputAttachment
-    if (attachment != null) {
-      val name = NekoFileImport.boundedFileName(attachment.name)
-      val text = NekoFileImport.boundedCitation(attachment.text)
-      return listOf(NekoSaveLimits.cap("文件 · $name：$text", 240))
-    }
     val ref = NekoSaveLimits.cap(run.inputRef.trim(), NekoSaveLimits.MAX_QUOTE_CHARS)
-    return if (ref.isEmpty()) emptyList() else listOf(ref)
+    if (ref.isEmpty()) return emptyList()
+    // The visible reference is the only authorization source. A stale file excerpt can only be
+    // sent while the visible reference still names that same file.
+    val attachment = NekoFileImport.attachmentForReference(ref, run.inputAttachment)
+      ?: return listOf(ref)
+    val name = NekoFileImport.boundedFileName(attachment.name)
+    val text = NekoFileImport.boundedCitation(attachment.text)
+    return listOf(NekoSaveLimits.cap("${NekoFileImport.fileReference(name)}：$text", 240))
   }
 
   private companion object {
