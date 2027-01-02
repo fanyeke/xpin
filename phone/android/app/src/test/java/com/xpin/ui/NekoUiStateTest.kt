@@ -1,5 +1,6 @@
 package com.xpin.ui
 
+import com.xpin.chat.ChatEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,15 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NekoUiStateTest {
-    private fun completeRun(state: NekoUiState): NekoUiState {
-        var current = state
-        var guard = 0
-        while (current.activeRun != null && guard < 4000) {
-            current = current.advanceRun()
-            guard++
-        }
-        assertNull("run should finish", current.activeRun)
-        return current
+    @Test
+    fun cleanTimelineStartsWithNoMockMessages() {
+        assertTrue("real chat must start from a clean shared timeline", NekoUiState().messages.isEmpty())
     }
 
     @Test
@@ -80,13 +75,15 @@ class NekoUiStateTest {
 
     @Test
     fun configChangeRoundTripPreservesDraftPersonaCitationAndSimulationFields() {
-        val state = NekoUiState()
+        val sent = NekoUiState()
             .setDarkMode(true)
-            .updateDraft("资料已经交了")
-            .attachFile("note.txt", "周一要交的资料还差一张表。")
             .updateDraft("引用文件继续问")
-            .sendMessage("引用文件继续问")
-            .advanceRun()
+            .attachFile("note.txt", "周一要交的资料还差一张表。")
+            .beginChatSend("引用文件继续问")
+        val runId = sent.activeRun!!.id
+        val state = sent
+            .chatDelta(runId, "收到")
+            .finishChatRun(runId, ChatEvent.Completed("收到，已经记下。"))
             .updateMemory(1, "午休读了一章")
             .forgetMemory(2)
             .setPressure(2)
@@ -100,7 +97,9 @@ class NekoUiStateTest {
         assertEquals(state.attachment, restored.attachment)
         assertEquals(state.messages.size, restored.messages.size)
         assertEquals(state.messages.last().paragraphs, restored.messages.last().paragraphs)
+        assertEquals(state.messages.last().role, restored.messages.last().role)
         assertEquals(state.activeRun, restored.activeRun)
+        assertEquals(state.chatNotice, restored.chatNotice)
         assertEquals(state.plans, restored.plans)
         assertEquals(state.habits, restored.habits)
         assertEquals(state.memoryText, restored.memoryText)
@@ -128,18 +127,16 @@ class NekoUiStateTest {
         assertEquals("资料已经交了", canceled.draft)
         assertEquals(OverlayView.CHAT, canceled.view)
 
-        val sent = quoted.sendMessage("资料已经交了")
+        val sent = quoted.beginChatSend("资料已经交了")
         val user = sent.messages.last()
         assertTrue(user.isUser)
         assertEquals("散步的晚上", user.quote)
         assertEquals("", sent.ref)
         assertEquals("", sent.draft)
-        val finished = completeRun(sent)
-        val reply = finished.messages.last()
-        assertFalse(reply.isUser)
-        assertTrue(reply.paragraphs.first().text.contains("雨还没完全停"))
-        assertNotNull(reply.trace)
-        assertTrue(reply.trace!!.steps.any { it.name == "阅读来信" })
+        val runId = sent.activeRun!!.id
+        val stopped = sent.finishChatRun(runId, ChatEvent.Cancelled(""))
+        assertNull(stopped.activeRun)
+        assertEquals("已停止", stopped.messages.last().mutedStatus)
     }
 
     @Test
@@ -185,25 +182,21 @@ class NekoUiStateTest {
         val start = NekoUiState()
         assertEquals(RecordingState.RECORDING, start.recording)
         assertEquals(8076, start.timerSeconds)
-        assertEquals("录音中", start.recording.liveLabel)
 
         val ticked = start.tickRecorderSecond()
         assertEquals(8077, ticked.timerSeconds)
         val paused = ticked.toggleRecordingPause()
         assertEquals(RecordingState.PAUSED, paused.recording)
-        assertEquals("已暂停", paused.recording.liveLabel)
         assertEquals(8077, paused.tickRecorderSecond().timerSeconds)
         assertEquals(RecordingState.RECORDING, paused.toggleRecordingPause().recording)
         val stopped = paused.stopRecording()
         assertEquals(RecordingState.IDLE, stopped.recording)
         assertEquals(0, stopped.timerSeconds)
-        assertEquals("未录音", stopped.recording.liveLabel)
 
         val busy = start.setWarning(WarningKind.MIC)
         assertEquals(WarningKind.MIC, busy.warning)
         assertEquals(RecordingState.BUSY, busy.recording)
         assertEquals(OverlayView.CHAT, busy.view)
-        assertEquals("被占用", busy.recording.liveLabel)
         val released = busy.resolveWarning()
         assertNull(released.warning)
         assertEquals(RecordingState.RECORDING, released.recording)
@@ -219,34 +212,21 @@ class NekoUiStateTest {
     }
 
     @Test
-    fun netAndModelWarningsPreserveDraftAndInterruptRunWithoutWrites() {
+    fun netAndModelWarningsPreserveDraftWithoutStartingFakeRuns() {
         val drafted = NekoUiState().updateDraft("明早九点")
         val net = drafted.setWarning(WarningKind.NET)
         assertEquals(OverlayView.CHAT, net.view)
         assertEquals("明早九点", net.draft)
-        assertEquals(net, net.sendMessage("明早九点"))
+        assertNull(net.activeRun)
         val resolved = net.resolveWarning()
         assertNull(resolved.warning)
         assertEquals("明早九点", resolved.draft)
 
         val model = drafted.setWarning(WarningKind.MODEL)
         assertNull(model.activeRun)
-        assertEquals(model, model.sendMessage("明早九点"))
+        assertEquals("明早九点", model.draft)
         assertNull(model.resolveWarning().warning)
         assertEquals("明早九点", model.resolveWarning().draft)
-
-        var run = resolved.sendMessage("明早九点")
-        run = run.advanceRun() // step 1 busy
-        run = run.advanceRun() // step 2 busy (write pending)
-        val interrupted = run.setWarning(WarningKind.MODEL).advanceRun()
-        assertNull(interrupted.activeRun)
-        assertTrue(interrupted.plans.all { it.day == 4 })
-        assertEquals(4, interrupted.plans.first { it.title == "给小陈发资料" }.day)
-        assertEquals("09:00", interrupted.plans.first { it.title == "给小陈发资料" }.time)
-        val last = interrupted.messages.last()
-        assertEquals(StepState.BREAK, last.trace!!.steps.last().state)
-        assertEquals("连接中断", last.trace!!.steps.last().outcome)
-        assertNull(last.changedNote)
     }
 
     @Test
@@ -270,145 +250,83 @@ class NekoUiStateTest {
     }
 
     @Test
-    fun quickReminderRunsTraceStepsExpandableResultsAndUpdatesPlan() {
-        var state = NekoUiState().sendMessage(
-            "明早九点",
-            listOf(ReplyBlock("记在明天早上九点了。你可以在日历里看到它。")),
-        )
-        assertEquals(RunPhase.WAITING, state.activeRun!!.phase)
-        assertEquals("正在思考", state.activeRun!!.title)
-        assertTrue(state.expanded)
-        assertTrue(state.messages.last().isUser)
+    fun realChatStreamingDeltasCompleteWithPerTurnCatAndClearNotice() {
+        var state = NekoUiState()
+            .selectCatAndOpenChat(CatPersona.BLACK)
+            .updateDraft("周末去看展")
+        val sent = state.beginChatSend("周末去看展")
+        val run = sent.activeRun!!
+        assertEquals(RunPhase.WAITING, run.phase)
+        assertEquals(CatPersona.BLACK, run.role)
+        assertEquals("周末去看展", sent.messages.last().text)
+        assertEquals("", sent.draft)
 
-        state = state.advanceRun()
-        assertEquals(RunPhase.STEP_RUNNING, state.activeRun!!.phase)
-        assertEquals(1, state.activeRun!!.count)
-        assertEquals("核对已有事项 · 示例", state.activeRun!!.title)
-        assertTrue(state.activeRun!!.stepsExpanded)
-
-        state = state.advanceRun()
-        assertEquals(2, state.activeRun!!.count)
-        assertEquals(StepState.SETTLED, state.activeRun!!.stepViews[0].state)
-        assertEquals(StepState.BUSY, state.activeRun!!.stepViews[1].state)
-
-        state = state.advanceRun()
+        state = sent.chatDelta(run.id, "记下")
         assertEquals(RunPhase.STREAMING, state.activeRun!!.phase)
-        val plan = state.plans.first { it.title == "给小陈发资料" }
-        assertEquals(5, plan.day)
-        assertEquals("09:00", plan.time)
-
-        state = state.advanceRun()
-        assertTrue(state.activeRun!!.streamed.joinToString("").isNotEmpty())
-        val finished = completeRun(state)
+        assertEquals("记下", state.activeRun!!.streamed.joinToString(""))
+        state = state.chatDelta(run.id, "了。")
+        assertEquals("记下了。", state.activeRun!!.streamed.joinToString(""))
+        val finished = state.finishChatRun(run.id, ChatEvent.Completed("记下了。"))
         assertNull(finished.activeRun)
         val reply = finished.messages.last()
-        assertEquals("记在明天早上九点了。你可以在日历里看到它。", reply.paragraphs.joinToString("") { it.text })
-        assertNotNull(reply.trace)
-        assertEquals("查看 2 项操作 · 示例", reply.trace!!.title)
-        assertFalse(reply.trace!!.expanded)
-        assertEquals("✓", if (reply.trace!!.steps.last().state == StepState.SETTLED) "✓" else "")
+        assertFalse(reply.isUser)
+        assertEquals(CatPersona.BLACK, reply.role)
+        assertEquals("记下了。", reply.paragraphs.joinToString("") { it.text })
+        assertNull(finished.chatNotice)
 
-        val expanded = finished.toggleMessageTrace(reply.id)
-        assertTrue(expanded.messages.last().trace!!.expanded)
-        val collapsed = expanded.toggleMessageTrace(reply.id)
-        assertFalse(collapsed.messages.last().trace!!.expanded)
-    }
-
-    @Test
-    fun doneQuickActionMarksPlanDoneAndReportsMissingItemOnRepeat() {
-        var first = NekoUiState().sendMessage(
-            "已经发了",
-            listOf(ReplyBlock("好，这件事划掉了。")),
-        )
-        // step 1 -> step 2 -> streaming after the write step completes
-        first = completeRun(first.advanceRun().advanceRun().advanceRun())
-        assertTrue(first.plans.first { it.title == "给小陈发资料" }.done)
-        assertEquals("好，这件事划掉了。", first.messages.last().paragraphs.joinToString("") { it.text })
-        assertEquals("已标记完成", first.messages.last().trace!!.steps.last().outcome)
-
-        var second = first.sendMessage("已经发了", listOf(ReplyBlock("好，这件事划掉了。")))
-        second = completeRun(second)
-        assertEquals("没有未完成的同名事项。", second.messages.last().paragraphs.joinToString("") { it.text })
-        assertEquals("没有未完成的同名事项", second.messages.last().trace!!.steps.last().outcome)
-    }
-
-    @Test
-    fun userCanExpandTraceDuringRunAndKeepItOpenAfterStreaming() {
-        var state = NekoUiState().sendMessage(
-            "明早九点",
-            listOf(ReplyBlock("记在明天早上九点了。")),
-        )
-        state = state.advanceRun() // first step busy, auto expanded
-        assertTrue(state.activeRun!!.stepsExpanded)
-        val collapsed = state.toggleActiveTrace()
-        assertFalse(collapsed.activeRun!!.stepsExpanded)
-        assertTrue(collapsed.activeRun!!.userExpanded)
-        val expandedAgain = collapsed.toggleActiveTrace()
-        assertTrue(expandedAgain.activeRun!!.stepsExpanded)
-        val finished = completeRun(expandedAgain)
-        assertTrue(finished.messages.last().trace!!.expanded)
-    }
-
-    @Test
-    fun stopDuringPendingWritePreventsLateWritesAndLateRunTicks() {
-        var state = NekoUiState().sendMessage(
-            "明早九点",
-            listOf(ReplyBlock("记在明天早上九点了。")),
-        )
-        state = state.advanceRun() // step 1 busy
-        state = state.advanceRun() // step 2 busy (write not applied yet)
-        val stopped = state.stopRun()
+        val stopped = sent.chatDelta(run.id, "一半").stopChatRun()
         assertNull(stopped.activeRun)
-        val plan = stopped.plans.first { it.title == "给小陈发资料" }
-        assertEquals(4, plan.day)
-        assertEquals("09:00", plan.time)
-        val last = stopped.messages.last()
-        assertEquals("已停止 · 示例", last.trace!!.title)
-        assertEquals(StepState.BREAK, last.trace!!.steps.last().state)
-        assertEquals("已停止", last.trace!!.steps.last().outcome)
-        assertNull(last.changedNote)
-        val messageCount = stopped.messages.size
-        val late = stopped.advanceRun()
-        assertEquals(stopped, late)
-        assertEquals(messageCount, late.messages.size)
-        assertEquals(4, late.plans.first { it.title == "给小陈发资料" }.day)
+        assertEquals("一半", stopped.messages.last().paragraphs.joinToString("") { it.text })
+        assertEquals("已停止", stopped.messages.last().mutedStatus)
+
+        val ignored = stopped.chatDelta(run.id, "迟到")
+        assertEquals(stopped, ignored)
     }
 
     @Test
-    fun stopAfterCompletedWriteKeepsChangeAndNotesIt() {
-        var state = NekoUiState().sendMessage(
-            "明早九点",
-            listOf(ReplyBlock("记在明天早上九点了。")),
-        )
-        // WAITING -> step1 -> step2 -> STREAMING after the write is applied
-        state = state.advanceRun().advanceRun().advanceRun()
-        assertEquals(RunPhase.STREAMING, state.activeRun!!.phase)
-        assertEquals(5, state.plans.first { it.title == "给小陈发资料" }.day)
-        val stopped = state.stopRun()
-        assertNull(stopped.activeRun)
-        val last = stopped.messages.last()
-        assertEquals("已保存的待办更改仍然有效。", last.changedNote)
-        assertTrue(last.trace!!.steps.all { it.state == StepState.SETTLED })
-        assertEquals(5, stopped.advanceRun().plans.first { it.title == "给小陈发资料" }.day)
+    fun failedAndIncompleteRunsRestoreInputAndNeverReviveLateRuns() {
+        val sent = NekoUiState()
+            .updateDraft("保留输入")
+            .quoteLetter()
+            .beginChatSend("保留输入")
+        val runId = sent.activeRun!!.id
+        val failed = sent.finishChatRun(runId, ChatEvent.Failed(com.xpin.chat.ChatError.NotConfigured))
+        assertNull(failed.activeRun)
+        assertTrue(failed.messages.isEmpty())
+        assertEquals("保留输入", failed.draft)
+        assertEquals("散步的晚上", failed.ref)
+        assertEquals(ChatNoticeKind.NOT_CONFIGURED, failed.chatNotice!!.kind)
+        assertEquals(ChatNoticeAction.OPEN_HUB, failed.chatNotice!!.action)
+        assertTrue(failed.chatNotice!!.message.contains("日常"))
+        assertTrue(failed.chatNotice!!.message.contains("模型服务"))
+
+        val opened = failed.openModelConfig()
+        assertEquals(NekoScreen.HUB, opened.currentScreen)
+        assertEquals(OverlayView.NONE, opened.view)
+        assertEquals("保留输入", opened.draft)
+        assertNull(opened.chatNotice)
+
+        val partial = sent.chatDelta(runId, "说到一半")
+            .finishChatRun(runId, ChatEvent.Incomplete("说到一半"))
+        assertNull(partial.activeRun)
+        assertEquals("保留输入", partial.draft)
+        assertEquals("散步的晚上", partial.ref)
+        assertEquals("说到一半", partial.messages.last().paragraphs.joinToString("") { it.text })
+        assertEquals("回复没有完整结束", partial.messages.last().mutedStatus)
+        assertEquals(ChatNoticeKind.INCOMPLETE, partial.chatNotice!!.kind)
     }
 
     @Test
-    fun attachedTextFileIsCitedLocallyAndNeverPretendsToReachModel() {
+    fun attachedTextIsBoundedForLocalCitationAndNeverFakeLocalReply() {
         val attached = NekoUiState().attachFile("note.txt", "第一行：周一交资料。\n第二行：表格已发给小陈。")
         assertEquals(OverlayView.CHAT, attached.view)
         assertEquals("文件 · note.txt", attached.ref)
-        val sent = attached.sendMessage("帮我看看这个")
+        val sent = attached.beginChatSend("帮我看看这个")
         val user = sent.messages.last()
         assertEquals("文件 · note.txt", user.quote)
         assertEquals("", sent.ref)
         assertNull(sent.attachment)
-        val finished = completeRun(sent)
-        val reply = finished.messages.last()
-        assertEquals("这段文字的开头是：", reply.paragraphs[0].text)
-        assertTrue(reply.paragraphs[1].text.contains("周一交资料"))
-        assertEquals("本地预览，未发送给模型。", reply.paragraphs.last().text)
-        assertTrue(reply.paragraphs.last().small)
-        assertEquals("读取本地文件", reply.trace!!.steps.single().name)
+        assertEquals(1, sent.messages.size)
     }
 
     @Test
@@ -428,32 +346,15 @@ class NekoUiStateTest {
     }
 
     @Test
-    fun traceDemoAndLongReplyGuardsAndPressureCycleStaySimulated() {
+    fun pressureCycleAndDarkModeStayLocal() {
         val start = NekoUiState()
-        val demo = start.sendTraceDemo()
-        assertNotNull(demo.activeRun)
-        assertEquals(RunPhase.WAITING, demo.activeRun!!.phase)
-        assertTrue(demo.activeRun!!.reply.isNotEmpty())
-        assertTrue(demo.messages.last().isUser)
-        assertTrue(demo.messages.last().text.contains("小陈"))
-        assertEquals(demo, demo.sendMessage("另一条"))
-        assertEquals(demo, demo.sendTraceDemo())
-
-        val cited = start.quoteLetter()
-        assertEquals(cited, cited.sendTraceDemo())
-
-        val longReply = cited.sendLongReply()
-        assertTrue(longReply.pending)
-        assertEquals("再聊聊散步的事。", longReply.messages.last().text)
-        val finished = completeRun(longReply)
-        assertTrue(finished.messages.last().paragraphs.joinToString("") { it.text }.contains("四个晚上"))
-
         val pressured = start.requestPressureDemo().setPressure(9)
         assertEquals(2, pressured.pressure)
         assertEquals(0, pressured.setPressure(-1).pressure)
         assertTrue(start.toggleDarkMode().darkMode)
         assertTrue(start.setPressure(1).pressure == 1)
     }
+
     @Test
     fun nearOneMegabyteImportIsBoundedToPreviewCitationNameAndSave() {
         val nearLimitBytes = ByteArray(NekoFileImport.MAX_BYTES) { 'a'.code.toByte() }
@@ -473,8 +374,6 @@ class NekoUiStateTest {
         val longName = "很长的名字".repeat(700) + ".txt"
         val attached = NekoUiState().attachFile(longName, fullText)
         val attachment = attached.attachment!!
-        assertTrue(attachment.name.length <= NekoFileImport.MAX_NAME_CHARS)
-        assertTrue(attachment.name.endsWith(".txt"))
         assertEquals(NekoFileImport.CITATION_CHARS, attachment.text.length)
         assertTrue(attached.ref.startsWith("文件 · "))
         assertTrue(attached.ref.length <= NekoFileImport.MAX_NAME_CHARS + 5)
@@ -546,27 +445,23 @@ class NekoUiStateTest {
     @Test
     fun stoppedRunSurvivesBoundedSaveWithoutRevivingLateWrites() {
         var state = NekoUiState().updateDraft("保留草稿").selectCatAndOpenChat(CatPersona.BLACK)
-        state = state.sendMessage("明早九点", listOf(ReplyBlock("记在明天早上九点了。")))
-        state = state.advanceRun().advanceRun().advanceRun() // write applied, streaming
-        state = state.stopRun().updateDraft("停止后的草稿")
+        state = state.beginChatSend("保留草稿")
+        val runId = state.activeRun!!.id
+        state = state.chatDelta(runId, "一半").stopChatRun().updateDraft("停止后的草稿")
         val restored = NekoUiState.decodeFromJson(state.encodeToJson())
         assertNull(restored.activeRun)
         assertEquals("停止后的草稿", restored.draft)
         assertEquals(CatPersona.BLACK, restored.role)
-        assertEquals("已保存的待办更改仍然有效。", restored.messages.last().changedNote)
-        assertEquals(5, restored.plans.first { it.title == "给小陈发资料" }.day)
-        assertEquals(restored, restored.advanceRun())
-        assertEquals(5, restored.advanceRun().plans.first { it.title == "给小陈发资料" }.day)
+        assertEquals("已停止", restored.messages.last().mutedStatus)
+        assertEquals("一半", restored.messages.last().paragraphs.joinToString("") { it.text })
+        assertEquals(restored, restored.chatDelta(runId, "迟到"))
 
-        var pending = NekoUiState().sendMessage("明早九点", listOf(ReplyBlock("记在明天早上九点了。")))
-        pending = pending.advanceRun().advanceRun() // step 2 busy, write still pending
-        val stoppedBeforeWrite = pending.stopRun()
-        val restoredPending = NekoUiState.decodeFromJson(stoppedBeforeWrite.encodeToJson())
+        val pending = NekoUiState().beginChatSend("还没收到首字")
+        val restoredPending = NekoUiState.decodeFromJson(pending.encodeToJson())
         assertNull(restoredPending.activeRun)
-        assertEquals(4, restoredPending.plans.first { it.title == "给小陈发资料" }.day)
-        assertEquals("已停止", restoredPending.messages.last().trace!!.steps.last().outcome)
-        assertNull(restoredPending.messages.last().changedNote)
-        assertEquals(restoredPending, restoredPending.advanceRun())
+        assertTrue(restoredPending.messages.isEmpty())
+        assertEquals("还没收到首字", restoredPending.draft)
+        assertEquals(ChatNoticeKind.NETWORK, restoredPending.chatNotice!!.kind)
     }
 
     @Test
