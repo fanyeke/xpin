@@ -40,12 +40,16 @@ class NekoChatController(
   private var currentRunId: Int? = null
   private var currentHandle: ChatStreamHandle? = null
 
-  /** Commits the draft (or [textOverride]) and starts one real streaming turn. */
+  /**
+   * Commits the current draft and starts one real streaming turn. [textOverride] is only a
+   * shortcut input when the composer is empty; it never overwrites an existing user draft.
+   */
   fun send(textOverride: String? = null): Boolean {
     val plan = synchronized(lock) {
       var state = readState()
       if (state.pending) return false
       if (textOverride != null) {
+        if (state.draft.isNotBlank()) return false
         state = state.updateDraft(textOverride)
         updateState(state)
       }
@@ -155,11 +159,9 @@ class NekoChatController(
   }
 
   private fun cancelHandle(handle: ChatStreamHandle) {
-    try {
-      ioExecutor.execute { runCatching { handle.cancel() } }
-    } catch (e: Exception) {
-      runCatching { handle.cancel() }
-    }
+    // Cancel synchronously so disposal can shut down the io executor immediately afterwards
+    // without relying on a queued task surviving shutdownNow. OkHttp Call.cancel is thread-safe.
+    runCatching { handle.cancel() }
   }
 
   private fun historyFor(messages: List<ChatMessage>): List<WireChatMessage> {

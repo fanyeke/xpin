@@ -1,6 +1,6 @@
 package com.xpin.ui
 
-/** Local-only validation and bounded preview helpers for the paperclip text import. */
+/** Local validation and bounded preview/citation helpers for the paperclip text import. */
 object NekoFileImport {
     const val MAX_BYTES = 1_048_576
     const val PREVIEW_CHARS = 400

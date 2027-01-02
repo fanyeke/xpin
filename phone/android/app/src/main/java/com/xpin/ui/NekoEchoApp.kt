@@ -276,6 +276,7 @@ fun NekoEchoApp() {
                     showToast("连接恢复后再发送，草稿已保留")
                 }
                 state.pending -> showToast("等这条回复写完")
+                state.draft.isNotBlank() -> showToast("先发送或清空当前草稿")
                 else -> chatController.send(text)
             }
         }
@@ -518,7 +519,7 @@ fun NekoEchoApp() {
                 Text("选择转写文本或字幕文件", fontSize = 14.sp, color = palette.ink)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "TXT、MD、SRT、VTT · 1 MB 以内。仅在本页读取，不联网，不保存到设备。",
+                    text = "TXT、MD、SRT、VTT · 1 MB 以内。选择文件不会自动上传。仅在点“引用到对话”并发送该消息时，前 ${NekoFileImport.CITATION_CHARS} 字摘录会作为资料发送给你配置的模型服务，不会发送到其他服务。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = palette.dim,
@@ -563,6 +564,13 @@ fun NekoEchoApp() {
                             color = palette.ink,
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "引用后只保留前 ${NekoFileImport.CITATION_CHARS} 字摘录；取消引用或不发送时不会提供给模型。",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = palette.dim,
+                    )
                     Spacer(Modifier.height(12.dp))
                     SolidButton(
                         text = "引用到对话",

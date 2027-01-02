@@ -386,7 +386,7 @@ fun ChatScreen(
     if (showAlerts) {
         NekoDialog(title = "模拟状态预览", onDismiss = { showAlerts = false }) {
             Text(
-                text = "以下仅模拟界面警告，不联网、不调用模型，可随时恢复。",
+                text = "以下仅模拟界面警告样式，不会改变真实模型配置，可随时恢复。",
                 fontSize = 13.sp,
                 color = palette.dim,
                 modifier = Modifier.padding(bottom = 8.dp),

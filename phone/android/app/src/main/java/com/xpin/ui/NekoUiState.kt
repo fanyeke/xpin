@@ -260,8 +260,8 @@ fun demoHabits(): List<Habit> = listOf(
 )
 
 /**
- * Pure state for the native port of the approved HTML v3 design. Every value and side effect is
- * local simulation: no network, no real recording, no model calls, no persistent writes.
+ * Pure UI state for the native four-screen port and chat reducers. Network, file access, recording
+ * and persistence side effects live outside this state holder; non-chat demo values stay local.
  */
 data class NekoUiState(
     val screenIndex: Int = NekoScreen.HOME_INDEX,
@@ -586,17 +586,25 @@ data class NekoUiState(
             }
             is ChatEvent.Cancelled -> {
                 val partial = event.partialText.ifBlank { run.streamed.joinToString("") }
-                val paragraphs = if (partial.isBlank()) emptyList() else listOf(ReplyBlock(partial))
-                copy(
-                    messages = messages + ChatMessage(
-                        id = run.id,
-                        role = run.role,
-                        paragraphs = paragraphs,
-                        mutedStatus = "已停止",
-                    ),
-                    activeRun = null,
-                    chatNotice = null,
-                )
+                if (partial.isBlank()) {
+                    val restored = restoreChatInput(run)
+                    restored.copy(
+                        messages = restored.messages.filterNot { it.id == run.userId },
+                        activeRun = null,
+                        chatNotice = null,
+                    )
+                } else {
+                    copy(
+                        messages = messages + ChatMessage(
+                            id = run.id,
+                            role = run.role,
+                            paragraphs = listOf(ReplyBlock(partial)),
+                            mutedStatus = "已停止",
+                        ),
+                        activeRun = null,
+                        chatNotice = null,
+                    )
+                }
             }
         }
     }

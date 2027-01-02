@@ -25,6 +25,9 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.Interceptor
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -216,7 +219,11 @@ private fun errorResponse(code: Int, body: String, headers: Map<String, String> 
     body = ResponseBody.create("application/json; charset=utf-8".toMediaType(), body.toByteArray()),
   )
 
-private class ChatHarness(configured: Boolean = true, storageInitial: StoredRecord = StoredRecord.Absent) : Closeable {
+private class ChatHarness(
+  configured: Boolean = true,
+  storageInitial: StoredRecord = StoredRecord.Absent,
+  private val beforeRead: (() -> Unit)? = null,
+) : Closeable {
   val mainThreadName = "neko-test-main"
   private val ioThreadName = "neko-test-io"
   private val mainService = Executors.newSingleThreadExecutor { runnable ->
@@ -231,10 +238,21 @@ private class ChatHarness(configured: Boolean = true, storageInitial: StoredReco
   val repository = ModelConfigRepository(storage, IntegrationTestCipher())
   val reads = CopyOnWriteArrayList<String>()
   val transport = ScriptedTransport()
-  private val httpClient = OkHttpClient.Builder().addInterceptor(transport).build()
+  val cancelLatch = CountDownLatch(1)
+  val cancelCount = AtomicInteger(0)
+  private val httpClient = OkHttpClient.Builder()
+    .addInterceptor(transport)
+    .eventListener(object : EventListener() {
+      override fun canceled(call: Call) {
+        cancelCount.incrementAndGet()
+        cancelLatch.countDown()
+      }
+    })
+    .build()
   private val client = ChatStreamingClient(
     configReader = object : com.xpin.modelconfig.ModelConfigReader {
       override fun read(): ModelConfigState {
+        beforeRead?.invoke()
         reads += Thread.currentThread().name
         return repository.read()
       }
@@ -284,6 +302,24 @@ private class ChatHarness(configured: Boolean = true, storageInitial: StoredReco
   fun cancel() = onMain {
     controller.cancel()
     Unit
+  }
+
+  fun dispose() {
+    onMain { controller.cancel() }
+    ioService.shutdownNow()
+  }
+
+  fun occupyIo(started: CountDownLatch, release: CountDownLatch) {
+    ioService.execute {
+      started.countDown()
+      while (release.count > 0L) {
+        try {
+          release.await(5, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+          // Keep the single io worker busy until the test releases it.
+        }
+      }
+    }
   }
 
   fun mutate(block: (NekoUiState) -> NekoUiState) = onMain {
@@ -477,24 +513,24 @@ class ChatIntegrationTest {
 
       harness.stop()
       assertNull(harness.state.activeRun)
-      val stopped = harness.state.messages.last()
-      assertEquals("已停止", stopped.mutedStatus)
-      assertTrue(stopped.paragraphs.isEmpty())
+      assertTrue("stop before first byte must cancel the real call", harness.cancelLatch.await(1, TimeUnit.SECONDS))
+      assertTrue("stop before first byte must retain the draft", harness.state.messages.isEmpty())
+      assertEquals("在吗", harness.state.draft)
 
       beforeFirstGate.countDown()
       Thread.sleep(150)
-      assertEquals(2, harness.state.messages.size)
-      assertTrue(harness.state.messages.last().paragraphs.isEmpty())
+      assertTrue(harness.state.messages.isEmpty())
+      assertEquals("在吗", harness.state.draft)
       harness.mutate {
         it.chatDelta(oldRunId, "迟到")
           .finishChatRun(oldRunId, ChatEvent.Completed("迟到"))
       }
-      assertTrue(harness.state.messages.last().paragraphs.isEmpty())
+      assertTrue(harness.state.messages.isEmpty())
 
       harness.transport.enqueue(streamingText(sseBytes(listOf("新的回复"))))
       harness.mutate { it.updateDraft("再来") }
       assertTrue(harness.send())
-      harness.waitUntil { !harness.state.pending && harness.state.messages.size == 4 }
+      harness.waitUntil { !harness.state.pending && harness.state.messages.size == 2 }
       val newReplyId = harness.state.messages.last().id
       assertEquals("新的回复", harness.state.messages.last().paragraphs.joinToString("") { it.text })
       harness.mutate {
@@ -530,6 +566,7 @@ class ChatIntegrationTest {
 
       harness.stop()
       assertNull(harness.state.activeRun)
+      assertTrue("stop midway must cancel the real call", harness.cancelLatch.await(1, TimeUnit.SECONDS))
       val stopped = harness.state.messages.last()
       assertEquals("第一段", stopped.paragraphs.joinToString("") { it.text })
       assertEquals("已停止", stopped.mutedStatus)
@@ -539,6 +576,120 @@ class ChatIntegrationTest {
       assertEquals("第一段", harness.state.messages.last().paragraphs.joinToString("") { it.text })
       assertEquals(1, harness.transport.requests.size)
       assertEquals(listOf("neko-test-io"), harness.reads)
+    }
+  }
+
+  @Test
+  fun shortcutTextOverrideNeverOverwritesUserDraft() {
+    ChatHarness().use { harness ->
+      harness.mutate { it.updateDraft("我的草稿") }
+      assertFalse(harness.send("快捷短语"))
+      assertEquals("我的草稿", harness.state.draft)
+      assertTrue(harness.state.messages.isEmpty())
+      assertTrue(harness.transport.requests.isEmpty())
+      assertTrue(harness.reads.isEmpty())
+
+      harness.transport.enqueue(streamingText(sseBytes(listOf("快捷回复"))))
+      harness.mutate { it.updateDraft("") }
+      assertTrue(harness.send("快捷短语"))
+      harness.waitUntil { !harness.state.pending && harness.state.messages.size == 2 }
+      assertTrue(harness.transport.requests.single().body.contains("快捷短语"))
+      assertEquals("快捷短语", harness.state.messages.first().text)
+    }
+  }
+
+  @Test
+  fun disposeCancelsActualRequestEvenWhenIoQueueIsShutdown() {
+    val gate = CountDownLatch(1)
+    val blockerStarted = CountDownLatch(1)
+    val blockerRelease = CountDownLatch(1)
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(
+        streamingResponse(
+          listOf(
+            ScriptedSource.Step.Await(gate),
+            ScriptedSource.Step.Data(sseBytes(listOf("不应送达")).toByteArray()),
+          ),
+        ),
+      )
+      harness.mutate { it.updateDraft("在吗") }
+      assertTrue(harness.send())
+      harness.waitUntil { harness.transport.requests.size == 1 }
+      Thread.sleep(100)
+      harness.occupyIo(blockerStarted, blockerRelease)
+      assertTrue(blockerStarted.await(2, TimeUnit.SECONDS))
+      val before = harness.cancelCount.get()
+
+      harness.dispose()
+      assertTrue("dispose must cancel actual request without a queued task", harness.cancelLatch.await(1, TimeUnit.SECONDS))
+      assertEquals(before + 1, harness.cancelCount.get())
+
+      blockerRelease.countDown()
+      gate.countDown()
+      Thread.sleep(100)
+      assertTrue(harness.state.activeRun!!.streamed.isEmpty())
+    }
+  }
+
+  @Test
+  fun lateHandleArrivingAfterDisposeStillCancelsActualRequest() {
+    val readStarted = CountDownLatch(1)
+    val releaseRead = CountDownLatch(1)
+    val gate = CountDownLatch(1)
+    ChatHarness(beforeRead = {
+      readStarted.countDown()
+      while (releaseRead.count > 0L) {
+        try {
+          releaseRead.await(5, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+          // Emulate the dispose interrupting the io thread before start returns a handle.
+        }
+      }
+    }).use { harness ->
+      harness.transport.enqueue(
+        streamingResponse(
+          listOf(
+            ScriptedSource.Step.Await(gate),
+            ScriptedSource.Step.Data(sseBytes(listOf("迟到")).toByteArray()),
+          ),
+        ),
+      )
+      harness.mutate { it.updateDraft("迟到请求") }
+      assertTrue(harness.send())
+      assertTrue(readStarted.await(2, TimeUnit.SECONDS))
+
+      harness.dispose()
+      releaseRead.countDown()
+      assertTrue("late handle must still cancel the actual call", harness.cancelLatch.await(2, TimeUnit.SECONDS))
+      assertEquals(1, harness.cancelCount.get())
+      gate.countDown()
+      Thread.sleep(100)
+      assertTrue(harness.state.activeRun!!.streamed.isEmpty())
+    }
+  }
+
+  @Test
+  fun fileExcerptIsOnlyIncludedWhenExplicitlyCitedAndKept() {
+    ChatHarness().use { harness ->
+      harness.transport.enqueue(streamingText(sseBytes(listOf("收到"))))
+      harness.mutate {
+        it.attachFile("note.txt", "不应发送的文件内容")
+          .clearRef()
+          .updateDraft("不用文件")
+      }
+      assertNull(harness.state.attachment)
+      assertTrue(harness.send())
+      harness.waitUntil { !harness.state.pending }
+      val body = harness.transport.requests.single().body
+      assertFalse(body.contains("不应发送的文件内容"))
+      assertFalse(body.contains("note.txt"))
+      val messages = parseMessages(body)
+      assertEquals(3, messages.size)
+      assertEquals("system", messages[0].getString("role"))
+      assertEquals("system", messages[1].getString("role"))
+      assertEquals("user", messages[2].getString("role"))
+      assertEquals("不用文件", messages[2].getString("content"))
+      assertEquals("收到", harness.state.messages.last().paragraphs.joinToString("") { it.text })
     }
   }
 

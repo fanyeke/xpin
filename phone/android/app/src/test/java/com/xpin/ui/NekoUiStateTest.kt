@@ -136,7 +136,9 @@ class NekoUiStateTest {
         val runId = sent.activeRun!!.id
         val stopped = sent.finishChatRun(runId, ChatEvent.Cancelled(""))
         assertNull(stopped.activeRun)
-        assertEquals("已停止", stopped.messages.last().mutedStatus)
+        assertTrue(stopped.messages.isEmpty())
+        assertEquals("资料已经交了", stopped.draft)
+        assertEquals("散步的晚上", stopped.ref)
     }
 
     @Test
@@ -278,6 +280,7 @@ class NekoUiStateTest {
         assertNull(stopped.activeRun)
         assertEquals("一半", stopped.messages.last().paragraphs.joinToString("") { it.text })
         assertEquals("已停止", stopped.messages.last().mutedStatus)
+        assertEquals("周末去看展", stopped.messages.first().text)
 
         val ignored = stopped.chatDelta(run.id, "迟到")
         assertEquals(stopped, ignored)
