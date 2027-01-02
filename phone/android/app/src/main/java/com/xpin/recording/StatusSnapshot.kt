@@ -17,6 +17,7 @@ object StatusSnapshot {
     nowMs: Long,
     signal: RecordingSignal? = null,
     recoveryFailed: Boolean = false,
+    systemRecoveryFailed: Boolean = false,
     permissionDenied: Boolean = false,
     systemCapture: SystemCaptureState = SystemCaptureState.AVAILABLE,
   ): RecorderStatus {
@@ -38,6 +39,7 @@ object StatusSnapshot {
       yesterdayPendingUploads = queue.pendingCountOnDay(TimeFormats.previousDayKey(nowMs)),
       sessionElapsedMs = engine?.sessionElapsedMs(nowMs) ?: 0L,
       recoveryFailed = recoveryFailed,
+      systemRecoveryFailed = systemRecoveryFailed,
       permissionDenied = permissionDenied,
       systemCapture = systemCapture,
     )

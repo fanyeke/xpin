@@ -168,9 +168,13 @@ data class RecordingUiState(
                 )
                 reason == InterruptionBefore.SYSTEM_SILENCED -> RecordingUiState(
                     phase = RecordingUiPhase.SYSTEM_RESTRICTED,
-                    label = "系统限制采集",
-                    liveLabel = "系统限制",
-                    detail = "输入法、通话或其他录音应用正在占用麦克风。已记录中断起止，释放后会自动恢复；也可手动暂停或停止。",
+                    label = if (status.systemRecoveryFailed) "系统限制采集，需手动重试" else "系统限制采集",
+                    liveLabel = if (status.systemRecoveryFailed) "需重试" else "系统限制",
+                    detail = if (status.systemRecoveryFailed) {
+                        "自动恢复已停止。确认麦克风可用后点重试，或手动暂停/停止；不会继续自动重开麦克风。"
+                    } else {
+                        "输入法、通话或其他录音应用正在占用麦克风。已记录中断起止，释放后会自动恢复；也可手动暂停或停止。"
+                    },
                     timerSeconds = seconds,
                     isCapturing = false,
                     permissionGranted = true,
@@ -179,7 +183,7 @@ data class RecordingUiState(
                     canPause = false,
                     canResume = true,
                     canStop = true,
-                    canRetry = false,
+                    canRetry = status.systemRecoveryFailed,
                     automaticPause = true,
                     lastGapText = gapText,
                 )

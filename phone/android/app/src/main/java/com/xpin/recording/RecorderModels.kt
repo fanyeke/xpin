@@ -78,6 +78,8 @@ data class RecorderStatus(
   val sessionElapsedMs: Long = 0L,
   /** Capture recovery exhausted its bounded retries; the user must explicitly retry. */
   val recoveryFailed: Boolean = false,
+  /** System-silence recovery exhausted or was inconclusive; manual retry/stop is required. */
+  val systemRecoveryFailed: Boolean = false,
   /** RECORD_AUDIO was missing when the service last tried to capture. */
   val permissionDenied: Boolean = false,
   /** Latest system capture signal; AVAILABLE does not guarantee audio content is not quiet. */

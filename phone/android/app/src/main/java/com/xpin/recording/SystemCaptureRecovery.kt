@@ -5,8 +5,8 @@ package com.xpin.recording
  *
  * Every timer/callback is generation-guarded so an earlier callback and a later probe timer (or the
  * reverse) are idempotent, and pause/stop always invalidate pending probes. Automatic retry only
- * runs after a credible release callback when no other blocker exists, uses a bounded attempt
- * budget, and requires the new own AudioRecord session to confirm AVAILABLE. Missing-own-config
+ * runs after a credible release callback or the bounded hidden-OEM backoff when no other blocker
+ * exists, and it requires the new own AudioRecord session to confirm AVAILABLE. Missing-own-config
  * callbacks are never interpreted as AVAILABLE.
  */
 class SystemCaptureRecovery(
@@ -29,6 +29,8 @@ class SystemCaptureRecovery(
   private var probeInFlight: Boolean = false
   private var probeKind: ProbeKind? = null
   private var autoProbePending: Boolean = false
+  private var recoveryDue: Boolean = false
+  private var recoveryDelayMs: Long = 0L
   private var awaitingRelease: Boolean = false
   private var blockingSessions: Set<Int> = emptySet()
   private var blockedByMute: Boolean = false
@@ -36,24 +38,23 @@ class SystemCaptureRecovery(
   var autoAttemptsUsed: Int = 0
     private set
 
+  /** Automatic recovery exhausted its finite budget; only explicit retry/stop remains. */
+  var recoveryExhausted: Boolean = false
+    private set
+
   val isProbeInFlight: Boolean get() = probeInFlight
   val isAwaitingRelease: Boolean get() = awaitingRelease
+  val isRecoveryDue: Boolean get() = recoveryDue
 
   /** A new recording session started; schedule one non-blocking monitor probe. */
   fun onRecordingStarted() {
-    autoAttemptsUsed = 0
-    awaitingRelease = false
-    blockingSessions = emptySet()
-    blockedByMute = false
+    resetRecoveryState()
     scheduleMonitor()
   }
 
   /** Capture resumed through focus/playback/capture recovery; reset and monitor again. */
   fun onCaptureResumed() {
-    autoAttemptsUsed = 0
-    awaitingRelease = false
-    blockingSessions = emptySet()
-    blockedByMute = false
+    resetRecoveryState()
     scheduleMonitor()
   }
 
@@ -63,9 +64,12 @@ class SystemCaptureRecovery(
     probeInFlight = false
     probeKind = null
     autoProbePending = false
+    recoveryDue = false
+    recoveryDelayMs = 0L
     awaitingRelease = false
     blockingSessions = emptySet()
     blockedByMute = false
+    recoveryExhausted = false
   }
 
   fun onUserStopped() {
@@ -95,9 +99,28 @@ class SystemCaptureRecovery(
       probeKind = ProbeKind.EXPLICIT
       return true
     }
+    generation++
     autoProbePending = false
+    recoveryDue = false
+    recoveryDelayMs = 0L
+    recoveryExhausted = false
     startProbe(ProbeKind.EXPLICIT)
     return true
+  }
+
+  /**
+   * A service callback removed the last non-system blocker (focus gain / playback end). Re-evaluate
+   * a remembered credible release or pending hidden-OEM backoff once only SYSTEM_SILENCED remains.
+   */
+  fun onBlockersChanged() {
+    if (probeInFlight || autoProbePending) return
+    if (!engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) return
+    if (engine.activeBlockers != setOf(InterruptionBefore.SYSTEM_SILENCED)) return
+    if (recoveryDue) {
+      val delay = if (recoveryDelayMs > 0L) recoveryDelayMs else autoProbeDelayMs
+      recoveryDue = false
+      requestAutoRecovery(delay)
+    }
   }
 
   fun onConfigChanged(signals: SystemCaptureSignals) {
@@ -111,12 +134,23 @@ class SystemCaptureRecovery(
     onStateChanged()
   }
 
+  private fun resetRecoveryState() {
+    autoAttemptsUsed = 0
+    recoveryExhausted = false
+    recoveryDue = false
+    recoveryDelayMs = 0L
+    autoProbePending = false
+    awaitingRelease = false
+    blockingSessions = emptySet()
+    blockedByMute = false
+  }
+
   private fun scheduleMonitor() {
-    generation++
+    val gen = ++generation
     probeInFlight = false
     probeKind = null
     autoProbePending = false
-    val gen = ++generation
+    recoveryDue = false
     scheduleProbe(probeDelayMs) {
       if (gen != generation) return@scheduleProbe
       val eval = evaluateNow()
@@ -132,6 +166,9 @@ class SystemCaptureRecovery(
     probeKind = kind
     autoProbePending = false
     awaitingRelease = false
+    recoveryDue = false
+    recoveryDelayMs = 0L
+    if (kind == ProbeKind.AUTO) autoAttemptsUsed++
     onCaptureStart()
     scheduleProbe(probeDelayMs) {
       if (gen != generation || !probeInFlight) return@scheduleProbe
@@ -174,6 +211,7 @@ class SystemCaptureRecovery(
     generation++
     expectingReleaseCleanup()
     autoAttemptsUsed = 0
+    recoveryExhausted = false
     engine.confirmSystemRelease()
     val resumed = if (kind == ProbeKind.EXPLICIT) {
       engine.resume()
@@ -195,10 +233,16 @@ class SystemCaptureRecovery(
     generation++
     if (eval.state == SystemCaptureState.SILENCED && eval.ownSessionMatched) {
       beginWaitingRelease(eval)
+      onCaptureStop()
+      maybeScheduleHiddenFallback(eval)
     } else {
       awaitingRelease = false
+      onCaptureStop()
+      if (engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) {
+        // Inconclusive/unsupported probe cannot promise automatic recovery: surface manual retry.
+        recoveryExhausted = true
+      }
     }
-    onCaptureStop()
     onStateChanged()
   }
 
@@ -210,18 +254,26 @@ class SystemCaptureRecovery(
           probeInFlight = false
           probeKind = null
           autoProbePending = false
+          recoveryDue = false
+          recoveryDelayMs = 0L
           engine.applySystemCapture(SystemCaptureState.SILENCED)
           beginWaitingRelease(eval)
           autoAttemptsUsed = 0
+          recoveryExhausted = false
           onCaptureStop()
+          maybeScheduleHiddenFallback(eval)
         } else if (engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) {
-          if (eval.ownSessionMatched) beginWaitingRelease(eval)
+          if (eval.ownSessionMatched) {
+            beginWaitingRelease(eval)
+            maybeScheduleHiddenFallback(eval)
+          }
         }
       }
       SystemCaptureState.AVAILABLE -> {
         if (engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED) && eval.ownSessionMatched) {
           generation++
           expectingReleaseCleanup()
+          recoveryExhausted = false
           engine.confirmSystemRelease()
           if (engine.resumeIfUnblocked()) onResumed() else onCaptureStop()
         }
@@ -233,7 +285,8 @@ class SystemCaptureRecovery(
           eval.microphoneMuted == false &&
           blockedByMute
         if (unsupportedMuteRelease || credibleRelease(eval)) {
-          scheduleAutoProbe()
+          awaitingRelease = false
+          requestAutoRecovery(autoProbeDelayMs)
         }
       }
     }
@@ -254,20 +307,61 @@ class SystemCaptureRecovery(
     return muteReleased || blockersReleased
   }
 
-  private fun scheduleAutoProbe() {
-    if (probeInFlight || autoProbePending) return
+  /**
+   * Hidden OEMs may report our client silenced without exposing a competing session or mute.
+   * Use a conservative finite increasing backoff instead of rapid polling; pause/stop cancels it.
+   */
+  private fun maybeScheduleHiddenFallback(eval: SystemCaptureEvaluation) {
+    if (eval.otherSessionIds.isNotEmpty() || eval.microphoneMuted == true) return
+    if (probeInFlight || autoProbePending || recoveryDue) return
     if (!engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) return
-    if (engine.activeBlockers != setOf(InterruptionBefore.SYSTEM_SILENCED)) return
-    if (autoAttemptsUsed >= maxAutoAttempts) return
-    autoAttemptsUsed++
-    autoProbePending = true
-    awaitingRelease = false
+    if (autoAttemptsUsed >= maxAutoAttempts) {
+      markExhausted()
+      return
+    }
+    requestAutoRecovery(fallbackDelayForAttempt(autoAttemptsUsed + 1))
+  }
+
+  private fun requestAutoRecovery(delayMs: Long) {
+    if (probeInFlight) return
+    if (!engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) {
+      recoveryDue = false
+      autoProbePending = false
+      return
+    }
+    if (autoAttemptsUsed >= maxAutoAttempts) {
+      markExhausted()
+      onStateChanged()
+      return
+    }
+    if (engine.activeBlockers != setOf(InterruptionBefore.SYSTEM_SILENCED)) {
+      // Remember a credible release or fallback due while CALL/PLAYBACK/etc. still blocks; the
+      // service's blocker-change callbacks re-evaluate once only the system blocker remains.
+      generation++
+      autoProbePending = false
+      recoveryDue = true
+      recoveryDelayMs = delayMs
+      awaitingRelease = false
+      onStateChanged()
+      return
+    }
     val gen = ++generation
-    scheduleProbe(autoProbeDelayMs) {
+    autoProbePending = true
+    recoveryDue = false
+    recoveryDelayMs = delayMs
+    awaitingRelease = false
+    scheduleProbe(delayMs) {
       if (gen != generation || !autoProbePending) return@scheduleProbe
       autoProbePending = false
       if (!engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) return@scheduleProbe
       if (engine.activeBlockers != setOf(InterruptionBefore.SYSTEM_SILENCED)) {
+        recoveryDue = true
+        recoveryDelayMs = delayMs
+        onStateChanged()
+        return@scheduleProbe
+      }
+      if (autoAttemptsUsed >= maxAutoAttempts) {
+        markExhausted()
         onStateChanged()
         return@scheduleProbe
       }
@@ -276,15 +370,35 @@ class SystemCaptureRecovery(
     onStateChanged()
   }
 
+  private fun markExhausted() {
+    generation++
+    autoProbePending = false
+    recoveryDue = false
+    recoveryDelayMs = 0L
+    awaitingRelease = false
+    recoveryExhausted = true
+  }
+
   private fun expectingReleaseCleanup() {
     awaitingRelease = false
     blockingSessions = emptySet()
     blockedByMute = false
+    recoveryDue = false
+    recoveryDelayMs = 0L
+    autoProbePending = false
+  }
+
+  fun fallbackDelayForAttempt(attempt: Int): Long {
+    val shift = (attempt - 1).coerceIn(0, 4)
+    val scaled = FALLBACK_BASE_DELAY_MS * (1L shl shift)
+    return minOf(scaled, FALLBACK_MAX_DELAY_MS)
   }
 
   companion object {
     const val PROBE_DELAY_MS = 300L
     const val AUTO_PROBE_DELAY_MS = 500L
+    const val FALLBACK_BASE_DELAY_MS = 30_000L
+    const val FALLBACK_MAX_DELAY_MS = 120_000L
     const val DEFAULT_MAX_AUTO_ATTEMPTS = 3
   }
 }

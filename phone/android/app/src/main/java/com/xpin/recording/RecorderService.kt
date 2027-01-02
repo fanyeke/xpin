@@ -495,6 +495,7 @@ class RecorderService : Service() {
       startTicker()
     } else {
       captureRecovery?.onBlockerChanged()
+      systemRecovery?.onBlockersChanged()
     }
     refreshForegroundUi()
   }
@@ -635,6 +636,7 @@ class RecorderService : Service() {
         refreshForegroundUi()
       } else {
         captureRecovery?.onBlockerChanged()
+        systemRecovery?.onBlockersChanged()
         refreshForegroundUi()
       }
     }
@@ -1025,6 +1027,7 @@ class RecorderService : Service() {
     nowMs = System.currentTimeMillis(),
     signal = sink.signal,
     recoveryFailed = captureRecovery?.recoveryFailed == true,
+    systemRecoveryFailed = systemRecovery?.recoveryExhausted == true,
     permissionDenied = permissionDenied,
     systemCapture = systemCaptureState,
   )
@@ -1081,7 +1084,7 @@ class RecorderService : Service() {
     }
     val toggleLabel = when {
       status.state == RecorderState.RECORDING -> "暂停"
-      status.recoveryFailed -> "重试"
+      status.recoveryFailed || status.systemRecoveryFailed -> "重试"
       else -> "继续"
     }
     val contentIntent = PendingIntent.getActivity(

@@ -293,7 +293,7 @@ class SystemCaptureRecoveryTest {
   }
 
   @Test
-  fun `automatic recovery waits for other blockers and pause cancels pending probe`() {
+  fun `credible release while call blocks is remembered and runs when call clears`() {
     val h = RecoveryHarness()
     h.settleInitialMonitor()
     h.silenceWhileRecording(setOf(42))
@@ -301,25 +301,140 @@ class SystemCaptureRecoveryTest {
     h.tasks.clear()
     h.engine.onFocusLost() // CALL stacks on the system blocker
     h.otherSessions = emptySet()
-    h.callback() // credible release without own session
+    h.callback() // credible release without own session while CALL is active
     assertTrue("other blocker prevents automatic grabbing", h.tasks.isEmpty())
+    assertTrue("release is remembered instead of discarded", h.recovery.isRecoveryDue)
+    assertTrue(h.actions.isEmpty())
 
-    // Separate pending automatic probe cancelled by manual pause.
+    assertFalse(h.engine.onFocusGained()) // removes CALL, SYSTEM still blocks
+    assertTrue(h.engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED))
+    h.recovery.onBlockersChanged()
+    assertEquals(1, h.tasks.size)
+    assertEquals(SystemCaptureRecovery.AUTO_PROBE_DELAY_MS, h.tasks[0].delayMs)
+    assertTrue(h.actions.isEmpty())
+
+    h.runNextTask() // delayed auto probe starts
+    h.ownSilenced = false
+    h.runNextTask() // own session confirms AVAILABLE
+    assertEquals(RecorderState.RECORDING, h.engine.state)
+    assertEquals(listOf("start", "resumed"), h.actions)
+  }
+
+  @Test
+  fun `credible release while playback blocks is remembered and runs when playback ends`() {
+    val h = RecoveryHarness()
+    h.settleInitialMonitor()
+    h.silenceWhileRecording(setOf(42))
+    h.actions.clear()
+    h.tasks.clear()
+    val guard = PlaybackGuard { h.engine }
+    assertFalse(guard.onPlaybackStarted()) // adds PLAYBACK on top of SYSTEM
+    h.otherSessions = emptySet()
+    h.callback()
+    assertTrue(h.recovery.isRecoveryDue)
+    assertTrue(h.tasks.isEmpty())
+
+    assertFalse(guard.onPlaybackEnded()) // removes PLAYBACK, SYSTEM remains
+    assertTrue(h.engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED))
+    h.recovery.onBlockersChanged()
+    assertEquals(1, h.tasks.size)
+    assertEquals(SystemCaptureRecovery.AUTO_PROBE_DELAY_MS, h.tasks[0].delayMs)
+
+    h.runNextTask()
+    h.ownSilenced = false
+    h.runNextTask()
+    assertEquals(RecorderState.RECORDING, h.engine.state)
+    assertEquals(listOf("start", "resumed"), h.actions)
+  }
+
+  @Test
+  fun `hidden OEM silencing uses finite increasing backoff then truthful manual retry`() {
+    val h = RecoveryHarness()
+    h.settleInitialMonitor()
+    h.silenceWhileRecording(emptySet())
+    assertEquals(RecorderState.PAUSED, h.engine.state)
+    assertEquals(listOf("stop"), h.actions)
+    assertEquals(1, h.tasks.size)
+    assertEquals(SystemCaptureRecovery.FALLBACK_BASE_DELAY_MS, h.tasks[0].delayMs)
+
+    h.actions.clear()
+    h.runNextTask() // first fallback probe at 30s
+    assertEquals(listOf("start"), h.actions)
+    assertTrue(h.recovery.isProbeInFlight)
+    assertEquals(1, h.recovery.autoAttemptsUsed)
+    h.runNextTask() // still SILENCED -> stop and wait longer
+    assertEquals(RecorderState.PAUSED, h.engine.state)
+    assertEquals(1, h.tasks.size)
+    assertEquals(60_000L, h.tasks[0].delayMs)
+
+    h.runNextTask() // second fallback probe at 60s
+    assertEquals(2, h.recovery.autoAttemptsUsed)
+    h.runNextTask() // fails -> next 120s
+    assertEquals(1, h.tasks.size)
+    assertEquals(SystemCaptureRecovery.FALLBACK_MAX_DELAY_MS, h.tasks[0].delayMs)
+
+    val actionsBeforeLast = h.actions.toList()
+    h.runNextTask() // third fallback probe at 120s
+    assertEquals(3, h.recovery.autoAttemptsUsed)
+    h.runNextTask() // fails -> budget exhausted, no further grab
+    assertTrue(h.recovery.recoveryExhausted)
+    assertTrue(h.tasks.isEmpty())
+    assertEquals(RecorderState.PAUSED, h.engine.state)
+    assertTrue(h.actions.contains("stop"))
+    assertTrue(h.actions.size > actionsBeforeLast.size)
+
+    h.callback() // no automatic loop after exhaustion
+    assertTrue(h.tasks.isEmpty())
+
+    h.actions.clear()
+    h.ownSilenced = false
+    assertTrue("manual retry stays reachable", h.recovery.onExplicitRetry())
+    assertFalse(h.recovery.recoveryExhausted)
+    h.runNextTask()
+    assertEquals(RecorderState.RECORDING, h.engine.state)
+    assertEquals(listOf("start", "resumed"), h.actions)
+  }
+
+  @Test
+  fun `manual pause and stop cancel hidden fallback and pending visible release probes`() {
+    val h = RecoveryHarness()
+    h.settleInitialMonitor()
+    h.silenceWhileRecording(emptySet())
+    h.actions.clear()
+    assertEquals(1, h.tasks.size)
+    h.recovery.onUserPaused()
+    h.engine.pause(InterruptionBefore.PAUSE)
+    h.runNextTask() // stale hidden fallback timer
+    assertEquals(RecorderState.PAUSED, h.engine.state)
+    assertEquals(InterruptionBefore.PAUSE, h.engine.pauseReason)
+    assertTrue(h.actions.isEmpty())
+
     val h2 = RecoveryHarness()
     h2.settleInitialMonitor()
-    h2.silenceWhileRecording(setOf(42))
+    h2.silenceWhileRecording(emptySet())
     h2.actions.clear()
-    h2.tasks.clear()
-    h2.otherSessions = emptySet()
-    h2.callback()
-    assertEquals(1, h2.tasks.size)
-    h2.recovery.onUserPaused()
-    h2.engine.pause(InterruptionBefore.PAUSE)
-    h2.ownSilenced = false
+    h2.recovery.onUserStopped()
+    h2.engine.stop()
     h2.runNextTask()
-    assertEquals(RecorderState.PAUSED, h2.engine.state)
-    assertEquals(InterruptionBefore.PAUSE, h2.engine.pauseReason)
+    assertEquals(RecorderState.STOPPED, h2.engine.state)
     assertTrue(h2.actions.isEmpty())
+    assertTrue(h2.tasks.isEmpty())
+
+    val h3 = RecoveryHarness()
+    h3.settleInitialMonitor()
+    h3.silenceWhileRecording(setOf(42))
+    h3.actions.clear()
+    h3.tasks.clear()
+    h3.otherSessions = emptySet()
+    h3.callback()
+    assertEquals(1, h3.tasks.size)
+    h3.recovery.onUserPaused()
+    h3.engine.pause(InterruptionBefore.PAUSE)
+    h3.ownSilenced = false
+    h3.runNextTask() // stale visible-release auto timer
+    assertEquals(RecorderState.PAUSED, h3.engine.state)
+    assertEquals(InterruptionBefore.PAUSE, h3.engine.pauseReason)
+    assertTrue(h3.actions.isEmpty())
   }
 }
 

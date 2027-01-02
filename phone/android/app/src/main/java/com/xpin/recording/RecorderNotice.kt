@@ -16,7 +16,8 @@ object RecorderNotice {
     RecorderState.PAUSED -> when (status.pauseReason) {
       InterruptionBefore.CALL -> "来电暂停"
       InterruptionBefore.PLAYBACK -> "回听暂停"
-      InterruptionBefore.SYSTEM_SILENCED -> "系统限制采集"
+      InterruptionBefore.SYSTEM_SILENCED ->
+        if (status.systemRecoveryFailed) "系统限制采集，可重试" else "系统限制采集"
       InterruptionBefore.UNKNOWN -> "状态未知"
       InterruptionBefore.PERMISSION -> "未授权麦克风"
       InterruptionBefore.FOCUS_LOSS ->

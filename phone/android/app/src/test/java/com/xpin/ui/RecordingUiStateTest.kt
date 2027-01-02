@@ -160,6 +160,32 @@ class RecordingUiStateTest {
   }
 
   @Test
+  fun `exhausted system recovery offers manual retry instead of promising auto resume`() {
+    val status = RecorderStatus(
+      state = RecorderState.PAUSED,
+      pauseReason = InterruptionBefore.SYSTEM_SILENCED,
+      systemRecoveryFailed = true,
+    )
+    val ui = RecordingUiState.from(status, permissionGranted = true)
+    assertEquals(RecordingUiPhase.SYSTEM_RESTRICTED, ui.phase)
+    assertTrue(ui.label.contains("手动重试"))
+    assertTrue(ui.detail != null && ui.detail.contains("自动恢复已停止"))
+    assertTrue(ui.canRetry)
+    assertTrue(ui.canResume)
+    assertEquals("系统限制采集，可重试", com.xpin.recording.RecorderNotice.stateLabel(status))
+
+    val normal = RecordingUiState.from(
+      RecorderStatus(
+        state = RecorderState.PAUSED,
+        pauseReason = InterruptionBefore.SYSTEM_SILENCED,
+      ),
+      permissionGranted = true,
+    )
+    assertFalse(normal.canRetry)
+    assertTrue(normal.detail != null && normal.detail.contains("自动恢复"))
+  }
+
+  @Test
   fun `elapsed formatting does not wrap at twenty four hours`() {
     assertEquals("25:00:00", formatElapsed(90_000))
   }
