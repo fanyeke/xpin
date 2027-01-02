@@ -85,10 +85,10 @@ fun ChatScreen(
     onAlertsWarning: (WarningKind) -> Unit,
     onResolveWarning: () -> Unit,
     onRequestPressureDemo: () -> Unit,
-    onTraceDemo: () -> Unit,
     onImportFile: () -> Unit,
-    onLongReply: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenConfig: () -> Unit,
+    onDismissChatNotice: () -> Unit,
     onAudioClick: (String, Int) -> Unit,
 ) {
     val palette = LocalNekoPalette.current
@@ -200,6 +200,16 @@ fun ChatScreen(
                 modifier = Modifier.padding(bottom = 9.dp),
             )
         }
+        state.chatNotice?.let { notice ->
+            NoticeBox(
+                text = notice.message,
+                actionLabel = if (notice.action == ChatNoticeAction.OPEN_HUB) "前往日常" else "知道了",
+                onAction = {
+                    if (notice.action == ChatNoticeAction.OPEN_HUB) onOpenConfig() else onDismissChatNotice()
+                },
+                modifier = Modifier.padding(bottom = 9.dp),
+            )
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -212,9 +222,9 @@ fun ChatScreen(
             contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            item(key = "demo-caption") {
+            item(key = "chat-caption") {
                 Text(
-                    text = "模拟数据 · 静态样例与本地模拟回复，不联网、不调用模型",
+                    text = "真实对话 · 仅在发送时请求你配置的模型服务",
                     fontSize = 11.sp,
                     color = palette.dim.copy(alpha = 0.85f),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -245,9 +255,9 @@ fun ChatScreen(
                             .padding(start = 42.dp, top = 4.dp, bottom = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        QuickChip("明早九点") { onQuick("nine") }
-                        QuickChip("已经发了") { onQuick("done") }
-                        QuickChip("展开细节") { onQuick("long") }
+                        QuickChip("帮我理一理") { onQuick("帮我理一理") }
+                        QuickChip("接着说") { onQuick("接着说") }
+                        QuickChip("说详细点") { onQuick("说详细点") }
                     }
                 }
             }
@@ -358,21 +368,13 @@ fun ChatScreen(
 
     if (showMore) {
         NekoDialog(title = "聊天", onDismiss = { showMore = false }) {
-            ChatMenuRow("演示工具调用") {
-                showMore = false
-                onTraceDemo()
-            }
             ChatMenuRow("选择文件") {
                 showMore = false
                 onImportFile()
             }
-            ChatMenuRow("预览头像动效") {
+            ChatMenuRow("预览头像动效（演示）") {
                 showMore = false
                 onRequestPressureDemo()
-            }
-            ChatMenuRow("查看长回复") {
-                showMore = false
-                onLongReply()
             }
             ChatMenuRow("历史话题") {
                 showMore = false
@@ -382,9 +384,9 @@ fun ChatScreen(
     }
 
     if (showAlerts) {
-        NekoDialog(title = "状态预览", onDismiss = { showAlerts = false }) {
+        NekoDialog(title = "模拟状态预览", onDismiss = { showAlerts = false }) {
             Text(
-                text = "以下仅模拟界面变化，可随时恢复。",
+                text = "以下仅模拟界面警告样式，不会改变真实模型配置，可随时恢复。",
                 fontSize = 13.sp,
                 color = palette.dim,
                 modifier = Modifier.padding(bottom = 8.dp),

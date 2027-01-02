@@ -1,11 +1,12 @@
 package com.xpin.ui
 
-/** Local-only validation and bounded preview helpers for the paperclip text import. */
+/** Local validation and bounded preview/citation helpers for the paperclip text import. */
 object NekoFileImport {
     const val MAX_BYTES = 1_048_576
     const val PREVIEW_CHARS = 400
     const val CITATION_CHARS = 96
     const val MAX_NAME_CHARS = 120
+    const val FILE_REF_PREFIX = "文件 · "
     const val FORMAT_ERROR = "格式或大小不符合要求，请重新选择。"
     const val READ_ERROR = "无法读取，请重新选择。"
     const val TEXT_ERROR = "未读到有效文字，请换用 UTF-8 文本。"
@@ -36,6 +37,15 @@ object NekoFileImport {
     fun boundedPreview(text: String): String = text.take(PREVIEW_CHARS)
 
     fun boundedCitation(text: String): String = text.take(CITATION_CHARS)
+
+    fun fileReference(rawName: String): String = FILE_REF_PREFIX + boundedFileName(rawName)
+
+    /**
+     * A file excerpt is only authorized while it matches the visible reference shown in the
+     * composer. Replacing or clearing the citation drops any stale attachment.
+     */
+    fun attachmentForReference(ref: String, attachment: Attachment?): Attachment? =
+        attachment?.takeIf { ref == fileReference(it.name) }
 
     /** Late async reads must not apply after the dialog closed or a new session started. */
     fun isStaleImport(requestToken: Int, currentToken: Int, dialogOpen: Boolean): Boolean =

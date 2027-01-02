@@ -2,6 +2,8 @@ package com.xpin.ui
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +61,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.xpin.chat.ChatStreamingClient
+import com.xpin.modelconfig.AndroidModelConfig
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -129,6 +136,29 @@ fun NekoEchoApp() {
     NekoTheme(darkMode = state.darkMode) {
         val palette = LocalNekoPalette.current
         val context = LocalContext.current
+        val chatMainHandler = remember { Handler(Looper.getMainLooper()) }
+        val chatMainExecutor = remember { Executor { command -> chatMainHandler.post(command) } }
+        val chatIoExecutor = remember {
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "neko-chat-io").apply { isDaemon = true }
+            }
+        }
+        val chatController = remember {
+            val configReader = AndroidModelConfig.open(context.applicationContext)
+            NekoChatController(
+                client = ChatStreamingClient(configReader = configReader),
+                readState = { state },
+                updateState = { next -> state = next },
+                mainExecutor = chatMainExecutor,
+                ioExecutor = chatIoExecutor,
+            )
+        }
+        DisposableEffect(chatController) {
+            onDispose {
+                chatController.cancel()
+                chatIoExecutor.shutdownNow()
+            }
+        }
         var toastText by remember { mutableStateOf<String?>(null) }
         var toastNonce by remember { mutableIntStateOf(0) }
         val showToast: (String) -> Unit = { message ->
@@ -237,32 +267,18 @@ fun NekoEchoApp() {
                 }
                 state.pending -> showToast("等这条回复写完")
                 state.draft.trim().isEmpty() -> Unit
-                else -> state = state.sendMessage(state.draft)
+                else -> chatController.send()
             }
         }
-        val handleQuick: (String) -> Unit = { action ->
+        val handleQuick: (String) -> Unit = { text ->
             when {
                 state.warning == WarningKind.NET || state.warning == WarningKind.MODEL -> {
                     showToast("连接恢复后再发送，草稿已保留")
                 }
                 state.pending -> showToast("等这条回复写完")
-                else -> state = when (action) {
-                    "nine" -> state.sendMessage("明早九点", listOf(ReplyBlock("记在明天早上九点了。你可以在日历里看到它。")))
-                    "done" -> state.sendMessage("已经发了", listOf(ReplyBlock("好，这件事划掉了。")))
-                    "long" -> state.sendLongReply()
-                    else -> state
-                }
+                state.draft.isNotBlank() -> showToast("先发送或清空当前草稿")
+                else -> chatController.send(text)
             }
-        }
-        val handleTraceDemo: () -> Unit = {
-            when {
-                state.pending -> showToast("正在回复")
-                state.ref.isNotEmpty() || state.attachment != null -> showToast("请先取消引用")
-                else -> state = state.sendTraceDemo()
-            }
-        }
-        val handleLongReply: () -> Unit = {
-            if (state.pending) showToast("等这条回复写完") else state = state.sendLongReply()
         }
         val handleAudioClick: (String, Int) -> Unit = { key, seconds ->
             if (audioKey == key) {
@@ -286,21 +302,6 @@ fun NekoEchoApp() {
                     delay(1000)
                     state = state.tickRecorderSecond()
                 }
-            }
-        }
-
-        // Simulated agent run: 920ms think, 1180ms per trace step, 55ms per streaming chunk.
-        val run = state.activeRun
-        val streamedLength = run?.streamed?.sumOf { it.length } ?: 0
-        LaunchedEffect(run?.id, run?.phase, run?.nextStep, run?.stepViews?.size, streamedLength) {
-            if (run != null) {
-                val delayMs = when (run.phase) {
-                    RunPhase.WAITING -> 920L
-                    RunPhase.STEP_RUNNING -> 1180L
-                    RunPhase.STREAMING -> 55L
-                }
-                delay(delayMs)
-                state = state.advanceRun()
             }
         }
 
@@ -427,7 +428,7 @@ fun NekoEchoApp() {
                                     onSwitchRole = { state = state.switchRole() },
                                     onDraftChange = { state = state.updateDraft(it) },
                                     onSend = handleSend,
-                                    onStopRun = { state = state.stopRun() },
+                                    onStopRun = { chatController.stop() },
                                     onToggleActiveTrace = { state = state.toggleActiveTrace() },
                                     onToggleMessageTrace = { state = state.toggleMessageTrace(it) },
                                     onClearRef = { state = state.clearRef() },
@@ -435,10 +436,10 @@ fun NekoEchoApp() {
                                     onAlertsWarning = { kind -> state = state.setWarning(kind) },
                                     onResolveWarning = handleResolveWarning,
                                     onRequestPressureDemo = handlePressureDemo,
-                                    onTraceDemo = handleTraceDemo,
                                     onImportFile = openFileDialog,
-                                    onLongReply = handleLongReply,
                                     onOpenHistory = { state = state.openHistory() },
+                                    onOpenConfig = { state = state.openModelConfig() },
+                                    onDismissChatNotice = { state = state.dismissChatNotice() },
                                     onAudioClick = handleAudioClick,
                                 )
                                 OverlayView.LETTER -> LetterScreen(
@@ -518,7 +519,7 @@ fun NekoEchoApp() {
                 Text("选择转写文本或字幕文件", fontSize = 14.sp, color = palette.ink)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "TXT、MD、SRT、VTT · 1 MB 以内。仅在本页读取，不联网，不保存到设备。",
+                    text = "TXT、MD、SRT、VTT · 1 MB 以内。选择文件不会自动上传。仅在点“引用到对话”并发送该消息时，前 ${NekoFileImport.CITATION_CHARS} 字摘录会作为资料发送给你配置的模型服务，不会发送到其他服务。",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = palette.dim,
@@ -563,6 +564,13 @@ fun NekoEchoApp() {
                             color = palette.ink,
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "引用后只保留前 ${NekoFileImport.CITATION_CHARS} 字摘录；取消引用或不发送时不会提供给模型。",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = palette.dim,
+                    )
                     Spacer(Modifier.height(12.dp))
                     SolidButton(
                         text = "引用到对话",

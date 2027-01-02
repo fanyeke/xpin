@@ -1,5 +1,7 @@
 package com.xpin.ui
 
+import com.xpin.chat.ChatError
+import com.xpin.chat.ChatEvent
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -109,8 +111,8 @@ data class TraceStepView(
 data class ActiveRun(
     val id: Int,
     val role: CatPersona,
-    val reply: List<ReplyBlock>,
-    val steps: List<TraceStepSpec>,
+    val reply: List<ReplyBlock> = emptyList(),
+    val steps: List<TraceStepSpec> = emptyList(),
     val nextStep: Int = 0,
     val phase: RunPhase = RunPhase.WAITING,
     val title: String = "正在思考",
@@ -120,6 +122,11 @@ data class ActiveRun(
     val stepViews: List<TraceStepView> = emptyList(),
     val stepsExpanded: Boolean = false,
     val streamed: List<String> = emptyList(),
+    val userId: Int = -1,
+    val inputText: String = "",
+    val inputRef: String = "",
+    val inputResumeText: String = "",
+    val inputAttachment: Attachment? = null,
 )
 
 data class PlanItem(
@@ -147,13 +154,34 @@ data class MemoryItem(
     val text: String,
 )
 
-val LONG_ANSWER_BLOCKS = listOf(
-    ReplyBlock("我翻了上周的记录。你和小陈提过两件事，时间挨得很近。"),
-    ReplyBlock("周一下午，你答应在周五之前把资料发过去。周三散步的时候，你又说想把上次会上大家问到的问题整理出来，附在资料后面。"),
-    ReplyBlock("后来你提过表格已经整理好了。我还没找到发出去的记录。如果你已经发过了，告诉我一声就行。"),
-)
-
 const val DEMO_MARK = "模拟数据 · 仅界面演示，不联网、不录真实音频、不调用模型"
+
+enum class ChatNoticeAction {
+    DISMISS,
+    OPEN_HUB,
+}
+
+enum class ChatNoticeKind {
+    NOT_CONFIGURED,
+    RECONFIGURE_REQUIRED,
+    CREDENTIAL_UNAVAILABLE,
+    AUTHENTICATION_FAILED,
+    RATE_LIMITED,
+    REDIRECT_BLOCKED,
+    HTTP_ERROR,
+    TIMEOUT,
+    NETWORK,
+    PROTOCOL_ERROR,
+    PROVIDER_ERROR,
+    INCOMPLETE,
+    EMPTY_RESPONSE,
+}
+
+data class ChatNotice(
+    val kind: ChatNoticeKind,
+    val message: String,
+    val action: ChatNoticeAction = ChatNoticeAction.DISMISS,
+)
 
 object NekoSaveLimits {
     const val MAX_JSON_CHARS = 64_000
@@ -220,27 +248,6 @@ object NekoDemo {
     )
 }
 
-fun initialChatMessages(): List<ChatMessage> = listOf(
-    ChatMessage(1, timestamp = "昨天 · 19:26"),
-    ChatMessage(2, isUser = true, text = "雨小了一点，出去走走。"),
-    ChatMessage(3, paragraphs = listOf(ReplyBlock("记得带把伞。"))),
-    ChatMessage(4, isUser = true, text = "还好带了，刚过桥就又下起来了。"),
-    ChatMessage(5, paragraphs = listOf(ReplyBlock("你说的那条河边小路，下雨天走起来怎么样？"))),
-    ChatMessage(6, isUser = true, text = "路边的小店都亮灯了，倒映在水里，还挺好看的。"),
-    ChatMessage(7, timestamp = "今天 · 08:42"),
-    ChatMessage(8, isUser = true, text = "我上周答应小陈什么了？"),
-    ChatMessage(
-        9,
-        paragraphs = listOf(
-            ReplyBlock("你说周五前把资料发给他。周一下午还特意问过他，要表格还是整份报告。"),
-            ReplyBlock("他说先发一份表格就够了。原话在这儿。"),
-        ),
-        audioSeconds = 18,
-        small = "周一　14:36",
-    ),
-    ChatMessage(10, role = CatPersona.BLACK, paragraphs = listOf(ReplyBlock("要我明早提醒你吗？"))),
-)
-
 fun demoPlans(): List<PlanItem> = listOf(
     PlanItem(1, 4, "09:00", "给小陈发资料"),
     PlanItem(2, 4, "14:30", "方案会"),
@@ -253,8 +260,8 @@ fun demoHabits(): List<Habit> = listOf(
 )
 
 /**
- * Pure state for the native port of the approved HTML v3 design. Every value and side effect is
- * local simulation: no network, no real recording, no model calls, no persistent writes.
+ * Pure UI state for the native four-screen port and chat reducers. Network, file access, recording
+ * and persistence side effects live outside this state holder; non-chat demo values stay local.
  */
 data class NekoUiState(
     val screenIndex: Int = NekoScreen.HOME_INDEX,
@@ -262,8 +269,9 @@ data class NekoUiState(
     val view: OverlayView = OverlayView.NONE,
     val role: CatPersona = CatPersona.WHITE,
     val draft: String = "",
-    val messages: List<ChatMessage> = initialChatMessages(),
+    val messages: List<ChatMessage> = emptyList(),
     val activeRun: ActiveRun? = null,
+    val chatNotice: ChatNotice? = null,
     val expanded: Boolean = false,
     val ref: String = "",
     val attachment: Attachment? = null,
@@ -334,7 +342,11 @@ data class NekoUiState(
 
     fun toggleMarked(): NekoUiState = copy(marked = !marked)
 
-    fun quoteLetter(): NekoUiState = copy(ref = "散步的晚上", view = OverlayView.CHAT)
+    fun quoteLetter(): NekoUiState = copy(
+        ref = "散步的晚上",
+        attachment = null,
+        view = OverlayView.CHAT,
+    )
 
     fun openInbox(): NekoUiState = copy(view = OverlayView.INBOX)
 
@@ -362,7 +374,7 @@ data class NekoUiState(
 
     fun resumeHistoryTopic(index: Int): NekoUiState {
         if (index !in NekoDemo.stories.indices) return this
-        return copy(ref = NekoDemo.stories[index], view = OverlayView.CHAT)
+        return copy(ref = NekoDemo.stories[index], attachment = null, view = OverlayView.CHAT)
     }
 
     fun openMemory(): NekoUiState = copy(view = OverlayView.MEMORY)
@@ -385,12 +397,16 @@ data class NekoUiState(
         val safeText = NekoFileImport.boundedCitation(text)
         return copy(
             attachment = Attachment(safeName, safeText),
-            ref = "文件 · $safeName",
+            ref = NekoFileImport.fileReference(safeName),
             view = OverlayView.CHAT,
         )
     }
 
     fun clearRef(): NekoUiState = copy(ref = "", attachment = null)
+
+    fun dismissChatNotice(): NekoUiState = copy(chatNotice = null)
+
+    fun openModelConfig(): NekoUiState = dismissChatNotice().goPage(NekoScreen.HUB.ordinal)
 
     fun selectDay(index: Int): NekoUiState = copy(activeDay = index.coerceIn(0, 6))
 
@@ -462,14 +478,12 @@ data class NekoUiState(
 
     fun setPressure(value: Int): NekoUiState = copy(pressure = value.coerceIn(0, 2))
 
-    fun sendMessage(textRaw: String, customAnswer: List<ReplyBlock>? = null): NekoUiState {
-        if (warning == WarningKind.NET || warning == WarningKind.MODEL) return this
+    fun beginChatSend(textRaw: String): NekoUiState {
         if (activeRun != null) return this
         val text = textRaw.trim()
         if (text.isEmpty()) return this
         val subject = ref.ifEmpty { resumeText }
-        val answer = customAnswer ?: replyFor(text, subject)
-        val steps = toolsFor(text, subject, answer)
+        val visibleAttachment = NekoFileImport.attachmentForReference(ref, attachment)
         val userId = nextId
         val runId = nextId + 1
         val userMessage = ChatMessage(
@@ -481,12 +495,18 @@ data class NekoUiState(
         val run = ActiveRun(
             id = runId,
             role = role,
-            reply = answer,
-            steps = steps,
+            phase = RunPhase.WAITING,
+            title = "正在思考",
+            userId = userId,
+            inputText = text,
+            inputRef = ref,
+            inputResumeText = resumeText,
+            inputAttachment = visibleAttachment,
         )
         return copy(
             messages = messages + userMessage,
             activeRun = run,
+            chatNotice = null,
             expanded = true,
             draft = "",
             ref = "",
@@ -496,41 +516,110 @@ data class NekoUiState(
         )
     }
 
-    fun sendLongReply(): NekoUiState {
-        if (pending) return this
-        val text = if (ref == "散步的晚上") "再聊聊散步的事。" else "再说详细一点。"
-        val answer = if (ref == "散步的晚上") {
-            listOf(
-                ReplyBlock("你上周有四个晚上出门散步。周三那天还下着雨，你等到雨小了才出门。"),
-                ReplyBlock("上个月，你还说下班回家只想躺着。我翻到那天的记录时想到，最近走的这几趟里，你最喜欢的是哪一段路？"),
-            )
-        } else {
-            LONG_ANSWER_BLOCKS
-        }
-        return sendMessage(text, answer)
-    }
-
-    fun sendTraceDemo(): NekoUiState {
-        if (pending || ref.isNotEmpty() || attachment != null) return this
-        return sendMessage("帮我查查上周答应小陈的事。", LONG_ANSWER_BLOCKS)
-    }
-
-    fun stopRun(): NekoUiState {
+    fun chatDelta(runId: Int, delta: String): NekoUiState {
         val run = activeRun ?: return this
-        return finishActiveRun(RunEnd.STOPPED, run)
+        if (run.id != runId || delta.isEmpty()) return this
+        val current = run.streamed.joinToString("")
+        return copy(
+            activeRun = run.copy(
+                phase = RunPhase.STREAMING,
+                streamed = listOf(current + delta),
+            ),
+        )
     }
 
-    fun advanceRun(): NekoUiState {
+    fun finishChatRun(runId: Int, event: ChatEvent): NekoUiState {
         val run = activeRun ?: return this
-        if (warning == WarningKind.NET || warning == WarningKind.MODEL) {
-            return finishActiveRun(RunEnd.INTERRUPTED, run)
+        if (run.id != runId) return this
+        return when (event) {
+            is ChatEvent.Delta -> chatDelta(runId, event.text)
+            is ChatEvent.Completed -> {
+                val text = event.text.ifBlank { run.streamed.joinToString("") }
+                if (text.isBlank()) {
+                    failChatRun(run, ChatNotice(ChatNoticeKind.EMPTY_RESPONSE, "模型没有返回内容，请稍后重试。"))
+                } else {
+                    copy(
+                        messages = messages + ChatMessage(
+                            id = run.id,
+                            role = run.role,
+                            paragraphs = listOf(ReplyBlock(text)),
+                        ),
+                        activeRun = null,
+                        chatNotice = null,
+                    )
+                }
+            }
+            is ChatEvent.Incomplete -> {
+                val partial = event.partialText.ifBlank { run.streamed.joinToString("") }
+                if (partial.isBlank()) {
+                    failChatRun(run, ChatNotice(ChatNoticeKind.INCOMPLETE, "回复没有完整结束，请重试。"))
+                } else {
+                    val restored = restoreChatInput(run)
+                    restored.copy(
+                        messages = restored.messages + ChatMessage(
+                            id = run.id,
+                            role = run.role,
+                            paragraphs = listOf(ReplyBlock(partial)),
+                            mutedStatus = "回复没有完整结束",
+                        ),
+                        activeRun = null,
+                        chatNotice = ChatNotice(
+                            ChatNoticeKind.INCOMPLETE,
+                            "回复没有完整结束，已保留可见内容，可修改后重试。",
+                        ),
+                    )
+                }
+            }
+            is ChatEvent.Failed -> {
+                val partial = event.partialText.ifBlank { run.streamed.joinToString("") }
+                val notice = noticeFor(event.error)
+                if (partial.isBlank()) {
+                    failChatRun(run, notice)
+                } else {
+                    val restored = restoreChatInput(run)
+                    restored.copy(
+                        messages = restored.messages + ChatMessage(
+                            id = run.id,
+                            role = run.role,
+                            paragraphs = listOf(ReplyBlock(partial)),
+                            mutedStatus = "未完成",
+                        ),
+                        activeRun = null,
+                        chatNotice = notice,
+                    )
+                }
+            }
+            is ChatEvent.Cancelled -> {
+                val partial = event.partialText.ifBlank { run.streamed.joinToString("") }
+                if (partial.isBlank()) {
+                    val restored = restoreChatInput(run)
+                    restored.copy(
+                        messages = restored.messages.filterNot { it.id == run.userId },
+                        activeRun = null,
+                        chatNotice = null,
+                    )
+                } else {
+                    copy(
+                        messages = messages + ChatMessage(
+                            id = run.id,
+                            role = run.role,
+                            paragraphs = listOf(ReplyBlock(partial)),
+                            mutedStatus = "已停止",
+                        ),
+                        activeRun = null,
+                        chatNotice = null,
+                    )
+                }
+            }
         }
-        return when (run.phase) {
-            RunPhase.WAITING ->
-                if (run.steps.isEmpty()) startStreamingFor(run) else startStepFor(run, 0)
-            RunPhase.STEP_RUNNING -> completeCurrentStep(run)
-            RunPhase.STREAMING -> advanceStream(run)
-        }
+    }
+
+    fun stopChatRun(): NekoUiState {
+        val run = activeRun ?: return this
+        return finishChatRun(
+            run.id,
+            ChatEvent.Cancelled(run.streamed.joinToString("")),
+        )
     }
 
     fun toggleActiveTrace(): NekoUiState {
@@ -556,209 +645,91 @@ data class NekoUiState(
             },
         )
 
-    private fun startStepFor(run: ActiveRun, index: Int): NekoUiState {
-        val spec = run.steps[index]
-        val view = TraceStepView(spec.glyph, spec.name, spec.action, state = StepState.BUSY)
-        val expanded = if (run.stepViews.isEmpty() && !run.userExpanded) true else run.stepsExpanded
-        return copy(
-            activeRun = run.copy(
-                nextStep = index,
-                phase = RunPhase.STEP_RUNNING,
-                title = "${spec.action} · 示例",
-                count = run.count + 1,
-                stepViews = run.stepViews + view,
-                stepsExpanded = expanded,
-            ),
+    fun recoverInterruptedChat(): NekoUiState {
+        val run = activeRun ?: return this
+        val partial = run.streamed.joinToString("")
+        val restored = restoreChatInput(run)
+        val notice = ChatNotice(
+            ChatNoticeKind.NETWORK,
+            "上次回复因连接中断未完成，已保留输入和可见内容。",
         )
-    }
-
-    private fun completeCurrentStep(run: ActiveRun): NekoUiState {
-        if (run.nextStep !in run.steps.indices) return startStreamingFor(run)
-        val spec = run.steps[run.nextStep]
-        var newPlans = plans
-        var newNextId = nextId
-        var outcome = spec.result
-        var changed = run.changed
-        var reply = run.reply
-        if (spec.write != null) {
-            changed = true
-            when (spec.write) {
-                WriteOp.MORNING_REMINDER -> {
-                    val index = newPlans.indexOfFirst { !it.done && it.title == "给小陈发资料" }
-                    if (index >= 0) {
-                        newPlans = newPlans.toMutableList().also {
-                            it[index] = it[index].copy(day = 5, time = "09:00")
-                        }
-                    } else {
-                        newPlans = newPlans + PlanItem(newNextId, 5, "09:00", "给小陈发资料")
-                        newNextId += 1
-                    }
-                    outcome = "已设为明早 09:00"
-                }
-                WriteOp.MARK_DONE -> {
-                    val index = newPlans.indexOfFirst { !it.done && it.title == "给小陈发资料" }
-                    if (index >= 0) {
-                        newPlans = newPlans.toMutableList().also {
-                            it[index] = it[index].copy(done = true)
-                        }
-                        outcome = "已标记完成"
-                    } else {
-                        outcome = "没有未完成的同名事项"
-                        reply = listOf(ReplyBlock("$outcome。"))
-                    }
-                }
-            }
-        }
-        val steps = run.stepViews.toMutableList()
-        steps[steps.lastIndex] = steps.last().copy(outcome = outcome, state = StepState.SETTLED)
-        val nextIndex = run.nextStep + 1
-        val updatedRun = run.copy(
-            stepViews = steps,
-            changed = changed,
-            nextStep = nextIndex,
-            reply = reply,
-        )
-        val base = copy(plans = newPlans, nextId = newNextId, activeRun = updatedRun)
-        return if (nextIndex < run.steps.size) {
-            base.startStepFor(updatedRun, nextIndex)
+        return if (partial.isBlank()) {
+            restored.copy(
+                messages = restored.messages.filterNot { it.id == run.userId },
+                activeRun = null,
+                chatNotice = notice,
+            )
         } else {
-            base.startStreamingFor(updatedRun)
+            restored.copy(
+                messages = restored.messages + ChatMessage(
+                    id = run.id,
+                    role = run.role,
+                    paragraphs = listOf(ReplyBlock(partial)),
+                    mutedStatus = "连接中断",
+                ),
+                activeRun = null,
+                chatNotice = notice,
+            )
         }
     }
 
-    private fun startStreamingFor(run: ActiveRun): NekoUiState =
-        copy(
-            activeRun = run.copy(
-                phase = RunPhase.STREAMING,
-                title = "查看 ${run.count} 项操作 · 示例",
-                stepsExpanded = if (run.userExpanded) run.stepsExpanded else false,
-                streamed = emptyList(),
-            ),
+    private fun failChatRun(run: ActiveRun, notice: ChatNotice): NekoUiState {
+        val restored = restoreChatInput(run)
+        return restored.copy(
+            messages = restored.messages.filterNot { it.id == run.userId },
+            activeRun = null,
+            chatNotice = notice,
         )
-
-    private fun advanceStream(run: ActiveRun): NekoUiState {
-        val blocks = run.reply
-        if (blocks.isEmpty()) return finishActiveRun(RunEnd.COMPLETED, run)
-        if (run.streamed.isEmpty()) {
-            return copy(
-                activeRun = run.copy(streamed = listOf(blocks.first().text.take(2))),
-            )
-        }
-        val index = run.streamed.lastIndex
-        val full = blocks[index].text
-        val current = run.streamed[index]
-        if (current.length < full.length) {
-            val next = current + full.substring(current.length, minOf(current.length + 2, full.length))
-            return copy(
-                activeRun = run.copy(
-                    streamed = run.streamed.dropLast(1) + next,
-                ),
-            )
-        }
-        if (index + 1 < blocks.size) {
-            return copy(
-                activeRun = run.copy(
-                    streamed = run.streamed + blocks[index + 1].text.take(2),
-                ),
-            )
-        }
-        return finishActiveRun(RunEnd.COMPLETED, run)
     }
 
-    private fun finishActiveRun(end: RunEnd, run: ActiveRun): NekoUiState {
-        val breakLabel = if (end == RunEnd.INTERRUPTED) "连接中断" else end.label
-        val steps = run.stepViews.map { step ->
-            if (step.state == StepState.BUSY) step.copy(outcome = breakLabel, state = StepState.BREAK) else step
-        }
-        val hasSteps = steps.isNotEmpty()
-        val title = when {
-            end == RunEnd.COMPLETED && run.count > 0 -> "查看 ${run.count} 项操作 · 示例"
-            end == RunEnd.COMPLETED -> "回复完成 · 示例"
-            else -> "$breakLabel · 示例"
-        }
-        val trace = if (hasSteps) AgentTrace(title = title, steps = steps, expanded = run.stepsExpanded) else null
-        val mutedStatus = if (!hasSteps && end != RunEnd.COMPLETED) title else null
-        val paragraphs = run.streamed.mapIndexed { index, text ->
-            ReplyBlock(text, run.reply.getOrNull(index)?.small ?: false)
-        }.filter { it.text.isNotEmpty() }
-        val message = ChatMessage(
-            id = run.id,
-            role = run.role,
-            paragraphs = paragraphs,
-            trace = trace,
-            mutedStatus = mutedStatus,
-            changedNote = if (run.changed && end != RunEnd.COMPLETED) {
-                "已保存的待办更改仍然有效。"
-            } else {
-                null
-            },
+    private fun restoreChatInput(run: ActiveRun): NekoUiState {
+        if (draft.isNotEmpty() || ref.isNotEmpty() || attachment != null) return this
+        return copy(
+            draft = run.inputText,
+            ref = run.inputRef,
+            attachment = NekoFileImport.attachmentForReference(run.inputRef, run.inputAttachment),
+            resumeText = run.inputResumeText,
         )
-        return copy(messages = messages + message, activeRun = null)
     }
 
-    private fun replyFor(text: String, subject: String): List<ReplyBlock> {
-        val attachmentValue = attachment
-        if (attachmentValue != null && ref == "文件 · ${attachmentValue.name}") {
-            return listOf(
-                ReplyBlock("这段文字的开头是："),
-                ReplyBlock(attachmentValue.text.take(96)),
-                ReplyBlock("本地预览，未发送给模型。", small = true),
-            )
+    private fun noticeFor(error: ChatError): ChatNotice = when (error) {
+        ChatError.NotConfigured -> ChatNotice(
+            ChatNoticeKind.NOT_CONFIGURED,
+            "尚未配置模型服务。请前往 日常 → 模型服务 配置后重试。",
+            ChatNoticeAction.OPEN_HUB,
+        )
+        is ChatError.ReconfigureRequired -> ChatNotice(
+            ChatNoticeKind.RECONFIGURE_REQUIRED,
+            "模型配置无法读取，请前往 日常 → 模型服务 重新配置。",
+            ChatNoticeAction.OPEN_HUB,
+        )
+        ChatError.CredentialUnavailable -> ChatNotice(
+            ChatNoticeKind.CREDENTIAL_UNAVAILABLE,
+            "模型凭据不可用于当前服务，请前往 日常 → 模型服务 重新配置。",
+            ChatNoticeAction.OPEN_HUB,
+        )
+        ChatError.AuthenticationFailed -> ChatNotice(
+            ChatNoticeKind.AUTHENTICATION_FAILED,
+            "模型服务认证失败，请前往 日常 → 模型服务 更换密钥。",
+            ChatNoticeAction.OPEN_HUB,
+        )
+        is ChatError.RateLimited -> {
+            val retry = error.retryAfterSeconds?.let { "请 $it 秒后重试。" } ?: "请稍后重试。"
+            ChatNotice(ChatNoticeKind.RATE_LIMITED, "请求过于频繁，$retry")
         }
-        return when {
-            subject == "散步的晚上" || Regex("散步|下雨").containsMatchIn(text) ->
-                listOf(ReplyBlock("周三那天你出门时，雨还没完全停。你还记得走到哪儿了吗？"))
-            Regex("小陈|文件|资料").containsMatchIn(text) -> LONG_ANSWER_BLOCKS
-            Regex("看展|周六").containsMatchIn(text) ->
-                listOf(ReplyBlock("你上回想周六下午去看摄影展。要不要翻一下当时聊的安排？"))
-            subject in NekoDemo.stories -> listOf(ReplyBlock(NekoDemo.details[NekoDemo.stories.indexOf(subject)]))
-            else -> listOf(ReplyBlock("这是一条本地示例回复。试试问我“上周答应小陈什么了？”"))
-        }
-    }
-
-    private fun toolsFor(text: String, subject: String, answer: List<ReplyBlock>): List<TraceStepSpec> {
-        val attachmentValue = attachment
-        if (attachmentValue != null && ref == "文件 · ${attachmentValue.name}") {
-            return listOf(TraceStepSpec("note", "读取本地文件", "查看开头的文字", "已读取文件开头"))
-        }
-        if (text == "明早九点" || text == "已经发了") {
-            return listOf(
-                TraceStepSpec("clock", "查询日历", "核对已有事项", "已核对「给小陈发资料」"),
-                TraceStepSpec(
-                    glyph = "note",
-                    name = "更新待办",
-                    action = if (text == "明早九点") "正在设置明早的提醒" else "正在标记完成",
-                    result = "",
-                    write = if (text == "明早九点") WriteOp.MORNING_REMINDER else WriteOp.MARK_DONE,
-                ),
-            )
-        }
-        if (Regex("散步|下雨").containsMatchIn(subject + text)) {
-            return listOf(
-                TraceStepSpec("note", "阅读来信", "翻到「散步的晚上」", "散步的晚上 · 昨天"),
-                TraceStepSpec("history", "检索过往聊天", "查找下雨那天的对话", "周三 · 过桥以后又下雨了"),
-            )
-        }
-        if (Regex("看展|周六").containsMatchIn(text + subject)) {
-            return listOf(TraceStepSpec("ticket", "检索历史话题", "查找看展的安排", "周末去看展 · 周六下午"))
-        }
-        if (answer == LONG_ANSWER_BLOCKS || Regex("小陈|资料|文件").containsMatchIn(text)) {
-            val pendingPlan = plans.any { it.title == "给小陈发资料" && !it.done }
-            return listOf(
-                TraceStepSpec("history", "搜索聊天记录", "查找你提过小陈的对话", "找到与资料有关的对话"),
-                TraceStepSpec("voice", "查看录音转写", "翻到周一下午的记录", "周一 14:36 · 先发表格"),
-                TraceStepSpec(
-                    "clock",
-                    "核对待办",
-                    "查看资料有没有发出",
-                    if (pendingPlan) "给小陈发资料 · 尚未勾选" else "没有同名未完成事项",
-                ),
-            )
-        }
-        if (subject in NekoDemo.stories) {
-            return listOf(TraceStepSpec("history", "检索历史话题", "正在找相关记录", subject))
-        }
-        return emptyList()
+        is ChatError.RedirectBlocked -> ChatNotice(
+            ChatNoticeKind.REDIRECT_BLOCKED,
+            "模型服务返回了重定向（${error.statusCode}），已停止发送。请检查服务地址。",
+            ChatNoticeAction.OPEN_HUB,
+        )
+        is ChatError.HttpError -> ChatNotice(
+            ChatNoticeKind.HTTP_ERROR,
+            "模型服务返回错误（${error.statusCode}），请稍后重试。",
+        )
+        ChatError.Timeout -> ChatNotice(ChatNoticeKind.TIMEOUT, "模型回复超时，请稍后重试。")
+        ChatError.Network -> ChatNotice(ChatNoticeKind.NETWORK, "网络连接失败，请检查网络后重试。")
+        ChatError.ProtocolError -> ChatNotice(ChatNoticeKind.PROTOCOL_ERROR, "模型回复格式异常，已停止。")
+        ChatError.ProviderError -> ChatNotice(ChatNoticeKind.PROVIDER_ERROR, "模型服务返回错误，请稍后重试。")
     }
 
     fun encodeToJson(): String {
@@ -777,6 +748,15 @@ data class NekoUiState(
         root.put("role", role.name)
         root.put("draft", NekoSaveLimits.cap(draft, NekoSaveLimits.MAX_DRAFT_CHARS))
         root.put("expanded", expanded)
+        root.put(
+            "chatNotice",
+            chatNotice?.let {
+                JSONObject()
+                    .put("kind", it.kind.name)
+                    .put("message", NekoSaveLimits.cap(it.message, 200))
+                    .put("action", it.action.name)
+            } ?: JSONObject.NULL,
+        )
         root.put("ref", NekoSaveLimits.cap(ref, NekoSaveLimits.MAX_QUOTE_CHARS))
         root.put("resumeText", NekoSaveLimits.cap(resumeText, NekoSaveLimits.MAX_QUOTE_CHARS))
         root.put("activeDay", activeDay)
@@ -794,7 +774,7 @@ data class NekoUiState(
         root.put("pressureDemoNonce", pressureDemoNonce)
         root.put(
             "attachment",
-            attachment?.let {
+            NekoFileImport.attachmentForReference(ref, attachment)?.let {
                 JSONObject()
                     .put("name", NekoFileImport.boundedFileName(it.name))
                     .put("text", NekoFileImport.boundedCitation(it.text))
@@ -877,13 +857,22 @@ data class NekoUiState(
             root.optJSONArray("memoryText")?.let { array ->
                 for (i in 0 until array.length()) memoryText += array.getString(i)
             }
-            val attachment = root.optJSONObject("attachment")?.let {
+            val ref = root.optString("ref", "")
+            val savedAttachment = root.optJSONObject("attachment")?.let {
                 Attachment(
                     NekoFileImport.boundedFileName(it.getString("name")),
                     NekoFileImport.boundedCitation(it.getString("text")),
                 )
             }
+            val attachment = NekoFileImport.attachmentForReference(ref, savedAttachment)
             val activeRun = root.optJSONObject("activeRun")?.let { runFromJson(it) }
+            val chatNotice = root.optJSONObject("chatNotice")?.let {
+                ChatNotice(
+                    kind = enumOrDefault(it.optString("kind"), ChatNoticeKind.NETWORK),
+                    message = NekoSaveLimits.cap(it.optString("message", ""), 200),
+                    action = enumOrDefault(it.optString("action"), ChatNoticeAction.DISMISS),
+                )
+            }
             return NekoUiState(
                 screenIndex = root.optInt("screen", NekoScreen.HOME_INDEX).coerceIn(0, NekoScreen.entries.lastIndex),
                 darkMode = root.optBoolean("dark", false),
@@ -892,8 +881,9 @@ data class NekoUiState(
                 draft = root.optString("draft", ""),
                 messages = messages,
                 activeRun = activeRun,
+                chatNotice = chatNotice,
                 expanded = root.optBoolean("expanded", false),
-                ref = root.optString("ref", ""),
+                ref = ref,
                 attachment = attachment,
                 resumeText = root.optString("resumeText", ""),
                 activeDay = root.optInt("activeDay", 4).coerceIn(0, 6),
@@ -912,7 +902,7 @@ data class NekoUiState(
                 nextId = root.optInt("nextId", 20),
                 heroFlightNonce = root.optInt("heroFlightNonce", 0),
                 pressureDemoNonce = root.optInt("pressureDemoNonce", 0),
-            )
+            ).recoverInterruptedChat()
         }
 
         private fun messageToJson(message: ChatMessage): JSONObject {
@@ -1013,6 +1003,18 @@ data class NekoUiState(
             obj.put("changed", run.changed)
             obj.put("userExpanded", run.userExpanded)
             obj.put("stepsExpanded", run.stepsExpanded)
+            obj.put("userId", run.userId)
+            obj.put("inputText", NekoSaveLimits.cap(run.inputText, NekoSaveLimits.MAX_DRAFT_CHARS))
+            obj.put("inputRef", NekoSaveLimits.cap(run.inputRef, NekoSaveLimits.MAX_QUOTE_CHARS))
+            obj.put("inputResumeText", NekoSaveLimits.cap(run.inputResumeText, NekoSaveLimits.MAX_QUOTE_CHARS))
+            obj.put(
+                "inputAttachment",
+                NekoFileImport.attachmentForReference(run.inputRef, run.inputAttachment)?.let {
+                    JSONObject()
+                        .put("name", NekoFileImport.boundedFileName(it.name))
+                        .put("text", NekoFileImport.boundedCitation(it.text))
+                } ?: JSONObject.NULL,
+            )
             obj.put("streamed", JSONArray().also { array ->
                 var remaining = NekoSaveLimits.MAX_ACTIVE_REPLY_CHARS
                 run.streamed.take(NekoSaveLimits.MAX_MESSAGE_PARAGRAPHS).forEach { value ->
@@ -1105,6 +1107,14 @@ data class NekoUiState(
             } else {
                 obj.optInt("nextStep", 0).coerceIn(0, steps.lastIndex)
             }
+            val inputRef = obj.optString("inputRef", "")
+            val savedInputAttachment = obj.optJSONObject("inputAttachment")?.let {
+                Attachment(
+                    NekoFileImport.boundedFileName(it.getString("name")),
+                    NekoFileImport.boundedCitation(it.getString("text")),
+                )
+            }
+            val inputAttachment = NekoFileImport.attachmentForReference(inputRef, savedInputAttachment)
             return ActiveRun(
                 id = obj.getInt("id"),
                 role = enumOrDefault(obj.optString("role"), CatPersona.WHITE),
@@ -1119,6 +1129,11 @@ data class NekoUiState(
                 stepViews = stepViews,
                 stepsExpanded = obj.optBoolean("stepsExpanded", false),
                 streamed = streamed,
+                userId = obj.optInt("userId", -1),
+                inputText = obj.optString("inputText", ""),
+                inputRef = inputRef,
+                inputResumeText = obj.optString("inputResumeText", ""),
+                inputAttachment = inputAttachment,
             )
         }
 
