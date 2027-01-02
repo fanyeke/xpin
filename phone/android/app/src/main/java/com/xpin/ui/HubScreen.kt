@@ -55,6 +55,7 @@ fun HubScreen(
 ) {
     val palette = LocalNekoPalette.current
     var dialogTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var showModelSettings by rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -137,6 +138,7 @@ fun HubScreen(
                     .clickable(role = Role.Button) {
                         when (icon) {
                             "history" -> onOpenHistory()
+                            "layers" -> showModelSettings = true
                             else -> dialogTitle = label
                         }
                     }
@@ -168,10 +170,13 @@ fun HubScreen(
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            text = "交互样稿 · 模拟数据，所有入口不会连接真实服务。",
+            text = "交互样稿 · 除模型服务仅保存本机加密设置外均为模拟数据，所有入口不连接真实服务。",
             fontSize = 11.sp,
             color = palette.dim,
         )
+    }
+    if (showModelSettings) {
+        ModelSettingsDialog(onDismiss = { showModelSettings = false })
     }
     if (dialogTitle != null) {
         NekoDialog(title = dialogTitle.orEmpty(), onDismiss = { dialogTitle = null }) {
