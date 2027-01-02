@@ -199,6 +199,9 @@ fun NekoEchoApp() {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     permissionGranted = hasMicrophonePermission(appContext)
+                    if (RecorderRuntime.isServiceActive()) {
+                        sendRecorderCommand(context, RecorderService.ACTION_CONFIG_CHANGED)
+                    }
                     RecorderRuntime.resync(appContext)
                     recorderStatus = RecorderRuntime.status()
                 }

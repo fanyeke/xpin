@@ -131,6 +131,35 @@ class RecordingUiStateTest {
   }
 
   @Test
+  fun `regranted permission ignores stale service flag and allows explicit manual resume`() {
+    val stale = RecorderStatus(
+      state = RecorderState.PAUSED,
+      pauseReason = InterruptionBefore.PAUSE,
+      permissionDenied = true,
+    )
+    val ui = RecordingUiState.from(stale, permissionGranted = true)
+    assertEquals(RecordingUiPhase.PAUSED, ui.phase)
+    assertFalse(ui.needsPermission)
+    assertTrue(ui.canResume)
+    assertFalse(ui.isCapturing)
+    assertEquals("已暂停", ui.label)
+  }
+
+  @Test
+  fun `unknown platform capture status keeps truthful capture notice while still recording`() {
+    val ui = RecordingUiState.from(
+      RecorderStatus(
+        state = RecorderState.RECORDING,
+        systemCapture = com.xpin.recording.SystemCaptureState.UNKNOWN,
+      ),
+      permissionGranted = true,
+    )
+    assertEquals(RecordingUiPhase.RECORDING, ui.phase)
+    assertTrue(ui.isCapturing)
+    assertTrue(ui.detail != null && ui.detail.contains("无法确认"))
+  }
+
+  @Test
   fun `elapsed formatting does not wrap at twenty four hours`() {
     assertEquals("25:00:00", formatElapsed(90_000))
   }

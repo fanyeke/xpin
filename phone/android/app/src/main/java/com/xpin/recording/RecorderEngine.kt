@@ -119,8 +119,8 @@ class RecorderEngine(
   }
 
   /**
-   * Explicit user resume: clears manual, recoverable capture, permission and system-limit blockers
-   * so one explicit retry may probe capture again. Call/playback blockers still keep it paused.
+   * Explicit user resume clears only user-controlled/recoverable blockers. An active system
+   * silence block is cleared by a credible platform release signal, never by this call.
    */
   @Synchronized
   fun resume(): Boolean {
@@ -128,13 +128,26 @@ class RecorderEngine(
     blockers.remove(InterruptionBefore.PAUSE)
     blockers.remove(InterruptionBefore.FOCUS_LOSS)
     blockers.remove(InterruptionBefore.PERMISSION)
-    blockers.remove(InterruptionBefore.SYSTEM_SILENCED)
-    blockers.remove(InterruptionBefore.UNKNOWN)
     if (blockers.isNotEmpty()) {
       pauseReason = primaryPauseReason()
       return false
     }
     return resumeLocked()
+  }
+
+  /**
+   * Permission came back after a loss. Drop only permission and leave a manual barrier so the user
+   * must explicitly resume; never auto-start the microphone from a regrant or ticker.
+   */
+  @Synchronized
+  fun onPermissionRestored(): Boolean {
+    val removed = blockers.remove(InterruptionBefore.PERMISSION)
+    if (!removed) return false
+    if (state == RecorderState.PAUSED) {
+      blockers += InterruptionBefore.PAUSE
+      pauseReason = primaryPauseReason()
+    }
+    return true
   }
 
   /** Capture recovery may only clear its own FOCUS_LOSS blocker, never a user or system one. */
@@ -234,12 +247,14 @@ class RecorderEngine(
     return resumeLocked()
   }
 
-  /** Applies a platform capture signal. Quiet PCM alone never calls this. */
+  /** Applies a credible platform capture signal. Quiet PCM alone never calls this. */
   @Synchronized
   fun applySystemCapture(signal: SystemCaptureState): Boolean {
     return when (signal) {
       SystemCaptureState.SILENCED -> addPauseBlocker(InterruptionBefore.SYSTEM_SILENCED)
-      SystemCaptureState.UNKNOWN -> addPauseBlocker(InterruptionBefore.UNKNOWN)
+      // Unknown/unsupported platform data is not a capture block and must not break supported
+      // capture or clear a real system-silence pause.
+      SystemCaptureState.UNKNOWN -> false
       SystemCaptureState.AVAILABLE -> {
         val removed = blockers.remove(InterruptionBefore.SYSTEM_SILENCED) or
           blockers.remove(InterruptionBefore.UNKNOWN)

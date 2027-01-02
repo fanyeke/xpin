@@ -32,32 +32,201 @@ class SystemCaptureBehaviorTest {
     sink,
   )
 
+  private fun signals(
+    ownSessionId: Int? = 7,
+    configs: List<OwnAudioRecordingConfig> = listOf(OwnAudioRecordingConfig(7, false)),
+    microphoneMute: Boolean? = false,
+    clientSilencedSupported: Boolean = true,
+  ) = SystemCaptureSignals(ownSessionId, configs, microphoneMute, clientSilencedSupported)
+
   @Test
-  fun `platform signals distinguish unavailable silenced muted and unknown states`() {
+  fun `platform signals distinguish own-session alive silenced muted and unknown states`() {
+    assertEquals(SystemCaptureState.AVAILABLE, SystemCaptureEvaluator.evaluate(signals()))
+    assertEquals(
+      SystemCaptureState.SILENCED,
+      SystemCaptureEvaluator.evaluate(signals(configs = listOf(OwnAudioRecordingConfig(7, true)))),
+    )
+    assertEquals(
+      SystemCaptureState.SILENCED,
+      SystemCaptureEvaluator.evaluate(signals(microphoneMute = true)),
+    )
+    assertEquals(
+      SystemCaptureState.UNKNOWN,
+      SystemCaptureEvaluator.evaluate(signals(microphoneMute = null)),
+    )
+    assertEquals(
+      SystemCaptureState.UNKNOWN,
+      SystemCaptureEvaluator.evaluate(signals(ownSessionId = null, microphoneMute = false)),
+    )
+    assertEquals(
+      SystemCaptureState.UNKNOWN,
+      SystemCaptureEvaluator.evaluate(signals(configs = emptyList())),
+    )
+  }
+
+  @Test
+  fun `silencing is evaluated only from our own current session in mixed configs`() {
+    val mixed = listOf(
+      OwnAudioRecordingConfig(1, true),
+      OwnAudioRecordingConfig(7, false),
+      OwnAudioRecordingConfig(9, true),
+    )
+    assertEquals(
+      "other apps silenced is not our client",
+      SystemCaptureState.AVAILABLE,
+      SystemCaptureEvaluator.evaluate(
+        signals(ownSessionId = 7, configs = mixed, microphoneMute = false),
+      ),
+    )
+    assertEquals(
+      SystemCaptureState.SILENCED,
+      SystemCaptureEvaluator.evaluate(
+        signals(
+          ownSessionId = 7,
+          configs = listOf(OwnAudioRecordingConfig(1, false), OwnAudioRecordingConfig(7, true)),
+          microphoneMute = false,
+        ),
+      ),
+    )
+    assertEquals(
+      "missing own config after stop is unknown, never available",
+      SystemCaptureState.UNKNOWN,
+      SystemCaptureEvaluator.evaluate(
+        signals(
+          ownSessionId = 7,
+          configs = listOf(OwnAudioRecordingConfig(1, false)),
+          microphoneMute = false,
+        ),
+      ),
+    )
+    assertEquals(
+      "no own session is unknown even when another app is active",
+      SystemCaptureState.UNKNOWN,
+      SystemCaptureEvaluator.evaluate(
+        signals(ownSessionId = null, configs = mixed, microphoneMute = false),
+      ),
+    )
+  }
+
+  @Test
+  fun `pre29 fallback does not read clientSilenced and keeps supported capture recoverable`() {
+    // API 24-28 has no isClientSilenced; the mapped value is null and must not be interpreted.
     assertEquals(
       SystemCaptureState.AVAILABLE,
-      SystemCaptureEvaluator.evaluate(SystemCaptureSignals(true, false, false)),
+      SystemCaptureEvaluator.evaluate(
+        signals(
+          configs = listOf(OwnAudioRecordingConfig(7, null)),
+          microphoneMute = false,
+          clientSilencedSupported = false,
+        ),
+      ),
     )
     assertEquals(
       SystemCaptureState.SILENCED,
-      SystemCaptureEvaluator.evaluate(SystemCaptureSignals(true, true, false)),
+      SystemCaptureEvaluator.evaluate(
+        signals(
+          configs = listOf(OwnAudioRecordingConfig(7, null)),
+          microphoneMute = true,
+          clientSilencedSupported = false,
+        ),
+      ),
     )
     assertEquals(
-      SystemCaptureState.SILENCED,
-      SystemCaptureEvaluator.evaluate(SystemCaptureSignals(true, false, true)),
-    )
-    assertEquals(
+      "missing own config stays unknown on pre29 too",
       SystemCaptureState.UNKNOWN,
-      SystemCaptureEvaluator.evaluate(SystemCaptureSignals(false, false, false)),
+      SystemCaptureEvaluator.evaluate(
+        signals(
+          configs = listOf(OwnAudioRecordingConfig(1, null)),
+          microphoneMute = false,
+          clientSilencedSupported = false,
+        ),
+      ),
     )
     assertEquals(
-      SystemCaptureState.UNKNOWN,
-      SystemCaptureEvaluator.evaluate(SystemCaptureSignals(true, null, false)),
+      "unsupported API ignores any accidental clientSilenced value",
+      SystemCaptureState.AVAILABLE,
+      SystemCaptureEvaluator.evaluate(
+        signals(
+          configs = listOf(OwnAudioRecordingConfig(7, true)),
+          microphoneMute = false,
+          clientSilencedSupported = false,
+        ),
+      ),
     )
-    assertEquals(
-      SystemCaptureState.UNKNOWN,
-      SystemCaptureEvaluator.evaluate(SystemCaptureSignals(null, null, null)),
-    )
+  }
+
+  @Test
+  fun `permission regrant only clears permission and requires explicit resume without loops`() {
+    val clock = TestClock(t0)
+    val sink = SignalSink()
+    val engine = engine(clock, sink)
+    engine.start()
+
+    assertTrue(engine.onPermissionLost())
+    assertEquals(RecorderState.PAUSED, engine.state)
+    assertEquals(InterruptionBefore.PERMISSION, engine.pauseReason)
+    assertFalse("repeated ticker checks do not stack permission blockers", engine.onPermissionLost())
+
+    assertTrue(engine.onPermissionRestored())
+    assertEquals(RecorderState.PAUSED, engine.state)
+    assertEquals(InterruptionBefore.PAUSE, engine.pauseReason)
+    assertTrue(engine.hasBlocker(InterruptionBefore.PAUSE))
+    assertFalse("regrant never auto-starts capture", engine.resumeIfUnblocked())
+    assertFalse("repeated regrant handling is idempotent", engine.onPermissionRestored())
+    assertFalse("platform available does not bypass the manual barrier", engine.applySystemCapture(SystemCaptureState.AVAILABLE))
+    assertEquals(RecorderState.PAUSED, engine.state)
+
+    assertTrue(engine.resume())
+    assertEquals(RecorderState.RECORDING, engine.state)
+  }
+
+  @Test
+  fun `multiple blockers require both system release and call release`() {
+    val clock = TestClock(t0)
+    val sink = SignalSink()
+    val engine = engine(clock, sink)
+    engine.start()
+    assertTrue(engine.applySystemCapture(SystemCaptureState.SILENCED))
+    assertFalse(engine.onFocusLost())
+    assertTrue(engine.hasBlocker(InterruptionBefore.CALL))
+
+    assertFalse(engine.resume())
+    assertTrue(engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED))
+    assertTrue(engine.hasBlocker(InterruptionBefore.CALL))
+
+    assertTrue(engine.applySystemCapture(SystemCaptureState.AVAILABLE))
+    assertFalse("call blocker still holds capture", engine.resumeIfUnblocked())
+    assertEquals(RecorderState.PAUSED, engine.state)
+
+    assertTrue(engine.onFocusGained())
+    assertEquals(RecorderState.RECORDING, engine.state)
+  }
+
+  @Test
+  fun `manual pause and stop win over a system blocker and stay inactive`() {
+    val clock = TestClock(t0)
+    val sink = SignalSink()
+    val engine = engine(clock, sink)
+    engine.start()
+    assertTrue(engine.applySystemCapture(SystemCaptureState.SILENCED))
+    assertTrue(engine.pause(InterruptionBefore.PAUSE))
+
+    assertTrue(engine.applySystemCapture(SystemCaptureState.AVAILABLE))
+    assertEquals(RecorderState.PAUSED, engine.state)
+    assertTrue(engine.hasBlocker(InterruptionBefore.PAUSE))
+    assertFalse(engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED))
+    assertFalse(engine.resumeIfUnblocked())
+    assertTrue(engine.resume())
+    assertEquals(RecorderState.RECORDING, engine.state)
+
+    assertTrue(engine.applySystemCapture(SystemCaptureState.SILENCED))
+    assertTrue(engine.pause(InterruptionBefore.PAUSE))
+    assertTrue(engine.stop())
+    assertEquals(RecorderState.STOPPED, engine.state)
+    assertTrue(engine.activeBlockers.isEmpty())
+    assertFalse(engine.applySystemCapture(SystemCaptureState.AVAILABLE))
+    assertFalse(engine.resume())
+    assertEquals(RecorderState.STOPPED, engine.state)
   }
 
   @Test
@@ -103,25 +272,51 @@ class SystemCaptureBehaviorTest {
   }
 
   @Test
-  fun `unknown platform state pauses honestly and never claims recording`() {
+  fun `unknown platform state never blocks supported capture and does not clear a real block`() {
     val clock = TestClock(t0)
     val sink = SignalSink()
     val engine = engine(clock, sink)
     engine.start()
 
-    assertTrue(engine.applySystemCapture(SystemCaptureState.UNKNOWN))
+    // Missing/unsupported platform signals must not pause an otherwise working capture.
+    assertFalse(engine.applySystemCapture(SystemCaptureState.UNKNOWN))
+    assertEquals(RecorderState.RECORDING, engine.state)
+    assertTrue(sink.gaps.isEmpty())
+
+    // Once a credible SILENCED signal paused capture, UNKNOWN neither clears nor stacks a block.
+    assertTrue(engine.applySystemCapture(SystemCaptureState.SILENCED))
     assertEquals(RecorderState.PAUSED, engine.state)
-    assertEquals(InterruptionBefore.UNKNOWN, engine.pauseReason)
-    val status = RecorderStatus(engine.state, engine.pauseReason)
-    assertEquals("状态未知", RecorderNotice.stateLabel(status))
-    assertFalse(status.state == RecorderState.RECORDING)
+    assertEquals(InterruptionBefore.SYSTEM_SILENCED, engine.pauseReason)
+    assertFalse(engine.applySystemCapture(SystemCaptureState.UNKNOWN))
+    assertEquals(RecorderState.PAUSED, engine.state)
+    assertTrue(engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED))
 
     clock.advance(500)
     assertTrue(engine.applySystemCapture(SystemCaptureState.AVAILABLE))
     assertTrue(engine.resumeIfUnblocked())
     assertEquals(RecorderState.RECORDING, engine.state)
     engine.stop()
-    assertEquals(GapReason.UNKNOWN, sink.gaps.single().reason)
+    assertEquals(GapReason.SYSTEM_SILENCED, sink.gaps.single().reason)
+  }
+
+  @Test
+  fun `explicit resume cannot clear an active system blocker`() {
+    val clock = TestClock(t0)
+    val sink = SignalSink()
+    val engine = engine(clock, sink)
+    engine.start()
+    assertTrue(engine.applySystemCapture(SystemCaptureState.SILENCED))
+    assertEquals(RecorderState.PAUSED, engine.state)
+
+    assertFalse(engine.resume())
+    assertEquals(RecorderState.PAUSED, engine.state)
+    assertEquals(InterruptionBefore.SYSTEM_SILENCED, engine.pauseReason)
+    assertTrue(engine.hasBlocker(InterruptionBefore.SYSTEM_SILENCED))
+
+    // Only a credible platform release clears it, and then recording can resume.
+    assertTrue(engine.applySystemCapture(SystemCaptureState.AVAILABLE))
+    assertTrue(engine.resumeIfUnblocked())
+    assertEquals(RecorderState.RECORDING, engine.state)
   }
 
   @Test

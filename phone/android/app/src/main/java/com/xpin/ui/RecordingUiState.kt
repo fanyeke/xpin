@@ -49,9 +49,9 @@ data class RecordingUiState(
 
     companion object {
         fun from(status: RecorderStatus, permissionGranted: Boolean): RecordingUiState {
-            val permissionMissing = !permissionGranted ||
-                status.permissionDenied ||
-                status.pauseReason == InterruptionBefore.PERMISSION
+            // The live permission check is authoritative after a regrant; a stale service flag
+            // must not hide the explicit manual resume path.
+            val permissionMissing = !permissionGranted
             val active = status.state == RecorderState.RECORDING || status.state == RecorderState.PAUSED
             val seconds = (status.sessionElapsedMs / 1000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
             val gapText = lastGapText(status.recentGaps)
@@ -119,7 +119,11 @@ data class RecordingUiState(
                     phase = RecordingUiPhase.RECORDING,
                     label = "录音中",
                     liveLabel = "录音中",
-                    detail = null,
+                    detail = if (status.systemCapture == com.xpin.recording.SystemCaptureState.UNKNOWN) {
+                        "系统暂时无法确认麦克风限制，采集仍在继续，可按需暂停或停止。"
+                    } else {
+                        null
+                    },
                     timerSeconds = seconds,
                     isCapturing = true,
                     permissionGranted = true,
