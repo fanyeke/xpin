@@ -27,6 +27,7 @@ enum class ServiceStart {
  */
 object ServiceStarts {
   const val EXTRA_MODE = "mode"
+  const val EXTRA_LOCAL_ONLY = "local_only"
   const val MODE_MAINTENANCE = "maintenance"
 
   const val ACTION_START = "com.xpin.recording.action.START"

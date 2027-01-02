@@ -1,8 +1,14 @@
 package com.xpin.ui
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,6 +65,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.xpin.recording.RecorderRuntime
+import com.xpin.recording.RecorderService
+import com.xpin.recording.RecorderState
+import com.xpin.recording.RecorderStatus
+import com.xpin.recording.ServiceStarts
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +83,20 @@ private val NekoStateSaver = Saver<NekoUiState, String>(
     save = { it.encodeToJson() },
     restore = { saved -> runCatching { NekoUiState.decodeFromJson(saved) }.getOrNull() },
 )
+
+private fun hasMicrophonePermission(context: Context): Boolean =
+    context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+private fun sendRecorderCommand(context: Context, action: String, foreground: Boolean = false) {
+    val intent = Intent(context, RecorderService::class.java)
+        .setAction(action)
+        .putExtra(ServiceStarts.EXTRA_LOCAL_ONLY, true)
+    if (foreground && Build.VERSION.SDK_INT >= 26) {
+        context.startForegroundService(intent)
+    } else {
+        context.startService(intent)
+    }
+}
 
 private data class PickedFileResult(
     val name: String? = null,
@@ -140,6 +168,98 @@ fun NekoEchoApp() {
                 delay(1700)
                 toastText = null
             }
+        }
+
+        var recorderStatus by remember { mutableStateOf(RecorderStatus()) }
+        var permissionGranted by remember { mutableStateOf(hasMicrophonePermission(context)) }
+        var pendingStartAfterPermission by remember { mutableStateOf(false) }
+        val micPermissionLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            permissionGranted = granted
+            if (granted && pendingStartAfterPermission) {
+                pendingStartAfterPermission = false
+                if (RecorderRuntime.isServiceActive() && recorderStatus.state == RecorderState.PAUSED) {
+                    sendRecorderCommand(context, RecorderService.ACTION_RESUME)
+                } else {
+                    sendRecorderCommand(context, RecorderService.ACTION_START, foreground = true)
+                }
+            } else {
+                pendingStartAfterPermission = false
+                if (!granted) showToast("未授权麦克风，无法开始录音")
+            }
+        }
+        DisposableEffect(context) {
+            val appContext = context.applicationContext
+            RecorderRuntime.init(appContext)
+            val listener: (RecorderStatus) -> Unit = { recorderStatus = it }
+            RecorderRuntime.addListener(listener)
+            recorderStatus = RecorderRuntime.status()
+            val activity = context as? ComponentActivity
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    permissionGranted = hasMicrophonePermission(appContext)
+                    RecorderRuntime.resync(appContext)
+                    recorderStatus = RecorderRuntime.status()
+                }
+            }
+            activity?.lifecycle?.addObserver(observer)
+            onDispose {
+                RecorderRuntime.removeListener(listener)
+                activity?.lifecycle?.removeObserver(observer)
+            }
+        }
+        val recordingUi = RecordingUiState.from(recorderStatus, permissionGranted)
+        val requestMicPermission: () -> Unit = {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        val startRecording: () -> Unit = {
+            if (hasMicrophonePermission(context)) {
+                permissionGranted = true
+                sendRecorderCommand(context, RecorderService.ACTION_START, foreground = true)
+            } else {
+                permissionGranted = false
+                pendingStartAfterPermission = true
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        val pauseRecording: () -> Unit = {
+            if (RecorderRuntime.isServiceActive() ||
+                recorderStatus.state == RecorderState.RECORDING ||
+                recorderStatus.state == RecorderState.PAUSED
+            ) {
+                sendRecorderCommand(context, RecorderService.ACTION_PAUSE)
+            }
+        }
+        val resumeRecording: () -> Unit = {
+            if (!hasMicrophonePermission(context)) {
+                permissionGranted = false
+                pendingStartAfterPermission = true
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                permissionGranted = true
+                if (RecorderRuntime.isServiceActive()) {
+                    sendRecorderCommand(context, RecorderService.ACTION_RESUME)
+                } else {
+                    sendRecorderCommand(context, RecorderService.ACTION_START, foreground = true)
+                }
+            }
+        }
+        val stopRecording: () -> Unit = {
+            if (RecorderRuntime.isServiceActive() ||
+                recorderStatus.state == RecorderState.RECORDING ||
+                recorderStatus.state == RecorderState.PAUSED ||
+                recorderStatus.state == RecorderState.STOPPED
+            ) {
+                sendRecorderCommand(context, RecorderService.ACTION_STOP)
+            }
+        }
+        val openAppSettings: () -> Unit = {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
         }
 
         var audioKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -279,16 +399,6 @@ fun NekoEchoApp() {
             state = state.handleBack()
         }
 
-        // Simulated recording timer, only while the demo state is "recording".
-        LaunchedEffect(state.recording) {
-            if (state.recording == RecordingState.RECORDING) {
-                while (true) {
-                    delay(1000)
-                    state = state.tickRecorderSecond()
-                }
-            }
-        }
-
         // Simulated agent run: 920ms think, 1180ms per trace step, 55ms per streaming chunk.
         val run = state.activeRun
         val streamedLength = run?.streamed?.sumOf { it.length } ?: 0
@@ -364,6 +474,7 @@ fun NekoEchoApp() {
                             )
                             NekoScreen.HOME -> HomeScreen(
                                 state = state,
+                                recording = recordingUi,
                                 onToggleDark = { state = state.toggleDarkMode() },
                                 onGoRecorder = { state = state.goPage(NekoScreen.RECORDER.ordinal) },
                                 onOpenHistory = { state = state.openHistory() },
@@ -385,17 +496,13 @@ fun NekoEchoApp() {
                                 onAddPlan = { title, time -> state = state.addPlan(title, time) },
                             )
                             NekoScreen.RECORDER -> RecorderScreen(
-                                state = state,
-                                onToggleRecording = {
-                                    val next = state.toggleRecordingPause()
-                                    if (next == state && (state.warning == WarningKind.MIC || state.warning == WarningKind.SPACE)) {
-                                        showToast("请先解除当前限制")
-                                    } else {
-                                        state = next
-                                    }
-                                },
-                                onStopRecording = { state = state.stopRecording() },
-                                onResolveWarning = handleResolveWarning,
+                                recording = recordingUi,
+                                onStartRecording = startRecording,
+                                onPauseRecording = pauseRecording,
+                                onResumeRecording = resumeRecording,
+                                onStopRecording = stopRecording,
+                                onRequestPermission = requestMicPermission,
+                                onOpenSettings = openAppSettings,
                                 onOpenInbox = { state = state.openInbox() },
                                 onOpenLetter = { state = state.openLetter() },
                                 onImportFile = openFileDialog,

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun HomeScreen(
     state: NekoUiState,
+    recording: RecordingUiState,
     onToggleDark: () -> Unit,
     onGoRecorder: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -97,7 +98,7 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.weight(1f))
                 LiveRecordingPill(
-                    recording = state.recording,
+                    recording = recording,
                     onClick = onGoRecorder,
                 )
                 IconAction("moon", "切换明暗", onToggleDark)
@@ -237,11 +238,11 @@ fun HomeScreen(
 
 @Composable
 private fun LiveRecordingPill(
-    recording: RecordingState,
+    recording: RecordingUiState,
     onClick: () -> Unit,
 ) {
     val palette = LocalNekoPalette.current
-    val twinkle = if (recording == RecordingState.RECORDING) {
+    val twinkle = if (recording.isCapturing) {
         val transition = rememberInfiniteTransition(label = "live-dot")
         val alpha by transition.animateFloat(
             initialValue = 0.35f,
@@ -253,9 +254,12 @@ private fun LiveRecordingPill(
     } else {
         1f
     }
-    val dotColor = when (recording) {
-        RecordingState.RECORDING -> Color(0xFFB44230)
-        RecordingState.BUSY -> Color(0xFFBC7721)
+    val dotColor = when (recording.phase) {
+        RecordingUiPhase.RECORDING -> Color(0xFFB44230)
+        RecordingUiPhase.SYSTEM_RESTRICTED,
+        RecordingUiPhase.UNKNOWN,
+        RecordingUiPhase.RECOVERY_FAILED,
+        RecordingUiPhase.PERMISSION_DENIED -> Color(0xFFBC7721)
         else -> Color(0xFF90897C)
     }
     Row(
@@ -264,7 +268,7 @@ private fun LiveRecordingPill(
             .clip(RoundedCornerShape(20.dp))
             .background(Color(0xFFBC6233).copy(alpha = 0.075f))
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "模拟录音状态：${recording.liveLabel}，进入录音与信箱" }
+            .semantics { contentDescription = "录音状态：${recording.liveLabel}，进入录音与信箱" }
             .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),

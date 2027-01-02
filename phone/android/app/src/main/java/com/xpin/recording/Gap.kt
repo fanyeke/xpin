@@ -6,7 +6,10 @@ enum class GapReason(val wire: String) {
   CALL("call"),
   FOCUS_LOSS("focus-loss"),
   APP_KILLED("app-killed"),
-  SILENT("silent");
+  SILENT("silent"),
+  SYSTEM_SILENCED("system-silenced"),
+  UNKNOWN("unknown"),
+  PERMISSION("permission");
 
   companion object {
     fun fromWire(value: String): GapReason? = entries.firstOrNull { it.wire == value }

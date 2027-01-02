@@ -16,6 +16,9 @@ object StatusSnapshot {
     unauthorized: Boolean,
     nowMs: Long,
     signal: RecordingSignal? = null,
+    recoveryFailed: Boolean = false,
+    permissionDenied: Boolean = false,
+    systemCapture: SystemCaptureState = SystemCaptureState.AVAILABLE,
   ): RecorderStatus {
     engine?.drainRecordedIntervals(nowMs)?.forEach { interval ->
       stats.addRecordedInterval(interval.fromMs, interval.toMs)
@@ -33,6 +36,10 @@ object StatusSnapshot {
       savedAtMs = signal?.savedAtMs,
       saveError = signal?.saveError,
       yesterdayPendingUploads = queue.pendingCountOnDay(TimeFormats.previousDayKey(nowMs)),
+      sessionElapsedMs = engine?.sessionElapsedMs(nowMs) ?: 0L,
+      recoveryFailed = recoveryFailed,
+      permissionDenied = permissionDenied,
+      systemCapture = systemCapture,
     )
   }
 }

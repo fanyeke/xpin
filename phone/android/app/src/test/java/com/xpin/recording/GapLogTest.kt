@@ -15,7 +15,16 @@ class GapRecordTest {
   @Test
   fun `every documented reason has a stable wire value`() {
     assertEquals(
-      listOf("pause", "call", "focus-loss", "app-killed", "silent"),
+      listOf(
+        "pause",
+        "call",
+        "focus-loss",
+        "app-killed",
+        "silent",
+        "system-silenced",
+        "unknown",
+        "permission",
+      ),
       GapReason.entries.map { it.wire },
     )
     GapReason.entries.forEach { assertEquals(it, GapReason.fromWire(it.wire)) }

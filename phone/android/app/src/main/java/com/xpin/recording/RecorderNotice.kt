@@ -16,17 +16,30 @@ object RecorderNotice {
     RecorderState.PAUSED -> when (status.pauseReason) {
       InterruptionBefore.CALL -> "来电暂停"
       InterruptionBefore.PLAYBACK -> "回听暂停"
-      else -> "已暂停"
+      InterruptionBefore.SYSTEM_SILENCED -> "系统限制采集"
+      InterruptionBefore.UNKNOWN -> "状态未知"
+      InterruptionBefore.PERMISSION -> "未授权麦克风"
+      InterruptionBefore.FOCUS_LOSS ->
+        if (status.recoveryFailed) "恢复失败，可重试" else "录音中断，等待恢复"
+      InterruptionBefore.PAUSE -> "已暂停"
+      InterruptionBefore.NONE, null -> "已暂停"
     }
     RecorderState.STOPPED -> "已停止"
     RecorderState.IDLE -> "未录音"
   }
 
   /** [drainingUploads] is the queue size while a stop is still flushing, null when it is not. */
-  fun content(status: RecorderStatus, drainingUploads: Int?): String {
+  fun content(
+    status: RecorderStatus,
+    drainingUploads: Int?,
+    localOnly: Boolean = false,
+  ): String {
     val label = stateLabel(status)
     if (drainingUploads != null && drainingUploads > 0) {
       return "$label · 正在上传最后 $drainingUploads 段"
+    }
+    if (localOnly) {
+      return "$label · 已录 ${TimeFormats.formatDuration(status.todayRecordedMs)} · 本机保存"
     }
     return "$label · 已录 ${TimeFormats.formatDuration(status.todayRecordedMs)} · 待上传 ${status.pendingUploads} 段"
   }

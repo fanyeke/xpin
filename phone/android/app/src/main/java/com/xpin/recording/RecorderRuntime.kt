@@ -16,9 +16,31 @@ object RecorderRuntime {
   @Volatile
   private var current: RecorderStatus? = null
 
+  @Volatile
+  private var serviceActive: Boolean = false
+
   @Synchronized
   fun init(context: Context) {
     if (current != null) return
+    val app = context.applicationContext
+    val store = SegmentStore(File(app.filesDir, SEGMENTS_DIR))
+    val kv = SharedPrefsKeyValueStore(app)
+    val stats = RecorderStats(kv)
+    val settings = RecorderSettings(kv, cipher = KeystoreCipher())
+    val gapLog = GapLog(kv)
+    current = coldStatus(app, store, stats, settings, gapLog)
+  }
+
+  fun markServiceActive(active: Boolean) {
+    serviceActive = active
+  }
+
+  fun isServiceActive(): Boolean = serviceActive
+
+  /** Reopen/resync: rebuild from disk only when no live service owns the current snapshot. */
+  @Synchronized
+  fun resync(context: Context) {
+    if (serviceActive) return
     val app = context.applicationContext
     val store = SegmentStore(File(app.filesDir, SEGMENTS_DIR))
     val kv = SharedPrefsKeyValueStore(app)
