@@ -82,7 +82,7 @@ fun ModelSettingsDialog(onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "保存只写入本机加密存储，不测试连接；模型请求会发送到你填写的服务地址，不会静默改用其他服务。",
+                text = "保存只写入本机加密存储，不调用模型；发送聊天时，内容会发送到你填写的服务地址，不会静默改用其他服务。",
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
                 color = palette.dim,
@@ -238,7 +238,7 @@ private fun ModelSettingsForm(
     )
     Spacer(Modifier.height(4.dp))
     Text(
-        text = "模型回复及所需上下文会发送到上方服务地址；使用云端 ASR 前会另行说明会上传音频。",
+        text = "发送聊天时，相关聊天、记忆与转写会按需发送到上方服务地址；云端 ASR 是否上传音频会另行说明。",
         fontSize = 12.sp,
         lineHeight = 17.sp,
         color = palette.dim,

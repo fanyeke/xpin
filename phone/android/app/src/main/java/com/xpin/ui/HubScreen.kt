@@ -170,7 +170,7 @@ fun HubScreen(
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            text = "交互样稿 · 除模型服务仅保存本机加密设置外均为模拟数据，所有入口不连接真实服务。",
+            text = "交互样稿 · 模型设置仅保存本机且不调用模型；发送聊天会把内容发往所配置的服务；录音需手动开始。",
             fontSize = 11.sp,
             color = palette.dim,
         )
@@ -181,7 +181,7 @@ fun HubScreen(
     if (dialogTitle != null) {
         NekoDialog(title = dialogTitle.orEmpty(), onDismiss = { dialogTitle = null }) {
             Text(
-                text = "当前仅预览页面，未连接真实服务。",
+                text = "该页面仍为交互样稿，未接入真实服务。",
                 fontSize = 14.sp,
                 lineHeight = 22.sp,
                 color = palette.dim,
