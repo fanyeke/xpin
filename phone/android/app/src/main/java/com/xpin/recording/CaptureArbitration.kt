@@ -26,29 +26,47 @@ data class SystemCaptureSignals(
   val clientSilencedSupported: Boolean,
 )
 
+data class SystemCaptureEvaluation(
+  val state: SystemCaptureState,
+  val ownSessionId: Int?,
+  val ownSessionMatched: Boolean,
+  val otherSessionIds: Set<Int>,
+  val microphoneMuted: Boolean?,
+  val clientSilencedSupported: Boolean,
+)
+
 object SystemCaptureEvaluator {
-  fun evaluate(signals: SystemCaptureSignals): SystemCaptureState {
-    val ownId = signals.ownSessionId ?: return SystemCaptureState.UNKNOWN
-    val own = signals.activeConfigurations.firstOrNull { it.clientAudioSessionId == ownId }
-      ?: return SystemCaptureState.UNKNOWN
-    if (signals.microphoneMute == true) return SystemCaptureState.SILENCED
-    if (!signals.clientSilencedSupported) {
-      // API 24-28 cannot report client silencing. Our own config exists and the mic is not muted;
-      // keep supported capture available rather than trapping it in UNKNOWN.
-      return if (signals.microphoneMute == false) {
-        SystemCaptureState.AVAILABLE
-      } else {
-        SystemCaptureState.UNKNOWN
-      }
+  fun evaluate(signals: SystemCaptureSignals): SystemCaptureState =
+    evaluateDetailed(signals).state
+
+  fun evaluateDetailed(signals: SystemCaptureSignals): SystemCaptureEvaluation {
+    val ownId = signals.ownSessionId
+    val own = ownId?.let { id ->
+      signals.activeConfigurations.firstOrNull { it.clientAudioSessionId == id }
     }
-    return when (own.clientSilenced) {
-      true -> SystemCaptureState.SILENCED
-      false -> if (signals.microphoneMute == false) {
-        SystemCaptureState.AVAILABLE
-      } else {
-        SystemCaptureState.UNKNOWN
-      }
-      null -> SystemCaptureState.UNKNOWN
+    val otherIds = signals.activeConfigurations
+      .map { it.clientAudioSessionId }
+      .filter { it != ownId }
+      .toSet()
+    val muted = signals.microphoneMute
+    val state = when {
+      // Never interpret another app's config or our stopped session as ours.
+      own == null -> SystemCaptureState.UNKNOWN
+      muted == true -> SystemCaptureState.SILENCED
+      // API 24-28 cannot report client silencing: HLD requires UNKNOWN, not guessed AVAILABLE.
+      // The engine keeps manual capture running on UNKNOWN, so this does not break recording.
+      !signals.clientSilencedSupported -> SystemCaptureState.UNKNOWN
+      own.clientSilenced == true -> SystemCaptureState.SILENCED
+      own.clientSilenced == false && muted == false -> SystemCaptureState.AVAILABLE
+      else -> SystemCaptureState.UNKNOWN
     }
+    return SystemCaptureEvaluation(
+      state = state,
+      ownSessionId = ownId,
+      ownSessionMatched = own != null,
+      otherSessionIds = otherIds,
+      microphoneMuted = muted,
+      clientSilencedSupported = signals.clientSilencedSupported,
+    )
   }
 }

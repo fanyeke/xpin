@@ -255,13 +255,17 @@ class RecorderEngine(
       // Unknown/unsupported platform data is not a capture block and must not break supported
       // capture or clear a real system-silence pause.
       SystemCaptureState.UNKNOWN -> false
-      SystemCaptureState.AVAILABLE -> {
-        val removed = blockers.remove(InterruptionBefore.SYSTEM_SILENCED) or
-          blockers.remove(InterruptionBefore.UNKNOWN)
-        if (removed && state == RecorderState.PAUSED) pauseReason = primaryPauseReason()
-        removed
-      }
+      SystemCaptureState.AVAILABLE -> confirmSystemRelease()
     }
+  }
+
+  /** Clears only a system-silence block after a credible platform release or safe user probe. */
+  @Synchronized
+  fun confirmSystemRelease(): Boolean {
+    val removed = blockers.remove(InterruptionBefore.SYSTEM_SILENCED) or
+      blockers.remove(InterruptionBefore.UNKNOWN)
+    if (removed && state == RecorderState.PAUSED) pauseReason = primaryPauseReason()
+    return removed
   }
 
   private fun addPauseBlocker(reason: InterruptionBefore): Boolean {

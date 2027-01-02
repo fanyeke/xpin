@@ -109,10 +109,10 @@ class SystemCaptureBehaviorTest {
   }
 
   @Test
-  fun `pre29 fallback does not read clientSilenced and keeps supported capture recoverable`() {
-    // API 24-28 has no isClientSilenced; the mapped value is null and must not be interpreted.
+  fun `pre29 unsupported silencing reports unknown without breaking manual recording`() {
+    // API 24-28 has no isClientSilenced; HLD requires UNKNOWN, not a guessed AVAILABLE.
     assertEquals(
-      SystemCaptureState.AVAILABLE,
+      SystemCaptureState.UNKNOWN,
       SystemCaptureEvaluator.evaluate(
         signals(
           configs = listOf(OwnAudioRecordingConfig(7, null)),
@@ -144,7 +144,7 @@ class SystemCaptureBehaviorTest {
     )
     assertEquals(
       "unsupported API ignores any accidental clientSilenced value",
-      SystemCaptureState.AVAILABLE,
+      SystemCaptureState.UNKNOWN,
       SystemCaptureEvaluator.evaluate(
         signals(
           configs = listOf(OwnAudioRecordingConfig(7, true)),
@@ -153,6 +153,23 @@ class SystemCaptureBehaviorTest {
         ),
       ),
     )
+
+    val clock = TestClock(t0)
+    val sink = SignalSink()
+    val engine = engine(clock, sink)
+    engine.start()
+    val eval = SystemCaptureEvaluator.evaluateDetailed(
+      signals(
+        configs = listOf(OwnAudioRecordingConfig(7, null)),
+        microphoneMute = false,
+        clientSilencedSupported = false,
+      ),
+    )
+    assertEquals(SystemCaptureState.UNKNOWN, eval.state)
+    assertFalse("UNKNOWN is advisory and must not pause manual recording", engine.applySystemCapture(eval.state))
+    engine.onAudioFrame(ByteArray(3_200), 3_200)
+    assertEquals(RecorderState.RECORDING, engine.state)
+    assertEquals(3_200L, sink.audioBytes)
   }
 
   @Test

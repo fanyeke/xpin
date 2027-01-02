@@ -43,7 +43,6 @@ class RecorderService : Service() {
     const val NOTIFICATION_ID = 3301
     private const val CAPTURE_CHUNK_BYTES = 3_200 // 100 ms of PCM16 mono 16 kHz
     private const val HEARTBEAT_MS = 5_000L
-    private const val SYSTEM_PROBE_DELAY_MS = 300L
     private const val RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
     private const val UPLOAD_DRAIN_MS = 2_000L
 
@@ -84,7 +83,7 @@ class RecorderService : Service() {
   private var permissionDenied = false
   private var systemCaptureState = SystemCaptureState.AVAILABLE
   private var recordingCallback: AudioManager.AudioRecordingCallback? = null
-  private var systemProbeInFlight = false
+  private var systemRecovery: SystemCaptureRecovery? = null
 
   /** Audio session of our current live AudioRecord; null whenever capture has stopped. */
   @Volatile
@@ -133,8 +132,6 @@ class RecorderService : Service() {
   private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     mainHandler.post { handleAudioFocusChange(focusChange) }
   }
-
-  private val systemProbe = Runnable { resolveSystemProbe() }
 
   private val ticker = object : Runnable {
     override fun run() {
@@ -344,7 +341,6 @@ class RecorderService : Service() {
     }
     newEngine.start()
     engine = newEngine
-    systemProbeInFlight = false
     captureSessionId = null
     // A new recording supersedes a stop that is still flushing, and any maintenance run: neither
     // may stop the service once the user asked for audio again.
@@ -357,27 +353,45 @@ class RecorderService : Service() {
       onRestart = {
         acquireWakeLock()
         startCapture()
-        scheduleSystemProbe()
+        systemRecovery?.onCaptureResumed()
         startTicker()
       },
       scheduleRestart = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
       onStateChanged = { mainHandler.post { refreshForegroundUi() } },
       permissionGranted = { hasRecordPermission() },
     )
+    systemRecovery = SystemCaptureRecovery(
+      engine = newEngine,
+      ownSessionId = { captureSessionId },
+      evaluateNow = { SystemCaptureEvaluator.evaluateDetailed(readSystemCaptureSignals(null)) },
+      scheduleProbe = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
+      onCaptureStart = {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+      },
+      onCaptureStop = {
+        stopCapture()
+        releaseWakeLock()
+      },
+      onResumed = {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+        refreshForegroundUi()
+      },
+      onSystemState = { state -> systemCaptureState = state },
+      onStateChanged = { refreshForegroundUi() },
+    )
     enterForeground()
     acquireWakeLock()
     requestAudioFocus()
-    systemCaptureState = SystemCaptureState.AVAILABLE
+    systemCaptureState = SystemCaptureState.UNKNOWN
     startCapture()
-    scheduleSystemProbe()
+    systemRecovery?.onRecordingStarted()
     startTicker()
     if (!localOnly) scheduleUpload()
     refreshForegroundUi()
-  }
-
-  private fun scheduleSystemProbe() {
-    mainHandler.removeCallbacks(systemProbe)
-    mainHandler.postDelayed(systemProbe, SYSTEM_PROBE_DELAY_MS)
   }
 
   private fun clearPermissionBarrier() {
@@ -398,8 +412,7 @@ class RecorderService : Service() {
     }
     // A manual pause during capture backoff or a system/playback interruption wins over the
     // automatic reason and cancels any queued retry or pending system probe.
-    systemProbeInFlight = false
-    mainHandler.removeCallbacks(systemProbe)
+    systemRecovery?.onUserPaused()
     current.pause(InterruptionBefore.PAUSE)
     if (playbackActive) playbackGuard.onManualPause()
     captureRecovery?.onUserPaused()
@@ -425,9 +438,7 @@ class RecorderService : Service() {
       return
     }
     if (current.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) {
-      // Explicit user retry: one bounded probe capture to obtain our own session/config. Only a
-      // credible AVAILABLE signal from that probe clears the system block; never loop on silence.
-      startSystemReleaseProbe()
+      if (systemRecovery?.onExplicitRetry() != true) refreshForegroundUi()
       return
     }
     if (current.resume()) {
@@ -437,32 +448,12 @@ class RecorderService : Service() {
     }
   }
 
-  private fun startSystemReleaseProbe() {
-    val current = engine ?: return
-    if (!current.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) {
-      if (current.resume()) resumePausedRecording() else refreshForegroundUi()
-      return
-    }
-    if (systemProbeInFlight) return
-    if (capturing) {
-      // A capture is already running for this probe; just read the own-session config once.
-      scheduleSystemProbe()
-      return
-    }
-    systemProbeInFlight = true
-    acquireWakeLock()
-    startCapture()
-    scheduleSystemProbe()
-    startTicker()
-    refreshForegroundUi()
-  }
-
   /** Resumes capture after an explicit resume and reopens bootstrap resources. */
   private fun resumePausedRecording() {
     captureRecovery?.reset()
     acquireWakeLock()
     startCapture()
-    scheduleSystemProbe()
+    systemRecovery?.onCaptureResumed()
     startTicker()
     refreshForegroundUi()
   }
@@ -500,7 +491,7 @@ class RecorderService : Service() {
       captureRecovery?.onExternalResume()
       acquireWakeLock()
       startCapture()
-      scheduleSystemProbe()
+      systemRecovery?.onCaptureResumed()
       startTicker()
     } else {
       captureRecovery?.onBlockerChanged()
@@ -517,9 +508,8 @@ class RecorderService : Service() {
     }
     current.stop()
     captureRecovery?.onCancelled()
+    systemRecovery?.onUserStopped()
     sessionWatch.endSession()
-    systemProbeInFlight = false
-    mainHandler.removeCallbacks(systemProbe)
     val finalStatus = currentStatus()
     stopCapture()
     abandonAudioFocus()
@@ -640,7 +630,7 @@ class RecorderService : Service() {
         captureRecovery?.onExternalResume()
         acquireWakeLock()
         startCapture()
-        scheduleSystemProbe()
+        systemRecovery?.onCaptureResumed()
         startTicker()
         refreshForegroundUi()
       } else {
@@ -816,13 +806,13 @@ class RecorderService : Service() {
     supported: Boolean,
   ): Boolean? = if (supported) config.isClientSilenced else null
 
-  private fun probeSystemCaptureConfigs(
+  private fun readSystemCaptureSignals(
     configs: MutableList<AudioRecordingConfiguration>?,
-  ): SystemCaptureState {
+  ): SystemCaptureSignals {
+    val supported = Build.VERSION.SDK_INT >= 29
+    val ownSessionId = captureSessionId
     return try {
       val active = configs ?: audioManager.activeRecordingConfigurations
-      val supported = Build.VERSION.SDK_INT >= 29
-      val ownSessionId = captureSessionId
       val mapped = active.map { config ->
         val isOwnSession = ownSessionId != null && config.clientAudioSessionId == ownSessionId
         OwnAudioRecordingConfig(
@@ -831,100 +821,26 @@ class RecorderService : Service() {
           clientSilenced = if (isOwnSession) clientSilencedOrNull(config, supported) else null,
         )
       }
-      val muted = audioManager.isMicrophoneMute
-      SystemCaptureEvaluator.evaluate(
-        SystemCaptureSignals(
-          ownSessionId = ownSessionId,
-          activeConfigurations = mapped,
-          microphoneMute = muted,
-          clientSilencedSupported = supported,
-        ),
+      SystemCaptureSignals(
+        ownSessionId = ownSessionId,
+        activeConfigurations = mapped,
+        microphoneMute = audioManager.isMicrophoneMute,
+        clientSilencedSupported = supported,
       )
     } catch (e: Exception) {
       Log.w(TAG, "reading the system capture state failed", e)
-      SystemCaptureState.UNKNOWN
+      SystemCaptureSignals(
+        ownSessionId = ownSessionId,
+        activeConfigurations = emptyList(),
+        microphoneMute = null,
+        clientSilencedSupported = supported,
+      )
     }
   }
 
   private fun handleSystemCaptureConfigs(configs: MutableList<AudioRecordingConfiguration>?) {
-    // Without our own live session, callbacks only describe other apps or our stopped record;
-    // never turn that into AVAILABLE or a new blocker.
-    if (captureSessionId == null &&
-      !systemProbeInFlight &&
-      engine?.state != RecorderState.RECORDING
-    ) {
-      return
-    }
-    applySystemCapture(probeSystemCaptureConfigs(configs), explicitProbe = false)
-  }
-
-  private fun resolveSystemProbe() {
-    if (!isForeground) {
-      systemProbeInFlight = false
-      return
-    }
-    val explicitProbe = systemProbeInFlight
-    systemProbeInFlight = false
-    applySystemCapture(probeSystemCaptureConfigs(null), explicitProbe)
-  }
-
-  private fun applySystemCapture(signal: SystemCaptureState, explicitProbe: Boolean) {
-    val current = engine
-    systemCaptureState = signal
-    if (current == null) {
-      systemProbeInFlight = false
-      refreshForegroundUi()
-      return
-    }
-    val before = current.state
-    val changed = current.applySystemCapture(signal)
-    when (signal) {
-      SystemCaptureState.SILENCED -> {
-        if (explicitProbe || systemProbeInFlight || (changed && before == RecorderState.RECORDING)) {
-          stopCapture()
-          releaseWakeLock()
-        }
-        refreshForegroundUi()
-      }
-      SystemCaptureState.UNKNOWN -> {
-        // Unknown/unsupported is advisory only. It never pauses an active capture; an explicit
-        // one-shot probe stops if it cannot obtain a credible own-session release result.
-        if (explicitProbe) {
-          stopCapture()
-          releaseWakeLock()
-        }
-        refreshForegroundUi()
-      }
-      SystemCaptureState.AVAILABLE -> {
-        if (explicitProbe) {
-          val resumed = !current.hasBlocker(InterruptionBefore.SYSTEM_SILENCED) && current.resume()
-          if (resumed) {
-            captureRecovery?.reset()
-            acquireWakeLock()
-            startCapture()
-            startTicker()
-          } else {
-            stopCapture()
-            releaseWakeLock()
-            captureRecovery?.onBlockerChanged()
-          }
-          refreshForegroundUi()
-        } else if (changed) {
-          if (current.resumeIfUnblocked()) {
-            captureRecovery?.onExternalResume()
-            acquireWakeLock()
-            startCapture()
-            scheduleSystemProbe()
-            startTicker()
-          } else {
-            captureRecovery?.onBlockerChanged()
-          }
-          refreshForegroundUi()
-        } else {
-          refreshForegroundUi()
-        }
-      }
-    }
+    val recovery = systemRecovery ?: return
+    recovery.onConfigChanged(readSystemCaptureSignals(configs))
   }
 
   private fun handlePermissionLost() {
@@ -932,8 +848,7 @@ class RecorderService : Service() {
     val newlyBlocked = current != null && !current.hasBlocker(InterruptionBefore.PERMISSION)
     permissionDenied = true
     if (current != null && newlyBlocked) {
-      systemProbeInFlight = false
-      mainHandler.removeCallbacks(systemProbe)
+      systemRecovery?.onUserPaused()
       current.onPermissionLost()
       captureRecovery?.onCancelled()
       stopCapture()
