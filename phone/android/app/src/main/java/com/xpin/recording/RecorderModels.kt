@@ -15,7 +15,16 @@ enum class InterruptionBefore(val wire: String) {
    * Paused because evidence audio is playing back on the speaker; the wire value stays `pause`
    * because the computer only accepts the documented interruption values.
    */
-  PLAYBACK("pause");
+  PLAYBACK("pause"),
+
+  /** The system is silencing our microphone because another capture owns audio input. */
+  SYSTEM_SILENCED("system-silenced"),
+
+  /** The system could not tell us whether capture is allowed; never guessed as available. */
+  UNKNOWN("unknown"),
+
+  /** RECORD_AUDIO is missing or was revoked; recovery must not loop retries. */
+  PERMISSION("permission");
 
   companion object {
     fun fromWire(value: String): InterruptionBefore =
@@ -65,6 +74,16 @@ data class RecorderStatus(
   val saveError: String? = null,
   /** Non-done, non-dropped queue rows recorded on the previous local day. */
   val yesterdayPendingUploads: Int = 0,
+  /** Wall-clock active recording time of the current session, excluding pauses and gaps. */
+  val sessionElapsedMs: Long = 0L,
+  /** Capture recovery exhausted its bounded retries; the user must explicitly retry. */
+  val recoveryFailed: Boolean = false,
+  /** System-silence recovery exhausted or was inconclusive; manual retry/stop is required. */
+  val systemRecoveryFailed: Boolean = false,
+  /** RECORD_AUDIO was missing when the service last tried to capture. */
+  val permissionDenied: Boolean = false,
+  /** Latest system capture signal; AVAILABLE does not guarantee audio content is not quiet. */
+  val systemCapture: SystemCaptureState = SystemCaptureState.AVAILABLE,
 )
 
 /** A segment still waiting for upload, as read back from disk. */

@@ -15,6 +15,7 @@ import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -77,8 +78,16 @@ class RecorderService : Service() {
 
   private var engine: RecorderEngine? = null
   private var playbackActive = false
-  private var focusLostDuringPlayback = false
   private var isForeground = false
+  private var localOnly = false
+  private var permissionDenied = false
+  private var systemCaptureState = SystemCaptureState.AVAILABLE
+  private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+  private var systemRecovery: SystemCaptureRecovery? = null
+
+  /** Audio session of our current live AudioRecord; null whenever capture has stopped. */
+  @Volatile
+  private var captureSessionId: Int? = null
 
   /**
    * Set while a 停止 is still flushing the last segments: the service keeps running (and keeps its
@@ -130,6 +139,15 @@ class RecorderService : Service() {
         tickerRunning = false
         return
       }
+      val activeState = engine?.state
+      if (activeState == RecorderState.RECORDING || activeState == RecorderState.PAUSED) {
+        if (!hasRecordPermission()) {
+          handlePermissionLost()
+        } else if (permissionDenied) {
+          // Regrant only clears the permission barrier; it never auto-starts capture.
+          clearPermissionBarrier()
+        }
+      }
       refreshForegroundUi()
       val state = engine?.state
       if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) {
@@ -148,6 +166,7 @@ class RecorderService : Service() {
   override fun onCreate() {
     super.onCreate()
     RecorderRuntime.init(this)
+    RecorderRuntime.markServiceActive(true)
     val kv: KeyValueStore = SharedPrefsKeyValueStore(this)
     settings = RecorderSettings(kv, BuildConfig.SEGMENT_DURATION_MS, KeystoreCipher())
     gapLog = GapLog(kv)
@@ -209,15 +228,29 @@ class RecorderService : Service() {
       log = { message, error -> Log.e(TAG, message, error) },
     )
     QueueRecovery.recover(queue, store)
-    registerNetworkCallback()
     audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val callback = object : AudioManager.AudioRecordingCallback() {
+      override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+        mainHandler.post { handleSystemCaptureConfigs(configs) }
+      }
+    }
+    recordingCallback = callback
+    try {
+      audioManager.registerAudioRecordingCallback(callback, mainHandler)
+    } catch (e: Exception) {
+      Log.w(TAG, "cannot register the audio recording callback", e)
+      systemCaptureState = SystemCaptureState.UNKNOWN
+    }
     createNotificationChannel()
     store.cleanupTempFiles()
     playbackGuard = PlaybackGuard { engine }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.getBooleanExtra(ServiceStarts.EXTRA_LOCAL_ONLY, false) == true) {
+      localOnly = true
+    }
     val start = ServiceStarts.of(intent?.action, intent?.getStringExtra(ServiceStarts.EXTRA_MODE))
     when (start) {
       ServiceStart.RECORD -> handleStart()
@@ -247,11 +280,13 @@ class RecorderService : Service() {
         "wake-lock" to { releaseWakeLock() },
         "upload-executor" to { stopUploadExecutor() },
         "main-handler" to { mainHandler.removeCallbacksAndMessages(null) },
+        "recording-callback" to { unregisterRecordingCallback() },
         "network-callback" to { unregisterNetworkCallback() },
         "queue-db" to { if (::queueDb.isInitialized) queueDb.close() },
       ),
       log = { message, error -> Log.w(TAG, message, error) },
     ).shutdown()
+    RecorderRuntime.markServiceActive(false)
     super.onDestroy()
   }
 
@@ -274,11 +309,14 @@ class RecorderService : Service() {
   }
 
   private fun handleStart() {
-    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    if (!hasRecordPermission()) {
       Log.w(TAG, "RECORD_AUDIO not granted, refusing to start")
+      permissionDenied = true
+      publishPermissionDenied()
       finishIfNotForeground()
       return
     }
+    permissionDenied = false
     val existing = engine
     if (existing != null &&
       (existing.state == RecorderState.RECORDING || existing.state == RecorderState.PAUSED)
@@ -286,6 +324,7 @@ class RecorderService : Service() {
       refreshForegroundUi()
       return
     }
+    if (!localOnly) ensureNetworkCallback()
     val newEngine = RecorderEngine(
       config = config,
       clock = SystemWallClock,
@@ -295,13 +334,14 @@ class RecorderService : Service() {
     )
     val startedAtMs = System.currentTimeMillis()
     sessionWatch.beginSession(startedAtMs)?.let { gap ->
-      // v0.1.2 already logged the gap; v0.1.9 also reports it to the computer as a health event.
       gapLog.add(gap)
-      KeepAliveExecutor.execute { keepAlive.recordKilled(gap, startedAtMs) }
+      if (!localOnly) {
+        KeepAliveExecutor.execute { keepAlive.recordKilled(gap, startedAtMs) }
+      }
     }
     newEngine.start()
     engine = newEngine
-    focusLostDuringPlayback = false
+    captureSessionId = null
     // A new recording supersedes a stop that is still flushing, and any maintenance run: neither
     // may stop the service once the user asked for audio again.
     stopDrain = null
@@ -313,29 +353,69 @@ class RecorderService : Service() {
       onRestart = {
         acquireWakeLock()
         startCapture()
+        systemRecovery?.onCaptureResumed()
         startTicker()
       },
       scheduleRestart = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
       onStateChanged = { mainHandler.post { refreshForegroundUi() } },
+      permissionGranted = { hasRecordPermission() },
+    )
+    systemRecovery = SystemCaptureRecovery(
+      engine = newEngine,
+      ownSessionId = { captureSessionId },
+      evaluateNow = { SystemCaptureEvaluator.evaluateDetailed(readSystemCaptureSignals(null)) },
+      scheduleProbe = { delayMs, task -> mainHandler.postDelayed(task, delayMs) },
+      onCaptureStart = {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+      },
+      onCaptureStop = {
+        stopCapture()
+        releaseWakeLock()
+      },
+      onResumed = {
+        acquireWakeLock()
+        startCapture()
+        startTicker()
+        refreshForegroundUi()
+      },
+      onSystemState = { state -> systemCaptureState = state },
+      onStateChanged = { refreshForegroundUi() },
     )
     enterForeground()
     acquireWakeLock()
     requestAudioFocus()
+    systemCaptureState = SystemCaptureState.UNKNOWN
     startCapture()
+    systemRecovery?.onRecordingStarted()
     startTicker()
-    scheduleUpload()
+    if (!localOnly) scheduleUpload()
     refreshForegroundUi()
   }
 
+  private fun clearPermissionBarrier() {
+    permissionDenied = false
+    engine?.onPermissionRestored()
+  }
+
+  private fun hasRecordPermission(): Boolean =
+    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
   private fun handlePause() {
     val current = engine
-    if (current == null || current.state != RecorderState.RECORDING) {
-      // If playback had already paused the engine, a manual pause cancels the automatic resume.
-      if (current != null && playbackActive) playbackGuard.onManualPause()
+    if (current == null ||
+      (current.state != RecorderState.RECORDING && current.state != RecorderState.PAUSED)
+    ) {
       finishIfNotForeground()
       return
     }
+    // A manual pause during capture backoff or a system/playback interruption wins over the
+    // automatic reason and cancels any queued retry or pending system probe.
+    systemRecovery?.onUserPaused()
     current.pause(InterruptionBefore.PAUSE)
+    if (playbackActive) playbackGuard.onManualPause()
+    captureRecovery?.onUserPaused()
     stopCapture()
     releaseWakeLock()
     refreshForegroundUi()
@@ -347,27 +427,40 @@ class RecorderService : Service() {
       finishIfNotForeground()
       return
     }
+    if (!hasRecordPermission()) {
+      handlePermissionLost()
+      return
+    }
+    permissionDenied = false
     if (playbackActive) {
       // Never reopen the microphone while evidence audio is still playing; resume once it ends.
       playbackGuard.onResumeRequested()
       return
     }
-    resumePausedRecording(current)
+    if (current.hasBlocker(InterruptionBefore.SYSTEM_SILENCED)) {
+      if (systemRecovery?.onExplicitRetry() != true) refreshForegroundUi()
+      return
+    }
+    if (current.resume()) {
+      resumePausedRecording()
+    } else {
+      if (!captureRecoveryResumed()) refreshForegroundUi()
+    }
   }
 
-  /** Resumes the engine after a pause and reopens the microphone, wake lock and ticker. */
-  private fun resumePausedRecording(current: RecorderEngine) {
-    current.resume()
+  /** Resumes capture after an explicit resume and reopens bootstrap resources. */
+  private fun resumePausedRecording() {
     captureRecovery?.reset()
     acquireWakeLock()
     startCapture()
+    systemRecovery?.onCaptureResumed()
     startTicker()
     refreshForegroundUi()
   }
 
   /**
    * Evidence playback started: pause an actively recording session so the speaker output is not
-   * captured. A session already paused by the user, a call or focus loss is left untouched.
+   * captured, and also block a queued capture retry while playback is active.
    */
   private fun handlePlaybackStarted() {
     if (engine == null) {
@@ -375,51 +468,64 @@ class RecorderService : Service() {
       return
     }
     playbackActive = true
-    focusLostDuringPlayback = false
     if (playbackGuard.onPlaybackStarted()) {
       stopCapture()
       releaseWakeLock()
-      refreshForegroundUi()
     }
+    refreshForegroundUi()
   }
 
   /**
-   * Evidence playback ended, failed or was stopped: resume only a pause this module created for
-   * playback. A manual pause or a call interruption keeps the recorder paused.
+   * Evidence playback ended, failed or was stopped: drop only the playback blocker, keep manual,
+   * call, system and recovery blockers intact, and resume only when conditions allow.
    */
   private fun handlePlaybackEnded() {
     playbackActive = false
     val current = engine
     if (current == null) {
-      focusLostDuringPlayback = false
       finishIfNotForeground()
       return
     }
-    if (focusLostDuringPlayback) return
-    if (playbackGuard.onPlaybackEnded()) {
-      captureRecovery?.reset()
+    val resumed = playbackGuard.onPlaybackEnded() || current.resumeIfUnblocked()
+    if (resumed) {
+      captureRecovery?.onExternalResume()
       acquireWakeLock()
       startCapture()
+      systemRecovery?.onCaptureResumed()
       startTicker()
-      refreshForegroundUi()
+    } else {
+      captureRecovery?.onBlockerChanged()
+      systemRecovery?.onBlockersChanged()
     }
+    refreshForegroundUi()
   }
 
   private fun handleStop() {
     val current = engine
     if (current == null) {
+      captureRecovery?.onCancelled()
       finishIfNotForeground()
       return
     }
     current.stop()
+    captureRecovery?.onCancelled()
+    systemRecovery?.onUserStopped()
     sessionWatch.endSession()
-    focusLostDuringPlayback = false
     val finalStatus = currentStatus()
     stopCapture()
     abandonAudioFocus()
     releaseWakeLock()
     stopTicker()
     RecorderRuntime.publish(finalStatus)
+    if (localOnly) {
+      // Local-only recording never uploads: stop immediately and remove the ongoing notification.
+      if (isForeground) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        isForeground = false
+      }
+      stopSelf()
+      return
+    }
     // The last segment is only queued at this point: the service stays up until the queue is
     // uploaded instead of taking the upload thread down with it (issue #27 N1).
     if (stopDrain == null) {
@@ -466,9 +572,18 @@ class RecorderService : Service() {
       finishIfNotForeground()
       return
     }
-    queueUploader.clearUnauthorized()
+    if (!hasRecordPermission() && engine != null) {
+      handlePermissionLost()
+    } else if (permissionDenied && hasRecordPermission()) {
+      clearPermissionBarrier()
+    }
+    if (!localOnly) {
+      queueUploader.clearUnauthorized()
+      scheduleUpload()
+    }
     vadGate.enabled = settings.vadEnabled()
-    scheduleUpload()
+    handleSystemCaptureConfigs(null)
+    refreshForegroundUi()
   }
 
   /**
@@ -477,7 +592,7 @@ class RecorderService : Service() {
    */
   private fun reportGap(gap: GapRecord) {
     gapLog.add(gap)
-    if (gap.reason == GapReason.FOCUS_LOSS) {
+    if (!localOnly && gap.reason == GapReason.FOCUS_LOSS) {
       KeepAliveExecutor.execute { keepAlive.recordGap(gap, gap.startedAtMs) }
     }
   }
@@ -505,38 +620,23 @@ class RecorderService : Service() {
   private fun handleAudioFocusChange(focusChange: Int) {
     val current = engine ?: return
     if (focusChange <= 0) {
-      if (playbackActive) {
-        // A call arrived during playback: stay paused and do not auto-resume when playback ends
-        // while the interruption is still active.
-        focusLostDuringPlayback = true
-        return
-      }
-      if (current.onFocusLost()) {
+      val changed = current.onFocusLost()
+      if (changed) {
         stopCapture()
         releaseWakeLock()
-        refreshForegroundUi()
       }
+      refreshForegroundUi()
     } else {
-      if (playbackActive) {
-        // Focus returned before playback finished. The playback guard still owns this pause.
-        focusLostDuringPlayback = false
-        return
-      }
-      if (focusLostDuringPlayback) {
-        focusLostDuringPlayback = false
-        if (current.state == RecorderState.PAUSED && playbackGuard.onPlaybackEnded()) {
-          captureRecovery?.reset()
-          acquireWakeLock()
-          startCapture()
-          startTicker()
-          refreshForegroundUi()
-        }
-        return
-      }
       if (current.onFocusGained()) {
+        captureRecovery?.onExternalResume()
         acquireWakeLock()
         startCapture()
+        systemRecovery?.onCaptureResumed()
         startTicker()
+        refreshForegroundUi()
+      } else {
+        captureRecovery?.onBlockerChanged()
+        systemRecovery?.onBlockersChanged()
         refreshForegroundUi()
       }
     }
@@ -603,6 +703,7 @@ class RecorderService : Service() {
     val thread: Thread?
     synchronized(captureLock) {
       capturing = false
+      captureSessionId = null
       thread = captureThread
       captureThread = null
     }
@@ -627,12 +728,15 @@ class RecorderService : Service() {
     val self = Thread.currentThread()
     val outcome = CapturePump(
       sourceFactory = {
-        AudioRecordSource(config.sampleRateHz, config.bytesPerSecond).also { activeSource = it }
+        AudioRecordSource(config.sampleRateHz, config.bytesPerSecond) { sessionId ->
+          captureSessionId = sessionId
+        }.also { activeSource = it }
       },
       shouldContinue = { capturing },
       onFrame = { bytes, length -> engine?.onAudioFrame(bytes, length) },
       chunkBytes = CAPTURE_CHUNK_BYTES,
     ).run()
+    captureSessionId = null
     activeSource = null
     synchronized(captureLock) {
       if (captureThread === self) {
@@ -681,11 +785,108 @@ class RecorderService : Service() {
     mainHandler.removeCallbacks(ticker)
   }
 
+  private fun ensureNetworkCallback() {
+    if (localOnly || connectivity != null) return
+    registerNetworkCallback()
+  }
+
+  private fun unregisterRecordingCallback() {
+    val callback = recordingCallback ?: return
+    try {
+      if (::audioManager.isInitialized) {
+        audioManager.unregisterAudioRecordingCallback(callback)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "unregistering the audio recording callback failed", e)
+    }
+    recordingCallback = null
+  }
+
+  @Suppress("NewApi")
+  private fun clientSilencedOrNull(
+    config: AudioRecordingConfiguration,
+    supported: Boolean,
+  ): Boolean? = if (supported) config.isClientSilenced else null
+
+  private fun readSystemCaptureSignals(
+    configs: MutableList<AudioRecordingConfiguration>?,
+  ): SystemCaptureSignals {
+    val supported = Build.VERSION.SDK_INT >= 29
+    val ownSessionId = captureSessionId
+    return try {
+      val active = configs ?: audioManager.activeRecordingConfigurations
+      val mapped = active.map { config ->
+        val isOwnSession = ownSessionId != null && config.clientAudioSessionId == ownSessionId
+        OwnAudioRecordingConfig(
+          clientAudioSessionId = config.clientAudioSessionId,
+          // Never inspect isClientSilenced on other apps' sessions.
+          clientSilenced = if (isOwnSession) clientSilencedOrNull(config, supported) else null,
+        )
+      }
+      SystemCaptureSignals(
+        ownSessionId = ownSessionId,
+        activeConfigurations = mapped,
+        microphoneMute = audioManager.isMicrophoneMute,
+        clientSilencedSupported = supported,
+      )
+    } catch (e: Exception) {
+      Log.w(TAG, "reading the system capture state failed", e)
+      SystemCaptureSignals(
+        ownSessionId = ownSessionId,
+        activeConfigurations = emptyList(),
+        microphoneMute = null,
+        clientSilencedSupported = supported,
+      )
+    }
+  }
+
+  private fun handleSystemCaptureConfigs(configs: MutableList<AudioRecordingConfiguration>?) {
+    val recovery = systemRecovery ?: return
+    recovery.onConfigChanged(readSystemCaptureSignals(configs))
+  }
+
+  private fun handlePermissionLost() {
+    val current = engine
+    val newlyBlocked = current != null && !current.hasBlocker(InterruptionBefore.PERMISSION)
+    permissionDenied = true
+    if (current != null && newlyBlocked) {
+      systemRecovery?.onUserPaused()
+      current.onPermissionLost()
+      captureRecovery?.onCancelled()
+      stopCapture()
+      releaseWakeLock()
+    }
+    refreshForegroundUi()
+  }
+
+  private fun publishPermissionDenied() {
+    val status = StatusSnapshot.build(
+      engine = null,
+      stats = stats,
+      queue = queue,
+      settings = settings,
+      gapLog = gapLog,
+      unauthorized = queueUploader.unauthorized,
+      nowMs = System.currentTimeMillis(),
+      signal = sink.signal,
+      permissionDenied = true,
+      systemCapture = systemCaptureState,
+    )
+    RecorderRuntime.publish(status)
+  }
+
+  private fun captureRecoveryResumed(): Boolean {
+    val resumed = captureRecovery?.onBlockerChanged() == true
+    if (resumed) refreshForegroundUi()
+    return resumed
+  }
+
   /**
    * When the network comes back, backed-off rows become due at once so a segment recorded offline
    * goes up as soon as the phone is online again instead of waiting out a 10 minute backoff.
    */
   private fun registerNetworkCallback() {
+    if (localOnly) return
     val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
     connectivity = manager
     val callback = object : ConnectivityManager.NetworkCallback() {
@@ -720,6 +921,7 @@ class RecorderService : Service() {
   }
 
   private fun scheduleUpload() {
+    if (localOnly) return
     uploadLoop.request()
   }
 
@@ -729,6 +931,11 @@ class RecorderService : Service() {
    * notification. The service stops itself as soon as that is done, so nothing stays resident.
    */
   private fun handleMaintenance() {
+    if (localOnly) {
+      finishIfNotForeground()
+      return
+    }
+    ensureNetworkCallback()
     if (engine != null || stopDrain != null || maintenance != null) {
       // A recording — or a stop that is still flushing, or a run already under way — owns the
       // service: just nudge the queue.
@@ -819,6 +1026,10 @@ class RecorderService : Service() {
     unauthorized = queueUploader.unauthorized,
     nowMs = System.currentTimeMillis(),
     signal = sink.signal,
+    recoveryFailed = captureRecovery?.recoveryFailed == true,
+    systemRecoveryFailed = systemRecovery?.recoveryExhausted == true,
+    permissionDenied = permissionDenied,
+    systemCapture = systemCaptureState,
   )
 
   private fun refreshForegroundUi() {
@@ -854,12 +1065,28 @@ class RecorderService : Service() {
       @Suppress("DEPRECATION")
       Notification.Builder(this)
     }
-    val stopIntent = PendingIntent.getService(
-      this,
-      2,
-      Intent(this, RecorderService::class.java).setAction(ACTION_STOP),
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+    fun actionIntent(action: String, requestCode: Int): PendingIntent {
+      val intent = Intent(this, RecorderService::class.java)
+        .setAction(action)
+        .putExtra(ServiceStarts.EXTRA_LOCAL_ONLY, localOnly)
+      return PendingIntent.getService(
+        this,
+        requestCode,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+    }
+    val stopIntent = actionIntent(ACTION_STOP, 2)
+    val toggleIntent = if (status.state == RecorderState.RECORDING) {
+      actionIntent(ACTION_PAUSE, 3)
+    } else {
+      actionIntent(ACTION_RESUME, 4)
+    }
+    val toggleLabel = when {
+      status.state == RecorderState.RECORDING -> "暂停"
+      status.recoveryFailed || status.systemRecoveryFailed -> "重试"
+      else -> "继续"
+    }
     val contentIntent = PendingIntent.getActivity(
       this,
       1,
@@ -870,7 +1097,11 @@ class RecorderService : Service() {
       .setSmallIcon(R.drawable.ic_neko_notification)
       .setContentTitle(RecorderNotice.title(status))
       .setContentText(
-        RecorderNotice.content(status, if (stopDrain == null) null else status.pendingUploads),
+        RecorderNotice.content(
+          status,
+          if (stopDrain == null) null else status.pendingUploads,
+          localOnly = localOnly,
+        ),
       )
       .setOngoing(true)
       .setOnlyAlertOnce(true)
@@ -878,6 +1109,13 @@ class RecorderService : Service() {
       .setCategory(Notification.CATEGORY_SERVICE)
       .setVisibility(Notification.VISIBILITY_PUBLIC)
       .setContentIntent(contentIntent)
+      .addAction(
+        Notification.Action.Builder(
+          Icon.createWithResource(this, R.drawable.ic_neko_notification),
+          toggleLabel,
+          toggleIntent,
+        ).build(),
+      )
       .addAction(
         Notification.Action.Builder(
           Icon.createWithResource(this, R.drawable.ic_neko_notification),

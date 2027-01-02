@@ -146,61 +146,69 @@ class CaptureRetryInteractionTest {
   }
 
   @Test
-  fun `GAP REC-03 a queued capture retry still resumes after a manual pause during backoff`() {
+  fun `REC-03 a manual pause during capture backoff wins over the queued retry`() {
     val fixture = RetryFixture()
     fixture.failOnce()
 
-    // RecorderService.handlePause sees PAUSED, not RECORDING, so it never changes the engine's
-    // pause reason. Even the public engine.pause(PAUSE) API rejects a second pause while paused.
-    assertFalse(fixture.engine.pause(InterruptionBefore.PAUSE))
-    assertEquals(InterruptionBefore.FOCUS_LOSS, fixture.engine.pauseReason)
+    // A manual pause while recovery is waiting must promote the pause to manual, so the queued
+    // retry cannot reopen the microphone later.
+    assertTrue(fixture.engine.pause(InterruptionBefore.PAUSE))
+    assertEquals(InterruptionBefore.PAUSE, fixture.engine.pauseReason)
 
     fixture.clock.advance(30_000L)
     fixture.restarts.runNext()
 
-    // GAP: the user asked to pause during backoff, yet the stale retry callback auto-resumes.
+    assertEquals(RecorderState.PAUSED, fixture.engine.state)
+    assertEquals(InterruptionBefore.PAUSE, fixture.engine.pauseReason)
+    assertEquals(0, fixture.restartCalls)
+  }
+
+  @Test
+  fun `REC-02 playback started during capture backoff blocks the retry until playback ends`() {
+    val fixture = RetryFixture()
+    fixture.failOnce()
+    val guard = PlaybackGuard { fixture.engine }
+
+    // Capture failure already paused the engine, so playback does not own the pause but still adds
+    // its blocker so the queued retry cannot bypass speaker playback.
+    assertFalse(guard.onPlaybackStarted())
+    assertTrue(fixture.engine.hasBlocker(InterruptionBefore.PLAYBACK))
+
+    fixture.clock.advance(30_000L)
+    fixture.restarts.runNext()
+
+    assertEquals(RecorderState.PAUSED, fixture.engine.state)
+    assertEquals(0, fixture.restartCalls)
+    val before = fixture.sink.audioBytes
+    fixture.engine.onAudioFrame(ByteArray(3_200), 3_200)
+    assertEquals("no PCM is accepted while playback blocks recovery", before, fixture.sink.audioBytes)
+
+    assertFalse(guard.onPlaybackEnded())
+    assertEquals(RecorderState.PAUSED, fixture.engine.state)
+    assertTrue("service notices the blocker release after the retry is due", fixture.recovery.onBlockerChanged())
     assertEquals(RecorderState.RECORDING, fixture.engine.state)
     assertEquals(1, fixture.restartCalls)
   }
 
   @Test
-  fun `GAP REC-02 playback started during backoff does not stop the queued capture retry`() {
+  fun `REC-02 a call focus loss during capture backoff blocks the retry until focus returns`() {
     val fixture = RetryFixture()
     fixture.failOnce()
-    val guard = PlaybackGuard { fixture.engine }
 
-    // The engine is already PAUSED as FOCUS_LOSS, so PlaybackGuard does not own this pause.
-    assertFalse(guard.onPlaybackStarted())
-    assertEquals(InterruptionBefore.FOCUS_LOSS, fixture.engine.pauseReason)
+    assertTrue(fixture.engine.onFocusLost())
+    assertEquals(InterruptionBefore.CALL, fixture.engine.pauseReason)
+    assertTrue(fixture.engine.hasBlocker(InterruptionBefore.FOCUS_LOSS))
+    assertTrue(fixture.engine.hasBlocker(InterruptionBefore.CALL))
 
     fixture.clock.advance(30_000L)
     fixture.restarts.runNext()
 
-    // GAP: playback is still active, but CaptureRecovery reopened the microphone and the engine
-    // accepts PCM while the speaker is playing.
+    assertEquals(RecorderState.PAUSED, fixture.engine.state)
+    assertEquals(0, fixture.restartCalls)
+
+    assertTrue(fixture.engine.onFocusGained())
     assertEquals(RecorderState.RECORDING, fixture.engine.state)
-    val before = fixture.sink.audioBytes
-    fixture.engine.onAudioFrame(ByteArray(3_200), 3_200)
-    assertEquals(before + 3_200L, fixture.sink.audioBytes)
-    assertFalse("playback end cannot undo a resume it did not own", guard.onPlaybackEnded())
-    assertEquals(RecorderState.RECORDING, fixture.engine.state)
-  }
-
-  @Test
-  fun `GAP REC-02 a call focus loss during capture backoff is ignored and the retry resumes`() {
-    val fixture = RetryFixture()
-    fixture.failOnce()
-
-    // RecorderService.handleAudioFocusChange calls engine.onFocusLost(); while already PAUSED it
-    // returns false and the CALL blocker is not stored anywhere.
-    assertFalse(fixture.engine.onFocusLost())
-    assertEquals(InterruptionBefore.FOCUS_LOSS, fixture.engine.pauseReason)
-
-    fixture.clock.advance(30_000L)
-    fixture.restarts.runNext()
-
-    // GAP: recording resumes although the call never released audio focus.
-    assertEquals(RecorderState.RECORDING, fixture.engine.state)
+    assertEquals(0, fixture.restartCalls)
   }
 
   @Test
@@ -219,32 +227,43 @@ class CaptureRetryInteractionTest {
   }
 
   @Test
-  fun `GAP REC-03 the fourth capture failure shows only a generic paused notice without retry`() {
+  fun `REC-03 the fourth capture failure asks for an explicit retry`() {
     val fixture = RetryFixture()
     fixture.engine.start()
+    val delays = mutableListOf<Long>()
+    val recovery = CaptureRecovery(
+      engine = fixture.engine,
+      onRestart = { fixture.restartCalls += 1 },
+      scheduleRestart = { delay, task ->
+        delays += delay
+        fixture.restarts.schedule(delay, task)
+      },
+    )
 
     repeat(3) { attempt ->
-      assertTrue("failure ${attempt + 1} schedules a retry", fixture.recovery.onCaptureFailed())
+      assertTrue("failure ${attempt + 1} schedules a retry", recovery.onCaptureFailed())
       fixture.clock.advance(30_000L)
       fixture.restarts.runNext()
       assertEquals(RecorderState.RECORDING, fixture.engine.state)
     }
-    assertFalse("the fourth failure exhausts the budget", fixture.recovery.onCaptureFailed())
+    assertEquals(listOf(30_000L, 60_000L, 120_000L), delays)
+    assertFalse("the fourth failure exhausts the budget", recovery.onCaptureFailed())
+    assertTrue(recovery.recoveryFailed)
     assertTrue(fixture.restarts.pending.isEmpty())
     assertEquals(InterruptionBefore.FOCUS_LOSS, fixture.engine.pauseReason)
 
     val status = RecorderStatus(
       state = fixture.engine.state,
       pauseReason = fixture.engine.pauseReason,
+      recoveryFailed = recovery.recoveryFailed,
     )
-    assertEquals("已暂停", RecorderNotice.stateLabel(status))
+    assertEquals("恢复失败，可重试", RecorderNotice.stateLabel(status))
     val content = RecorderNotice.content(status, null)
-    assertFalse("no retry prompt is shown after recovery gives up", content.contains("重试"))
-    assertFalse(content.contains("失败"))
+    assertTrue("the notice prompts the user to retry", content.contains("重试"))
   }
 
   @Test
-  fun `GAP REC-02 a manual pause during playback keeps the playback reason after playback ends`() {
+  fun `REC-02 a manual pause during playback wins after playback ends`() {
     val fixture = RetryFixture()
     fixture.engine.start()
     val guard = PlaybackGuard { fixture.engine }
@@ -255,12 +274,10 @@ class CaptureRetryInteractionTest {
     guard.onManualPause()
     assertFalse(guard.onPlaybackEnded())
 
-    // GAP: the user is paused manually after playback finished, but the engine still reports
-    // PLAYBACK, so the notification continues to say "回听暂停" instead of "已暂停".
     assertEquals(RecorderState.PAUSED, fixture.engine.state)
-    assertEquals(InterruptionBefore.PLAYBACK, fixture.engine.pauseReason)
+    assertEquals(InterruptionBefore.PAUSE, fixture.engine.pauseReason)
     val status = RecorderStatus(state = fixture.engine.state, pauseReason = fixture.engine.pauseReason)
-    assertEquals("回听暂停", RecorderNotice.stateLabel(status))
+    assertEquals("已暂停", RecorderNotice.stateLabel(status))
   }
 
   @Test
@@ -278,6 +295,6 @@ class CaptureRetryInteractionTest {
 
     assertEquals(RecorderState.PAUSED, fixture.engine.state)
     assertEquals(1, fixture.sink.closed.size)
-    assertSame(InterruptionBefore.PLAYBACK, fixture.engine.pauseReason)
+    assertSame(InterruptionBefore.PAUSE, fixture.engine.pauseReason)
   }
 }

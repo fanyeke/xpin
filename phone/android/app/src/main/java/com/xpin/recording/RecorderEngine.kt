@@ -55,12 +55,27 @@ class RecorderEngine(
   private var gapOpenReason: GapReason? = null
   private var activeSinceMs: Long? = null
   private val pendingRecordedIntervals = ArrayList<RecordedInterval>()
+  private val blockers = LinkedHashSet<InterruptionBefore>()
+  private var lastInterruption: InterruptionBefore = InterruptionBefore.NONE
+  private var sessionElapsedBaseMs = 0L
+  private var sessionActiveSinceMs: Long? = null
+
+  /** Active blockers keeping capture paused; manual pause and system limits can overlap. */
+  val activeBlockers: Set<InterruptionBefore>
+    @Synchronized get() = blockers.toSet()
+
+  @Synchronized
+  fun hasBlocker(reason: InterruptionBefore): Boolean = blockers.contains(reason)
 
   @Synchronized
   fun start(): Boolean {
     if (state == RecorderState.RECORDING || state == RecorderState.PAUSED) return false
     lastEndedAtMs = null
     pauseReason = null
+    blockers.clear()
+    lastInterruption = InterruptionBefore.NONE
+    sessionElapsedBaseMs = 0L
+    sessionActiveSinceMs = null
     clearGap()
     vad?.reset()
     resetOpenSegment()
@@ -71,27 +86,95 @@ class RecorderEngine(
       interruptionBefore = InterruptionBefore.NONE,
     )
     activeSinceMs = now
+    sessionActiveSinceMs = now
     state = RecorderState.RECORDING
     return true
   }
 
   @Synchronized
   fun pause(reason: InterruptionBefore = InterruptionBefore.PAUSE): Boolean {
-    if (state != RecorderState.RECORDING) return false
     if (reason == InterruptionBefore.NONE) return false
-    val now = clock.nowMs()
-    commitActiveRecording(now)
-    closeOpenSegment(now)
-    openGap(now, gapReasonFor(reason))
-    pauseReason = reason
-    state = RecorderState.PAUSED
-    return true
+    return when (state) {
+      RecorderState.RECORDING -> {
+        val now = clock.nowMs()
+        commitActiveRecording(now)
+        endSessionActive(now)
+        closeOpenSegment(now)
+        blockers.clear()
+        blockers += reason
+        lastInterruption = reason
+        openGap(now, gapReasonFor(reason))
+        pauseReason = reason
+        state = RecorderState.PAUSED
+        true
+      }
+      RecorderState.PAUSED -> {
+        if (blockers.contains(reason)) return false
+        blockers += reason
+        if (reason == InterruptionBefore.PAUSE || pauseReason == null) pauseReason = reason
+        true
+      }
+      else -> false
+    }
   }
 
+  /**
+   * Explicit user resume clears only user-controlled/recoverable blockers. An active system
+   * silence block is cleared by a credible platform release signal, never by this call.
+   */
   @Synchronized
   fun resume(): Boolean {
     if (state != RecorderState.PAUSED) return false
-    val reason = pauseReason ?: InterruptionBefore.PAUSE
+    blockers.remove(InterruptionBefore.PAUSE)
+    blockers.remove(InterruptionBefore.FOCUS_LOSS)
+    blockers.remove(InterruptionBefore.PERMISSION)
+    if (blockers.isNotEmpty()) {
+      pauseReason = primaryPauseReason()
+      return false
+    }
+    return resumeLocked()
+  }
+
+  /**
+   * Permission came back after a loss. Drop only permission and leave a manual barrier so the user
+   * must explicitly resume; never auto-start the microphone from a regrant or ticker.
+   */
+  @Synchronized
+  fun onPermissionRestored(): Boolean {
+    val removed = blockers.remove(InterruptionBefore.PERMISSION)
+    if (!removed) return false
+    if (state == RecorderState.PAUSED) {
+      blockers += InterruptionBefore.PAUSE
+      pauseReason = primaryPauseReason()
+    }
+    return true
+  }
+
+  /** Capture recovery may only clear its own FOCUS_LOSS blocker, never a user or system one. */
+  @Synchronized
+  fun resumeFromRecovery(): Boolean {
+    if (state != RecorderState.PAUSED) return false
+    if (!blockers.contains(InterruptionBefore.FOCUS_LOSS)) return false
+    if (blockers.any { it != InterruptionBefore.FOCUS_LOSS }) {
+      pauseReason = primaryPauseReason()
+      return false
+    }
+    blockers.remove(InterruptionBefore.FOCUS_LOSS)
+    return resumeLocked()
+  }
+
+  /** Resume when every blocker has been released; used after system limits clear. */
+  @Synchronized
+  fun resumeIfUnblocked(): Boolean {
+    if (state != RecorderState.PAUSED) return false
+    if (blockers.isNotEmpty()) return false
+    return resumeLocked()
+  }
+
+  private fun resumeLocked(): Boolean {
+    val reason = lastInterruption.takeIf { it != InterruptionBefore.NONE }
+      ?: pauseReason
+      ?: InterruptionBefore.PAUSE
     val now = clock.nowMs()
     val gap = lastEndedAtMs?.let { maxOf(0L, now - it) }
     emitGap(now)
@@ -101,6 +184,8 @@ class RecorderEngine(
     resetOpenSegment()
     beginSegment(startedAtMs = now, prevGapMs = gap, interruptionBefore = reason)
     activeSinceMs = now
+    sessionActiveSinceMs = now
+    blockers.clear()
     pauseReason = null
     state = RecorderState.RECORDING
     return true
@@ -112,12 +197,14 @@ class RecorderEngine(
     val now = clock.nowMs()
     if (state == RecorderState.RECORDING) {
       commitActiveRecording(now)
+      endSessionActive(now)
       closeOpenSegment(now)
     }
     emitGap(now)
     resetOpenSegment()
     lastEndedAtMs = null
     pauseReason = null
+    blockers.clear()
     clearGap()
     state = RecorderState.STOPPED
     return true
@@ -125,18 +212,100 @@ class RecorderEngine(
 
   @Synchronized
   fun onFocusLost(): Boolean {
-    if (state != RecorderState.RECORDING) return false
-    return pause(InterruptionBefore.CALL)
+    if (state == RecorderState.RECORDING) return pause(InterruptionBefore.CALL)
+    if (state != RecorderState.PAUSED) return false
+    if (blockers.contains(InterruptionBefore.CALL)) return false
+    val wasCaptureInterrupted = pauseReason == InterruptionBefore.FOCUS_LOSS
+    blockers += InterruptionBefore.CALL
+    if (wasCaptureInterrupted || pauseReason == null) pauseReason = InterruptionBefore.CALL
+    return wasCaptureInterrupted
   }
 
   @Synchronized
   fun onFocusGained(): Boolean {
     if (state != RecorderState.PAUSED) return false
-    val reason = pauseReason ?: return false
-    // Only an automatic interruption may resume on its own. A manual pause and a pause for
-    // evidence playback stay paused until someone asks explicitly.
-    if (reason != InterruptionBefore.CALL && reason != InterruptionBefore.FOCUS_LOSS) return false
-    return resume()
+    val hadCall = blockers.remove(InterruptionBefore.CALL)
+    val softReason = pauseReason == InterruptionBefore.CALL || pauseReason == InterruptionBefore.FOCUS_LOSS
+    if (!hadCall && !softReason) return false
+    val hard = blockers.any {
+      it == InterruptionBefore.PAUSE ||
+        it == InterruptionBefore.PLAYBACK ||
+        it == InterruptionBefore.SYSTEM_SILENCED ||
+        it == InterruptionBefore.UNKNOWN ||
+        it == InterruptionBefore.PERMISSION
+    }
+    if (hard) {
+      pauseReason = primaryPauseReason()
+      return false
+    }
+    // Keep the existing focus-gain recovery path for a capture failure pause.
+    blockers.remove(InterruptionBefore.FOCUS_LOSS)
+    if (blockers.isNotEmpty()) {
+      pauseReason = primaryPauseReason()
+      return false
+    }
+    return resumeLocked()
+  }
+
+  /** Applies a credible platform capture signal. Quiet PCM alone never calls this. */
+  @Synchronized
+  fun applySystemCapture(signal: SystemCaptureState): Boolean {
+    return when (signal) {
+      SystemCaptureState.SILENCED -> addPauseBlocker(InterruptionBefore.SYSTEM_SILENCED)
+      // Unknown/unsupported platform data is not a capture block and must not break supported
+      // capture or clear a real system-silence pause.
+      SystemCaptureState.UNKNOWN -> false
+      SystemCaptureState.AVAILABLE -> confirmSystemRelease()
+    }
+  }
+
+  /** Clears only a system-silence block after a credible platform release or safe user probe. */
+  @Synchronized
+  fun confirmSystemRelease(): Boolean {
+    val removed = blockers.remove(InterruptionBefore.SYSTEM_SILENCED) or
+      blockers.remove(InterruptionBefore.UNKNOWN)
+    if (removed && state == RecorderState.PAUSED) pauseReason = primaryPauseReason()
+    return removed
+  }
+
+  private fun addPauseBlocker(reason: InterruptionBefore): Boolean {
+    return when (state) {
+      RecorderState.RECORDING -> pause(reason)
+      RecorderState.PAUSED -> {
+        if (blockers.contains(reason)) return false
+        blockers += reason
+        val current = pauseReason
+        if (current == null || current == InterruptionBefore.FOCUS_LOSS || current == InterruptionBefore.CALL) {
+          pauseReason = reason
+        }
+        true
+      }
+      else -> false
+    }
+  }
+
+  /** Permission loss pauses capture and blocks every automatic retry until an explicit decision. */
+  @Synchronized
+  fun onPermissionLost(): Boolean = addPauseBlocker(InterruptionBefore.PERMISSION)
+
+  @Synchronized
+  fun removeBlocker(reason: InterruptionBefore): Boolean {
+    if (!blockers.remove(reason)) return false
+    if (state == RecorderState.PAUSED) pauseReason = primaryPauseReason()
+    return true
+  }
+
+  private fun primaryPauseReason(): InterruptionBefore? {
+    val priority = listOf(
+      InterruptionBefore.PERMISSION,
+      InterruptionBefore.PAUSE,
+      InterruptionBefore.SYSTEM_SILENCED,
+      InterruptionBefore.UNKNOWN,
+      InterruptionBefore.CALL,
+      InterruptionBefore.PLAYBACK,
+      InterruptionBefore.FOCUS_LOSS,
+    )
+    return priority.firstOrNull { blockers.contains(it) }
   }
 
   @Synchronized
@@ -257,12 +426,22 @@ class RecorderEngine(
     InterruptionBefore.PAUSE, InterruptionBefore.PLAYBACK -> GapReason.PAUSE
     InterruptionBefore.CALL -> GapReason.CALL
     InterruptionBefore.FOCUS_LOSS -> GapReason.FOCUS_LOSS
+    InterruptionBefore.SYSTEM_SILENCED -> GapReason.SYSTEM_SILENCED
+    InterruptionBefore.UNKNOWN -> GapReason.UNKNOWN
+    InterruptionBefore.PERMISSION -> GapReason.PERMISSION
     InterruptionBefore.NONE -> null
   }
 
   @Synchronized
   fun currentSegmentDurationMs(): Long =
     if (state == RecorderState.RECORDING) bytesToMs(segmentBytes) else 0L
+
+  /** Real active wall-clock time since this session started, excluding all pauses and gaps. */
+  @Synchronized
+  fun sessionElapsedMs(nowMs: Long): Long {
+    val active = sessionActiveSinceMs?.let { maxOf(0L, nowMs - it) } ?: 0L
+    return sessionElapsedBaseMs + active
+  }
 
   /**
    * Hands out the wall-clock stretches recorded since the previous call, including the active
@@ -286,6 +465,12 @@ class RecorderEngine(
     val since = activeSinceMs ?: return
     activeSinceMs = null
     if (nowMs > since) pendingRecordedIntervals += RecordedInterval(since, nowMs)
+  }
+
+  private fun endSessionActive(nowMs: Long) {
+    val since = sessionActiveSinceMs ?: return
+    sessionActiveSinceMs = null
+    if (nowMs > since) sessionElapsedBaseMs += nowMs - since
   }
 
   private fun rotateSegment() {

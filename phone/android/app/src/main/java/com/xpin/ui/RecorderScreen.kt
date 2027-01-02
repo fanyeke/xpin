@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,20 +45,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private fun formatTimer(totalSeconds: Int): String {
-    val safe = totalSeconds.coerceAtLeast(0)
-    val hours = (safe / 3600) % 24
-    val minutes = (safe % 3600) / 60
-    val seconds = safe % 60
-    return "%02d:%02d:%02d".format(hours, minutes, seconds)
-}
-
 @Composable
 fun RecorderScreen(
-    state: NekoUiState,
-    onToggleRecording: () -> Unit,
+    recording: RecordingUiState,
+    onStartRecording: () -> Unit,
+    onPauseRecording: () -> Unit,
+    onResumeRecording: () -> Unit,
     onStopRecording: () -> Unit,
-    onResolveWarning: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenInbox: () -> Unit,
     onOpenLetter: () -> Unit,
     onImportFile: () -> Unit,
@@ -66,6 +61,10 @@ fun RecorderScreen(
     val palette = LocalNekoPalette.current
     var dialogTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var unsealing by rememberSaveable { mutableStateOf(false) }
+    var permissionDismissed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(recording.permissionGranted) {
+        if (recording.permissionGranted) permissionDismissed = false
+    }
     val dimAlpha by animateFloatAsState(
         targetValue = if (unsealing) 0.18f else 1f,
         animationSpec = tween(250),
@@ -92,22 +91,47 @@ fun RecorderScreen(
                 color = palette.ink,
             )
             Spacer(Modifier.weight(1f))
-            DemoMark(compact = true)
             IconAction("settings", "录音设置", onClick = { dialogTitle = "录音设置" })
         }
 
-        if (state.warning == WarningKind.MIC || state.warning == WarningKind.SPACE) {
-            val (text, action) = warningTextAndAction(state)
-            Spacer(Modifier.height(4.dp))
-            NoticeBox(
-                text = text,
-                actionLabel = action,
-                onAction = onResolveWarning,
+        if (recording.needsPermission && !permissionDismissed) {
+            RecordingNoticeCard(
+                text = recording.detail ?: "允许麦克风权限后才能手动开始录音。",
+                primaryLabel = "授权麦克风",
+                onPrimary = onRequestPermission,
+                secondaryLabel = "暂不录音",
+                onSecondary = { permissionDismissed = true },
             )
-            Spacer(Modifier.height(9.dp))
+            Row(
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextAction(text = "打开系统设置 ↗", onClick = onOpenSettings, color = palette.dim, fontSize = 12)
+            }
+        } else if (recording.needsPermission && permissionDismissed) {
+            RecordingNoticeCard(
+                text = "已暂不开启麦克风，其他功能仍可使用；需要录音时再授权。",
+                primaryLabel = "授权麦克风",
+                onPrimary = onRequestPermission,
+            )
+        } else if (recording.canRetry) {
+            RecordingNoticeCard(
+                text = recording.detail ?: "麦克风恢复失败，请点重试。",
+                primaryLabel = "重试恢复",
+                onPrimary = onResumeRecording,
+                secondaryLabel = if (recording.automaticPause) "改为手动暂停" else null,
+                onSecondary = if (recording.automaticPause) onPauseRecording else null,
+            )
+        } else if (recording.automaticPause) {
+            RecordingNoticeCard(
+                text = recording.detail ?: "录音被系统中断，点按可手动暂停以保持暂停。",
+                primaryLabel = "改为手动暂停",
+                onPrimary = onPauseRecording,
+            )
+        } else if (recording.detail != null) {
+            RecordingNoticeCard(text = recording.detail)
         }
 
-        val paused = state.recording != RecordingState.RECORDING
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -119,10 +143,10 @@ fun RecorderScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                RecordingDot(active = state.recording == RecordingState.RECORDING)
+                RecordingDot(active = recording.isCapturing)
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    text = state.recording.label,
+                    text = recording.label,
                     fontSize = 15.sp,
                     color = palette.ink,
                     fontWeight = FontWeight.Medium,
@@ -130,16 +154,20 @@ fun RecorderScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = formatTimer(state.timerSeconds),
+                text = recording.formatTimer(),
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Normal,
                 fontSize = 52.sp,
                 letterSpacing = (-2).sp,
                 color = palette.ink,
             )
+            recording.lastGapText?.let { gap ->
+                Spacer(Modifier.height(4.dp))
+                Text(gap, fontSize = 11.sp, color = palette.dim)
+            }
             Spacer(Modifier.height(10.dp))
             NekoWaves(
-                animated = state.recording == RecordingState.RECORDING,
+                animated = recording.isCapturing,
                 modifier = Modifier.fillMaxWidth().height(104.dp),
                 color = palette.ink,
                 centerLine = true,
@@ -149,21 +177,29 @@ fun RecorderScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(21.dp),
             ) {
+                val primaryClick = when {
+                    recording.needsPermission -> onRequestPermission
+                    recording.canPause -> onPauseRecording
+                    recording.canResume -> onResumeRecording
+                    recording.canStart -> onStartRecording
+                    else -> onStartRecording
+                }
+                val primaryIcon = when {
+                    recording.needsPermission -> "voice"
+                    recording.canPause -> "pause"
+                    else -> "play"
+                }
                 Box(
                     modifier = Modifier
                         .width(112.dp)
                         .height(48.dp)
                         .clip(RoundedCornerShape(32.dp))
                         .background(palette.ink)
-                        .clickable(role = Role.Button, onClick = onToggleRecording)
-                        .semantics { contentDescription = "暂停或继续模拟录音" },
+                        .clickable(role = Role.Button, onClick = primaryClick)
+                        .semantics { contentDescription = recording.primaryActionLabel },
                     contentAlignment = Alignment.Center,
                 ) {
-                    NekoIcon(
-                        if (state.recording == RecordingState.RECORDING || state.recording == RecordingState.BUSY) "pause" else "play",
-                        Modifier.size(18.dp),
-                        tint = palette.page,
-                    )
+                    NekoIcon(primaryIcon, Modifier.size(18.dp), tint = palette.page)
                 }
                 Box(
                     modifier = Modifier
@@ -171,11 +207,19 @@ fun RecorderScreen(
                         .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .border(1.dp, palette.ink, RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Button, onClick = onStopRecording)
-                        .semantics { contentDescription = "停止" },
+                        .clickable(
+                            enabled = recording.canStop,
+                            role = Role.Button,
+                            onClick = onStopRecording,
+                        )
+                        .semantics { contentDescription = "停止录音" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    NekoIcon("stop", Modifier.size(15.dp), tint = palette.ink)
+                    NekoIcon(
+                        "stop",
+                        Modifier.size(15.dp),
+                        tint = if (recording.canStop) palette.ink else palette.dim,
+                    )
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -263,7 +307,7 @@ fun RecorderScreen(
         }
         Spacer(Modifier.height(28.dp))
         Text(
-            text = "模拟录音指示 · 不请求麦克风权限、不启动服务、不产生真实文件。",
+            text = "录音仅保存在本机 · 仅在你手动开始后采集 · 重启后不会自动开麦 · 不自动上传。",
             fontSize = 11.sp,
             color = palette.dim,
         )
@@ -272,7 +316,11 @@ fun RecorderScreen(
     if (dialogTitle != null) {
         NekoDialog(title = dialogTitle.orEmpty(), onDismiss = { dialogTitle = null }) {
             Text(
-                text = "当前仅预览页面，未连接真实服务。",
+                text = if (dialogTitle == "录音设置") {
+                    "录音只保存在本机，需要手动开始。系统限制、来电或回听会记录中断；手动暂停或停止始终优先。"
+                } else {
+                    "本机保存的片段只在这部手机上。片段列表与回听管理将在后续录音管理接入。"
+                },
                 fontSize = 14.sp,
                 lineHeight = 22.sp,
                 color = palette.dim,

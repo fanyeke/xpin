@@ -217,16 +217,27 @@ class OsSilencingCharacterizationTest {
   }
 
   @Test
-  fun `GAP REC-02 the state model has no OS-silenced or unknown interruption reason`() {
+  fun `REC-02 the state model distinguishes system silenced and unknown from quiet`() {
     val gapWires = GapReason.entries.map { it.wire }
     val interruptionWires = InterruptionBefore.entries.map { it.wire }
 
-    assertFalse("no silenced gap reason is defined", gapWires.any { it.contains("silenc") && it != "silent" })
-    assertFalse("no unknown gap reason is defined", gapWires.contains("unknown"))
-    assertFalse("no silenced interruption-before value is defined", interruptionWires.any { it.contains("silenc") })
-    assertFalse("no unknown interruption-before value is defined", interruptionWires.contains("unknown"))
-    // A focus-loss capture pause (the only capture-failure reason) collapses to the generic label.
-    val failed = RecorderStatus(state = RecorderState.PAUSED, pauseReason = InterruptionBefore.FOCUS_LOSS)
-    assertEquals("已暂停", RecorderNotice.stateLabel(failed))
+    assertTrue("a system-silenced gap reason is defined", gapWires.contains("system-silenced"))
+    assertTrue("an unknown gap reason is defined", gapWires.contains("unknown"))
+    assertTrue("a system-silenced interruption reason is defined", interruptionWires.contains("system-silenced"))
+    assertTrue("an unknown interruption reason is defined", interruptionWires.contains("unknown"))
+    assertEquals(
+      "系统限制采集",
+      RecorderNotice.stateLabel(RecorderStatus(RecorderState.PAUSED, InterruptionBefore.SYSTEM_SILENCED)),
+    )
+    assertEquals(
+      "状态未知",
+      RecorderNotice.stateLabel(RecorderStatus(RecorderState.PAUSED, InterruptionBefore.UNKNOWN)),
+    )
+    assertEquals(
+      "恢复失败，可重试",
+      RecorderNotice.stateLabel(
+        RecorderStatus(RecorderState.PAUSED, InterruptionBefore.FOCUS_LOSS, recoveryFailed = true),
+      ),
+    )
   }
 }

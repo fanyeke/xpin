@@ -9,21 +9,28 @@ package com.xpin.recording
 class PlaybackGuard(private val engine: () -> RecorderEngine?) {
   private var manualPauseDuringPlayback = false
   private var resumeRequested = false
+  private var ownsPause = false
 
   /** Returns true when this call paused an actively recording engine. */
   fun onPlaybackStarted(): Boolean {
     manualPauseDuringPlayback = false
     resumeRequested = false
+    ownsPause = false
     val current = engine() ?: return false
-    if (current.state != RecorderState.RECORDING) return false
-    return current.pause(InterruptionBefore.PLAYBACK)
+    val wasRecording = current.state == RecorderState.RECORDING
+    // Even when capture failure or a call already paused the session, add PLAYBACK as a blocker
+    // so a queued recovery retry cannot reopen the microphone while the speaker is playing.
+    current.pause(InterruptionBefore.PLAYBACK)
+    ownsPause = wasRecording
+    return ownsPause
   }
 
   /** The user tapped pause while playback had already paused the engine: stay paused afterwards. */
   fun onManualPause() {
     val current = engine() ?: return
-    if (current.state == RecorderState.PAUSED && current.pauseReason == InterruptionBefore.PLAYBACK) {
+    if (current.hasBlocker(InterruptionBefore.PLAYBACK) || current.pauseReason == InterruptionBefore.PLAYBACK) {
       manualPauseDuringPlayback = true
+      current.pause(InterruptionBefore.PAUSE)
     }
   }
 
@@ -40,15 +47,21 @@ class PlaybackGuard(private val engine: () -> RecorderEngine?) {
     }
     val manual = manualPauseDuringPlayback
     val requested = resumeRequested
+    val owned = ownsPause
     reset()
+    current.removeBlocker(InterruptionBefore.PLAYBACK)
     if (current.state != RecorderState.PAUSED) return false
+    if (requested && !manual) return current.resume()
     if (manual) return false
-    if (!requested && current.pauseReason != InterruptionBefore.PLAYBACK) return false
+    if (!owned) return false
+    val otherBlockers = current.activeBlockers
+    if (otherBlockers.isNotEmpty()) return false
     return current.resume()
   }
 
   private fun reset() {
     manualPauseDuringPlayback = false
     resumeRequested = false
+    ownsPause = false
   }
 }

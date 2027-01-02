@@ -11,6 +11,7 @@ import android.media.MediaRecorder
 class AudioRecordSource(
   private val sampleRateHz: Int,
   private val bytesPerSecond: Long,
+  private val onSessionId: (Int?) -> Unit = {},
 ) : AudioSource {
   private var record: AudioRecord? = null
 
@@ -33,8 +34,14 @@ class AudioRecordSource(
       created.release()
       throw IllegalStateException("AudioRecord not initialized: state=$state")
     }
-    created.startRecording()
+    try {
+      created.startRecording()
+    } catch (e: Exception) {
+      created.release()
+      throw e
+    }
     record = created
+    onSessionId(created.audioSessionId)
   }
 
   override fun read(buffer: ByteArray): Int = record?.read(buffer, 0, buffer.size) ?: 0
@@ -50,5 +57,6 @@ class AudioRecordSource(
   override fun release() {
     record?.release()
     record = null
+    onSessionId(null)
   }
 }
